@@ -1,0 +1,20 @@
+{
+  "name": "llm-x402-router",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.6.0"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test.mjs"
+  },
+  "dependencies": {
+    "@circle-fin/x402-batching": "3.4.0",
+    "@x402/core": "2.25.0",
+    "@x402/evm": "2.25.0",
+    "express": "5.2.1",
+    "viem": "2.56.3"
+  }
+}
