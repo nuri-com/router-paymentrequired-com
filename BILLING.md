@@ -1,6 +1,6 @@
 # Completion billing and MCP
 
-Status: implementation branch for #3; not a deployment claim.
+Status: fixed-price implementation/test scaffold for #3; not a deployment claim. **Superseded as the product tariff by the user correction: choose a model and charge actual input/output token usage via x402.** See PRODUCT.md. Do not deploy this fixed-price branch or run the pending paid test as proof of token billing. The new metering/upto flow still needs implementation and verification.
 
 ## Customer contract
 
