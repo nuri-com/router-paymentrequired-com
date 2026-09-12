@@ -42,6 +42,18 @@ const paymentRequiredSchema = z.object({
   resource: z.object({ url: z.string().url() }).passthrough(),
   accepts: z.array(acceptSchema).min(1),
 }).passthrough();
+// The free `quote` tool may return either a payable PaymentRequired (legacy) or a
+// non-payable estimate (exact-after-answer, which has no `accepts` until the answer
+// exists). One generic object schema admits both; every field is optional.
+const quoteOutputSchema = z.object({
+  x402Version: z.number().int().optional(),
+  resource: paymentRequiredSchema.shape.resource.optional(),
+  accepts: z.array(acceptSchema).optional(),
+  model: z.string().optional(),
+  pricing: z.object({}).passthrough().optional(),
+  max_cost_usdc: z.string().optional(),
+  flow: z.string().optional(),
+}).passthrough();
 
 // A tool that can return structuredContent MUST declare an outputSchema that
 // admits every structuredContent it returns: the MCP SDK client validates the
@@ -115,13 +127,13 @@ export function createMcpServer(core) {
 
   server.registerTool('quote', {
     title: 'Free payment quote',
-    description: `Free. The exact PaymentRequired (network, asset, amount, payTo, timeout) for the paid chat tool, for the selected model (default ${priced.id}). Calling this never charges anything.`,
+    description: `Free. The exact PaymentRequired (network, asset, amount, payTo, timeout) for the paid chat tool, for the selected model (default ${priced.id}). In the exact-after-answer mode this returns a non-payable estimate instead: the exact amount can only be quoted after the answer has been generated and metered. Calling this never charges anything.`,
     inputSchema: z.object({ model: modelSchema.optional() }).strict(),
-    outputSchema: paymentRequiredSchema,
+    outputSchema: quoteOutputSchema,
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, args => {
-    const paymentRequired = core.getPaymentRequired(resourceUrl, args.model ?? priced.id);
-    return { content: jsonText(paymentRequired), structuredContent: paymentRequired };
+    const quote = core.estimateQuote ? core.estimateQuote(args.model ?? priced.id) : core.getPaymentRequired(resourceUrl, args.model ?? priced.id);
+    return { content: jsonText(quote), structuredContent: quote };
   });
 
   server.registerTool(PAID_TOOL, {
@@ -136,10 +148,14 @@ export function createMcpServer(core) {
     const bytes = Buffer.byteLength(JSON.stringify(body));
     if (bytes > limits.requestBytes) return errorResult(`Request is ${bytes} bytes; the priced limit is ${limits.requestBytes} bytes. No payment was settled.`);
     const payment = extractPaymentFromMeta(extra);
-    if (!payment) return paymentRequiredResult(core.getPaymentRequired(resourceUrl, model));
+    // Always delegate to the shared core. With no payment it returns the native
+    // PaymentRequired; in the exact-after-answer mode that call also prepares the
+    // bounded answer and quotes the ACTUAL metered amount, so the retry below must
+    // carry the private invoice URL the challenge returned. With a payment it goes
+    // through the one settlement path and can never settle twice.
     const result = await core.executePaid({
       body,
-      paymentHeader: encodePaymentSignatureHeader(payment),
+      paymentHeader: payment ? encodePaymentSignatureHeader(payment) : undefined,
       resourceUrl,
       idempotencyKey: args.request_id,
     });
@@ -185,7 +201,13 @@ function paymentRequiredResult(paymentRequired) {
 function toToolResult(result) {
   const { status, headers = {}, body } = result ?? {};
   if (status === 200) return settledResult(headers, body);
-  if (status === 402 && headers['PAYMENT-REQUIRED']) return paymentRequiredResult({ ...decodePaymentRequiredHeader(headers['PAYMENT-REQUIRED']), error: typeof body === 'object' ? body.error : 'payment_required' });
+  if (status === 402 && headers['PAYMENT-REQUIRED']) {
+    const decoded = decodePaymentRequiredHeader(headers['PAYMENT-REQUIRED']);
+    const error = typeof body === 'object' && body !== null ? body.error : undefined;
+    // The plain "pay me" challenge is returned verbatim (legacy zero-signature shape
+    // unchanged); an informative reason is only attached when there is one.
+    return paymentRequiredResult(error && error !== 'payment_required' ? { ...decoded, error } : decoded);
+  }
   // Every other failure is reported as an informative tool error with no new
   // payment requirement, so an x402 client cannot settle by retrying it.
   const error = typeof body === 'object' && body !== null ? body.error : undefined;
