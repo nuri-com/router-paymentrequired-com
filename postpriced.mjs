@@ -110,6 +110,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   const insertInvoice = db.prepare('INSERT INTO postpriced_invoices(token,token_hash,request_id,request_hash,key_hash,model,response,usage,atomic,state,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)');
   const reserveNonce = db.prepare("INSERT OR IGNORE INTO postpriced_nonces(nonce,invoice_hash,request_id,state) VALUES(?,?,?,'settling')");
   const setInvoice = db.prepare('UPDATE postpriced_invoices SET state=?, receipt=? WHERE token=?');
+  const claimInvoice = db.prepare("UPDATE postpriced_invoices SET state='settlement_unknown' WHERE token=? AND state='quoted' AND expires_at>?");
   const setNonce = db.prepare('UPDATE postpriced_nonces SET state=?, receipt=? WHERE nonce=?');
   const prune = () => db.prepare("DELETE FROM postpriced_invoices WHERE state='quoted' AND expires_at<?").run(Date.now());
   let generating = 0;
@@ -120,7 +121,8 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     usage: JSON.parse(row.usage),
     rates: { input_atomic_per_token: RATES.inputAtomicPerToken.toString(), output_atomic_per_token: RATES.outputAtomicPerToken.toString(), request_fee_atomic: RATES.feeAtomic.toString() },
     amount_atomic: row.atomic, amount_usdc: formatAtomic(row.atomic),
-    authorized_max_atomic: MAX_AUTHORIZED_ATOMIC, authorized_max_usdc: TARIFF.max_authorized_usdc,
+    authorized_max_atomic: row.atomic, authorized_max_usdc: formatAtomic(row.atomic),
+    client_budget_max_usdc: TARIFF.max_authorized_usdc,
     charged_usdc: replay ? '0' : formatAtomic(row.atomic), replayed: !!replay,
     asset: BASE_USDC, pay_to: sellerAddress,
     receipt: row.receipt ? { ...JSON.parse(row.receipt), network: BASE_NETWORK } : null,
@@ -153,7 +155,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
       }
     }
     const outstanding = db.prepare("SELECT COUNT(*) AS n FROM postpriced_invoices WHERE state='quoted' AND expires_at>?").get(Date.now()).n;
-    if (outstanding >= MAX_OUTSTANDING_QUOTES) return failure(429, `Too many unpaid quotes outstanding (${MAX_OUTSTANDING_QUOTES}); nothing was charged`);
+    if (outstanding + generating >= MAX_OUTSTANDING_QUOTES) return failure(429, `Too many unpaid quotes outstanding (${MAX_OUTSTANDING_QUOTES}); nothing was charged`);
     if (generating >= MAX_CONCURRENT_GENERATIONS) return failure(429, 'Generation capacity reached; nothing was charged');
     generating++;
     const requestId = randomUUID();
@@ -217,13 +219,19 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     if (!sameAddress(payer, auth.from)) return failure(402, 'unexpected_verified_payer');
     // Reserve the nonce ONLY after a valid verify. INSERT OR IGNORE is atomic, so a
     // concurrent or replayed identical authorization can never settle twice.
-    if (!reserveNonce.run(nonce, tokenHash, row.request_id).changes) {
-      const raced = byNonce.get(nonce);
-      if (raced?.state === 'completed' && raced.invoice_hash === tokenHash) return success(row, true);
-      return failure(409, 'Payment already pending for this nonce; do not pay again', row.request_id);
-    }
-    // Persist the uncertain marker BEFORE the external settlement side effect.
-    setInvoice.run('settlement_unknown', null, token);
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      // Both a nonce AND its invoice are single-use, even with different signatures
+      // racing across the awaited verification. Recheck expiry at this boundary.
+      if (!claimInvoice.run(token, Date.now()).changes || !reserveNonce.run(nonce, tokenHash, row.request_id).changes) {
+        db.exec('ROLLBACK');
+        const raced = byNonce.get(nonce);
+        if (raced?.state === 'completed' && raced.invoice_hash === tokenHash) return success(byToken.get(tokenHash), true);
+        return failure(409, 'Invoice expired or payment already pending; do not pay again', row.request_id);
+      }
+      // Persist the uncertain marker BEFORE the external settlement side effect.
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
     let settlement;
     try { settlement = await facilitator.settle(payment, requirements); }
     catch { setNonce.run('settlement_unknown', null, nonce); return failure(503, 'Settlement outcome unknown; answer retained for reconciliation; do not pay again', row.request_id); }

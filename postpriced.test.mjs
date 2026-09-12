@@ -200,6 +200,7 @@ test('the paid retry settles the exact metered amount, never the ceiling, and re
   assert.equal(completion.choices[0].message.content, ANSWER);
   assert.equal(completion.x402.scheme, 'exact');
   assert.equal(completion.x402.amount_atomic, ATOMIC);
+  assert.equal(completion.x402.authorized_max_atomic, ATOMIC);
   assert.equal(completion.x402.amount_usdc, USDC);
   assert.notEqual(completion.x402.amount_usdc, TARIFF.max_authorized_usdc, 'the settled amount is the actual usage, not 10000');
   assert.deepEqual(completion.x402.usage, { input_tokens: 10, output_tokens: 20 });
@@ -292,6 +293,35 @@ test('a retried or concurrent payment settles at most once', async t => {
   assert.ok([a.status, b.status].every(status => status < 500));
   const charged = [a, b].map(r => r.headers.get('X-Charged-USDC'));
   assert.equal(charged.filter(amount => amount === USDC).length, 1, 'only one response charges');
+});
+
+
+test('different signed nonces racing for one invoice cannot both settle', async t => {
+  const h = await harness(t);
+  const { quote } = await h.unpaid();
+  const payments = await Promise.all([h.sign(quote), h.sign(quote)]);
+  let release; const gate = new Promise(r => { release = r; });
+  h.facilitator.verify = async payment => {
+    h.counters.verify++;
+    if (h.counters.verify === 2) release();
+    await gate;
+    return { isValid: true, payer: payment.payload.authorization.from };
+  };
+  const responses = await Promise.all(payments.map(p => h.send(body(MODEL_IDS[0]), header(p))));
+  assert.equal(h.counters.settle, 1);
+  assert.deepEqual(responses.map(r => r.status).sort(), [200, 409]);
+});
+
+test('invoice expiring during verification is not settled', async t => {
+  const h = await harness(t);
+  const { quote } = await h.unpaid();
+  h.facilitator.verify = async payment => {
+    h.core.db.prepare('UPDATE postpriced_invoices SET expires_at=0').run();
+    return { isValid: true, payer: payment.payload.authorization.from };
+  };
+  const res = await h.send(body(MODEL_IDS[0]), header(await h.sign(quote)));
+  assert.equal(res.status, 409);
+  assert.equal(h.counters.settle, 0);
 });
 
 test('an unknown settlement outcome is persisted and never auto-resettled', async t => {

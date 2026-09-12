@@ -9,7 +9,7 @@ import { attachPaymentToMeta, extractPaymentResponseFromMeta } from '@x402/mcp';
 import { decodePaymentRequiredHeader, decodePaymentResponseHeader, encodePaymentSignatureHeader } from '@x402/core/http';
 import { ExactEvmScheme } from '@x402/evm/exact/client';
 import { createPublicClient, http, parseAbi, parseEventLogs, formatUnits, getAddress } from 'viem';
-import { createCircleSigner, BASE_USDC, SELLER, DEXTER_FACILITATOR } from './circle-signer.mjs';
+import { createCircleSigner, BASE_USDC, SELLER } from './circle-signer.mjs';
 
 const ORIGIN = 'https://x402-direct.46-225-27-102.sslip.io';
 const WALLET = '0x6f3aeb141dada22a3f84263fe66b60c019355be2';
@@ -41,7 +41,7 @@ assert.equal(existsSync(file('intent.json')), false, 'An earlier run exists. Rec
 save('intent.json', { state: 'three_turn_test_in_progress_no_blind_retries', wallet: WALLET, modelBudgetAtomic: MODEL_BUDGET, createdAt: new Date().toISOString() }, true);
 const prompts = [
   'We are building an agent-first LLM router. Bring your wallet, choose a model, pay actual input/output usage using x402. No router account, API key, subscription or Gateway topup. Text-only chat; Base USDC; native MCP and OpenAI-style HTTP. Suggest ONE short English headline and ONE plain subheading for the project landing page. CTA is Connect your agent. No invented users or untested capabilities. Keep under 60 words.',
-  'Continue from your suggested headline. Write three short getting-started steps. A compatible agent authorizes a maximum first; the actual input/output bill is settled after that same completed answer. Beta tariff: 1 USDC per million input tokens, 3 per million output tokens, plus 0.002 USDC per completed request. Mention the tariff plainly. Under 90 words.',
+  'Continue from your suggested headline. Write three short getting-started steps. The router first prepares the answer privately and calculates the real input/output token invoice. A compatible agent signs that exact Base USDC amount within its budget; payment releases the answer. Beta tariff: 1 USDC per million input tokens, 3 per million output tokens, plus 0.002 USDC per completed request. Mention the tariff plainly. Under 90 words.',
   'Review our pitch from this conversation. Return four short bullets: the useful benefit, one wallet/payment compatibility limitation to disclose, one measurable check before advertising, and a truthful final CTA. Do not invent test results. Under 100 words.',
 ];
 const messages = [];
@@ -58,7 +58,7 @@ try {
     const resourceUrl = `${ORIGIN}${via === 'http' ? '/v1/chat/completions' : '/mcp'}`;
     let required;
     if (via === 'mcp') {
-      const r = await mcp.callTool({ name: 'chat', arguments: args });
+      const r = await mcp.callTool({ name: 'chat', arguments: args }, undefined, { timeout: 240000 });
       assert.equal(r.isError, true);
       required = r.structuredContent;
     } else {
