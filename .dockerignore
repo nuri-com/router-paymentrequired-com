@@ -3,5 +3,9 @@
 !package.json
 !package-lock.json
 !server.mjs
-!deployment.json
-!deployment-mainnet.json
+!mcp.mjs
+!metering.mjs
+!postpriced.mjs
+!deployment*.json
+!public/
+!public/**

@@ -1,0 +1,901 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLM Wallet Router — Bring a wallet. Get an answer.</title>
+<meta name="description" content="A paid LLM router with no account: free model and price discovery over HTTP and MCP, paid chat billed from your own wallet with x402 v2 on Base USDC.">
+<meta name="color-scheme" content="light">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="alternate" type="text/plain" href="/llms.txt" title="llms.txt">
+<style>
+  :root {
+    --bg: #ffffff;
+    --panel: #f6f9ff;
+    --panel-2: #f2f5fa;
+    --ink: #0d1b2a;
+    --muted: #3f5069;
+    --line: #d9e2ef;
+    --line-strong: #b9c8de;
+    --accent: #1d4ed8;
+    --accent-bg: #eaf1ff;
+    --accent-line: #bfd3ff;
+    --ok-ink: #0b6b45;
+    --ok-bg: #e8f7ef;
+    --ok-line: #b4e2c9;
+    --warn-ink: #7d4a00;
+    --warn-bg: #fff6e5;
+    --warn-line: #f0d59a;
+    --err-ink: #9c2020;
+    --err-bg: #fdeeee;
+    --err-line: #f2c4c4;
+    --radius: 14px;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  }
+  * { box-sizing: border-box; }
+  html { font-size: 18px; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font: 18px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    -webkit-text-size-adjust: 100%;
+  }
+  .wrap { width: 100%; max-width: 1040px; margin: 0 auto; padding: 0 20px; }
+  .wrap > * { min-width: 0; }
+
+  /* ---------- header ---------- */
+  header.site {
+    border-bottom: 1px solid var(--line);
+    background: var(--bg);
+    position: sticky; top: 0; z-index: 20;
+  }
+  .bar { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 14px 20px; max-width: 1040px; margin: 0 auto; flex-wrap: wrap; }
+  .brand { display: flex; align-items: center; gap: 11px; font-weight: 700; letter-spacing: -0.01em; font-size: 18px; }
+  .brand .mark {
+    width: 32px; height: 32px; border-radius: 9px; flex: 0 0 auto;
+    background: linear-gradient(180deg, #ffffff 0%, var(--accent-bg) 100%);
+    border: 1px solid var(--accent-line);
+    display: grid; place-items: center; color: var(--accent); font-size: 18px; font-weight: 700;
+  }
+  nav.top { display: flex; flex-wrap: wrap; gap: 4px 6px; }
+  nav.top a { font-size: 17px; color: var(--muted); text-decoration: none; padding: 6px 10px; border-radius: 999px; }
+  nav.top a:hover, nav.top a:focus-visible { background: var(--panel-2); color: var(--ink); }
+
+  /* ---------- hero ---------- */
+  .hero { padding: 56px 0 34px; }
+  .eyebrow { display: inline-block; font-size: 17px; font-weight: 600; color: var(--accent); background: var(--accent-bg); border: 1px solid var(--accent-line); border-radius: 999px; padding: 5px 14px; margin: 0 0 20px; }
+  h1 { font-size: clamp(2.1rem, 6.2vw, 3.5rem); line-height: 1.08; letter-spacing: -0.03em; margin: 0 0 16px; font-weight: 800; }
+  .lede { font-size: 1.17rem; line-height: 1.6; color: var(--muted); max-width: 44ch; margin: 0 0 26px; }
+  .cta-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+  .btn {
+    font: inherit; font-size: 1.02rem; font-weight: 650; cursor: pointer; text-decoration: none;
+    border-radius: 999px; padding: 13px 24px; border: 1px solid transparent; display: inline-flex; align-items: center; gap: 9px;
+    line-height: 1.2;
+  }
+  .btn-primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .btn-primary:hover { background: #1740b6; }
+  .btn-ghost { background: #fff; color: var(--ink); border-color: var(--line-strong); }
+  .btn-ghost:hover { background: var(--panel-2); }
+  .btn:focus-visible, .copy:focus-visible { outline: 3px solid #9dbaff; outline-offset: 2px; }
+  .mt-note { margin: 18px 0 0; font-size: 17px; color: var(--muted); max-width: 60ch; }
+  .badges { display: flex; flex-wrap: wrap; gap: 9px; margin: 22px 0 0; }
+  .badge { font-size: 17px; font-weight: 600; border-radius: 999px; padding: 5px 13px; border: 1px solid var(--line); background: var(--panel-2); color: var(--muted); }
+  .badge.ok { background: var(--ok-bg); border-color: var(--ok-line); color: var(--ok-ink); }
+  .badge.warn { background: var(--warn-bg); border-color: var(--warn-line); color: var(--warn-ink); }
+  .badge.info { background: var(--accent-bg); border-color: var(--accent-line); color: var(--accent); }
+
+  /* ---------- sections ---------- */
+  section { padding: 44px 0; border-top: 1px solid var(--line); }
+  section:first-of-type { border-top: 0; }
+  h2 { font-size: 1.62rem; line-height: 1.2; letter-spacing: -0.02em; margin: 0 0 10px; font-weight: 750; }
+  h3 { font-size: 1.12rem; margin: 0 0 8px; font-weight: 700; letter-spacing: -0.01em; }
+  p { margin: 0 0 14px; }
+  p.section-lede { color: var(--muted); max-width: 66ch; font-size: 1.02rem; }
+  ul.plain { margin: 0 0 14px; padding-left: 22px; }
+  ul.plain li { margin: 0 0 8px; }
+  a { color: var(--accent); }
+  a:hover { text-decoration-thickness: 2px; }
+
+  .grid { display: grid; gap: 14px; }
+  .grid.cols-2 { grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+  .grid.cols-4 { grid-template-columns: repeat(auto-fit, minmax(228px, 1fr)); }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px 18px 16px; min-width: 0; }
+  .card.white { background: #fff; }
+  .card .num { font-size: 17px; font-weight: 700; color: var(--accent); margin: 0 0 6px; }
+  .card p { margin: 0; color: var(--muted); font-size: 17px; }
+
+  /* ---------- endpoints / copy ---------- */
+  .ep { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; margin: 0 0 14px; }
+  .ep-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; justify-content: space-between; }
+  .ep-title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+  .pill { font-size: 17px; font-weight: 700; border-radius: 999px; padding: 3px 11px; border: 1px solid var(--line); background: var(--panel-2); color: var(--muted); }
+  .pill.free { background: var(--ok-bg); border-color: var(--ok-line); color: var(--ok-ink); }
+  .pill.paid { background: var(--warn-bg); border-color: var(--warn-line); color: var(--warn-ink); }
+  .copy { font: inherit; font-size: 17px; font-weight: 600; cursor: pointer; border-radius: 999px; padding: 8px 16px; border: 1px solid var(--accent-line); background: var(--accent-bg); color: var(--accent); }
+  .copy:hover { background: #dde9ff; }
+  .copy-status { display: block; font-size: 17px; color: var(--ok-ink); margin: 8px 0 0; min-height: 0; }
+  .copy-status.bad { color: var(--err-ink); }
+  code, pre, .mono { font-family: var(--mono); font-size: 17px; }
+  /* Inline code in prose wraps at spaces and only breaks inside a token when that
+     token cannot fit a line by itself. Long URLs, hashes and model ids may break
+     anywhere so nothing can overflow the viewport. */
+  code { background: var(--panel-2); border: 1px solid var(--line); border-radius: 7px; padding: 2px 7px; overflow-wrap: break-word; word-break: normal; }
+  code.url-row, pre, pre code, .model-id, .kv-v { overflow-wrap: anywhere; word-break: break-word; }
+  pre {
+    background: var(--panel-2); border: 1px solid var(--line); border-radius: 12px;
+    padding: 13px 15px; margin: 10px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; line-height: 1.5;
+    color: var(--ink);
+  }
+  pre code { background: none; border: 0; padding: 0; }
+  .url-row { display: block; margin: 10px 0 0; }
+  .small-note { font-size: 17px; color: var(--muted); margin: 10px 0 0; }
+
+  /* ---------- status boxes ---------- */
+  .status { border-radius: 12px; padding: 13px 15px; font-size: 17px; margin: 12px 0 0; border: 1px solid var(--line); background: var(--panel-2); color: var(--muted); }
+  .status.ok { background: var(--ok-bg); border-color: var(--ok-line); color: var(--ok-ink); }
+  .status.warn { background: var(--warn-bg); border-color: var(--warn-line); color: var(--warn-ink); }
+  .status.err { background: var(--err-bg); border-color: var(--err-line); color: var(--err-ink); }
+  .status strong { font-weight: 700; }
+
+  /* ---------- data lists ---------- */
+  .kv { margin: 12px 0 0; display: grid; gap: 8px; }
+  .kv-row { display: grid; grid-template-columns: minmax(150px, 240px) minmax(0, 1fr); gap: 4px 14px; align-items: baseline; border-top: 1px dashed var(--line); padding-top: 8px; }
+  .kv-row:first-child { border-top: 0; padding-top: 0; }
+  .kv-k { font-size: 17px; color: var(--muted); font-weight: 600; }
+  .kv-v { font-size: 17px; overflow-wrap: anywhere; word-break: break-word; }
+  .model-card { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; margin: 0 0 14px; }
+  .model-head { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
+  .model-id { font-family: var(--mono); font-size: 17px; font-weight: 650; overflow-wrap: anywhere; word-break: break-word; }
+  .price-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(215px, 1fr)); margin: 14px 0 0; }
+  .price-cell { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; min-width: 0; }
+  .price-cell .k { font-size: 17px; color: var(--muted); font-weight: 600; display: block; margin: 0 0 5px; }
+  .price-cell .v { font-size: 1.22rem; font-weight: 750; letter-spacing: -0.01em; display: block; overflow-wrap: anywhere; }
+  .price-cell .u { font-size: 17px; color: var(--muted); display: block; margin-top: 3px; }
+  .price-cell.hi { border-color: var(--accent-line); background: var(--accent-bg); }
+  .proof-card { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; margin: 0 0 14px; }
+  .proof-answer { margin-top: 12px; }
+
+  .skeleton-note { font-size: 17px; color: var(--muted); }
+  dl.defs { margin: 0; }
+  .inline-list { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; }
+  .inline-list li { font-size: 17px; }
+  .snip-actions { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; margin: 12px 0 0; }
+  .snip-actions .copy-status { margin: 0; }
+
+  /* ---------- footer ---------- */
+  footer.site { border-top: 1px solid var(--line); padding: 34px 0 48px; margin-top: 10px; background: var(--panel); }
+  footer.site p, footer.site li, footer.site a { font-size: 17px; }
+  footer.site .foot-links { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 0 0 14px; padding: 0; list-style: none; }
+  footer.site .fine { color: var(--muted); max-width: 74ch; }
+
+  @media (max-width: 640px) {
+    .hero { padding: 38px 0 26px; }
+    .bar { padding: 12px 20px; }
+    .kv-row { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+    .kv-k { font-size: 17px; }
+  }
+  @media (max-width: 380px) {
+    .btn { padding: 12px 18px; }
+  }
+</style>
+</head>
+<body>
+
+<header class="site">
+  <div class="bar">
+    <div class="brand"><span class="mark" aria-hidden="true">◈</span><span>LLM Wallet Router</span></div>
+    <nav class="top" aria-label="Sections">
+      <a href="#how">How it works</a>
+      <a href="#endpoints">Endpoints</a>
+      <a href="#models">Models &amp; pricing</a>
+      <a href="#wallet">Wallet</a>
+      <a href="#setup">Setup</a>
+      <a href="#proof">Proof</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="wrap">
+
+    <div class="hero">
+      <span class="eyebrow">Proof of concept · Wallet-paid AI</span>
+      <h1>Bring a wallet. Get an answer.</h1>
+      <p class="lede">A paid LLM router with no signup. Your funds stay in your own wallet; each request is authorized by your wallet and billed for the tokens actually used.</p>
+      <div class="cta-row">
+        <button class="btn btn-primary" type="button" data-copy="#ep-mcp">Copy MCP endpoint</button>
+        <a class="btn btn-ghost" href="#models">Docs &amp; pricing</a>
+      </div>
+      <span class="copy-status" role="status" aria-live="polite"></span>
+      <p class="mt-note">No account, no email, no router API key, no prepaid balance, no subscription. An x402-aware client or a wallet-side bridge pays as it calls.</p>
+      <div class="badges">
+        <span class="badge ok">Free: model list &amp; price quote</span>
+        <span class="badge info">Paid: one settlement per completed answer</span>
+        <span class="badge warn">Capped beta — live payment proof not published yet</span>
+      </div>
+    </div>
+
+    <section id="how">
+      <h2>How it works</h2>
+      <p class="section-lede">Four steps, no registration anywhere in them. Discovery is free; only a completed answer is billed, once.</p>
+      <div class="grid cols-4">
+        <div class="card">
+          <p class="num">1 · Discover</p>
+          <p><code>GET /v1/models</code> returns the priced models, the tariffs, and the request limits. Free, no payment header.</p>
+        </div>
+        <div class="card">
+          <p class="num">2 · Ask</p>
+          <p>The router prepares your answer privately and measures its actual input and output tokens. Your agent receives an exact x402 invoice, not an estimated token bill.</p>
+        </div>
+        <div class="card">
+          <p class="num">3 · Pay the invoice</p>
+          <p>Your wallet checks the exact invoice against its budget, signs that amount, and repeats the same HTTP request or MCP call with the payment.</p>
+        </div>
+        <div class="card">
+          <p class="num">4 · Get the answer</p>
+          <p>Your wallet pays that exact invoice within its spending limit. The prepared answer and payment receipt are then released, with one settlement per answer.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="endpoints">
+      <h2>Endpoints</h2>
+      <p class="section-lede">Served from this origin. Free endpoints never need a wallet; the paid endpoint uses the same settlement core as the MCP tool, so it is one charge, never two.</p>
+
+      <div class="ep">
+        <div class="ep-head">
+          <div class="ep-title"><span class="pill paid">Paid</span><h3 style="margin:0">POST /v1/chat/completions</h3></div>
+          <button class="copy" type="button" data-copy="#ep-http">Copy endpoint</button>
+        </div>
+        <code class="url-row" id="ep-http" tabindex="0">/v1/chat/completions</code>
+        <span class="copy-status" role="status" aria-live="polite"></span>
+        <p class="small-note">OpenAI-style request body, text only: <code>model</code>, <code>messages</code> (roles <code>system</code>, <code>user</code>, <code>assistant</code>), optional <code>max_tokens</code> and <code>stream</code>. No tools, no images, no <code>n</code>, no other OpenAI options. A call with no payment header costs nothing and returns the x402 requirement (HTTP 402) so you can build the authorization.</p>
+      </div>
+
+      <div class="ep">
+        <div class="ep-head">
+          <div class="ep-title"><span class="pill paid">Paid</span><h3 style="margin:0">POST /mcp</h3></div>
+          <button class="copy" type="button" data-copy="#ep-mcp">Copy MCP endpoint</button>
+        </div>
+        <code class="url-row" id="ep-mcp" tabindex="0">/mcp</code>
+        <span class="copy-status" role="status" aria-live="polite"></span>
+        <p class="small-note">Native paid MCP (streamable HTTP, stateless, JSON responses, POST only). Tools: <code>list_models</code> (free), <code>quote</code> (free), <code>chat</code> (paid). Payment travels inside the tool call as <code>params._meta["x402/payment"]</code>; registering this server costs nothing and pays nothing.</p>
+      </div>
+
+      <div class="ep">
+        <div class="ep-head">
+          <div class="ep-title"><span class="pill free">Free</span><h3 style="margin:0">GET /v1/models</h3></div>
+          <button class="copy" type="button" data-copy="#ep-models">Copy URL</button>
+        </div>
+        <code class="url-row" id="ep-models" tabindex="0">/v1/models</code>
+        <span class="copy-status" role="status" aria-live="polite"></span>
+        <p class="small-note">The available models with their payment requirements, tariffs and limits. <code>GET /healthz</code> returns the service status and network. Both are free.</p>
+      </div>
+
+      <h3 style="margin-top:26px">Base URL</h3>
+      <div class="ep">
+        <div class="ep-head">
+          <div class="ep-title"><h3 style="margin:0">This service origin</h3></div>
+          <button class="copy" type="button" data-copy="#ep-origin">Copy base URL</button>
+        </div>
+        <code class="url-row" id="ep-origin" tabindex="0">/</code>
+        <span class="copy-status" role="status" aria-live="polite"></span>
+        <p class="small-note">Use the same origin for the paid and free paths. The public host is reachable over HTTPS only.</p>
+      </div>
+    </section>
+
+    <section id="models">
+      <h2>Models &amp; pricing</h2>
+      <p class="section-lede">Loaded live from <code>GET /v1/models</code> on this origin. Nothing on this page is a hard-coded model list or an invented number: if the endpoint is unreachable, the page says so.</p>
+
+      <div class="status" id="models-status">Loading the model list…</div>
+      <div id="models-list"></div>
+      <p class="inline-list" id="models-retry-wrap" hidden>
+        <button class="btn btn-ghost" type="button" id="models-retry">Retry loading models</button>
+      </p>
+
+      <h3 style="margin-top:30px">The tariff, in plain English</h3>
+      <div class="price-grid" id="pricing-grid"></div>
+      <div class="status" id="pricing-source"></div>
+
+      <div class="grid cols-2" style="margin-top:20px">
+        <div class="card white">
+          <h3>Maximum authorized vs. actual charge</h3>
+          <p>The client budget is <strong>not</strong> the charge. The answer is prepared first, its actual token cost is calculated, and your wallet signs only that exact invoice amount. A bill above the budget is refused, not charged.</p>
+        </div>
+        <div class="card white">
+          <h3>When you are not billed</h3>
+          <p>If the upstream fails, the answer is empty or malformed, or the request is rejected before settlement, there is no settlement and no charge. A repeated request with the same private recovery key returns the already-paid answer with a charge of zero instead of a second settlement.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="wallet">
+      <h2>What your wallet needs</h2>
+      <p class="section-lede">Payment comes from your wallet, not from a router balance. There is nothing to top up inside this service.</p>
+      <div class="grid cols-2">
+        <div class="card">
+          <h3>USDC on Base</h3>
+          <p>A Base mainnet USDC balance in the wallet you call with (<code>eip155:8453</code>, USDC <code>0x8335…2913</code>). No Gateway deposit, no router credit, no prepaid balance.</p>
+        </div>
+        <div class="card">
+          <h3>One x402 authorization per request</h3>
+          <p>Your client signs a single x402 v2 <code>exact</code> USDC authorization after receiving the invoice. This EIP-3009 path needs no token allowance, router deposit or Gateway top-up.</p>
+        </div>
+        <div class="card">
+          <h3>An x402-aware client</h3>
+          <p>Use a client with x402 v2 <code>exact</code> EIP-3009 support on Base, or an MCP wallet bridge. The invoice amount is calculated from actual usage before signing; exact payment does not mean a flat per-call price.</p>
+        </div>
+        <div class="card">
+          <h3>Keep the recovery key private</h3>
+          <p>Pass a private random UUIDv4 as <code>request_id</code> (MCP) or <code>Idempotency-Key</code> (HTTP) to retry for free and recover the same answer. On-chain payment signatures are public calldata, so that key — not the signature — proves the recovery. It is a per-request capability, not an account or a router API key, and it is never shown on this page.</p>
+        </div>
+      </div>
+      <div class="status warn" style="margin-top:16px"><strong>Registering an MCP server does not pay anything.</strong> MCP initialization, tool discovery and the free tools are free. A charge can only happen inside the paid <code>chat</code> tool call, when your wallet signs for it.</div>
+    </section>
+
+    <section id="setup">
+      <h2>Setup</h2>
+      <p class="section-lede">Two endpoints, one of them free. Copy the URL that matches your client.</p>
+
+      <h3>1 · Read the models and prices (free)</h3>
+      <pre id="snip-models" tabindex="0">curl -sS https://x402-direct.46-225-27-102.sslip.io/v1/models</pre>
+      <div class="snip-actions">
+        <button class="copy" type="button" data-copy="#snip-models">Copy command</button>
+        <span class="copy-status" role="status" aria-live="polite"></span>
+      </div>
+      <p class="small-note">The response carries the priced models with their payment requirements and limits, plus the tariff when the catalog publishes one.</p>
+
+      <h3 style="margin-top:26px">2 · Call the paid endpoint</h3>
+      <pre id="snip-chat" tabindex="0">curl -sS https://x402-direct.46-225-27-102.sslip.io/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: &lt;private-random-uuidv4&gt;' \
+  -H 'PAYMENT-SIGNATURE: &lt;x402-payment-payload&gt;' \
+  -d '{"model":"&lt;model-id-from-/v1/models&gt;","messages":[{"role":"user","content":"Say hello."}],"max_tokens":64}'</pre>
+      <div class="snip-actions">
+        <button class="copy" type="button" data-copy="#snip-chat">Copy command</button>
+        <span class="copy-status" role="status" aria-live="polite"></span>
+      </div>
+      <p class="small-note">Run it once with no <code>PAYMENT-SIGNATURE</code> header: the 402 response is free and contains the exact x402 requirement to sign. Your client then fills the header and repeats the call. The answer arrives with the model's usage counts and a payment receipt.</p>
+
+      <h3 style="margin-top:26px">3 · Point an MCP client at the paid tools</h3>
+      <pre id="snip-mcp" tabindex="0">{
+  "mcpServers": {
+    "llm-wallet-router": {
+      "type": "http",
+      "url": "https://x402-direct.46-225-27-102.sslip.io/mcp"
+    }
+  }
+}</pre>
+      <div class="snip-actions">
+        <button class="copy" type="button" data-copy="#snip-mcp">Copy MCP config</button>
+        <span class="copy-status" role="status" aria-live="polite"></span>
+      </div>
+      <p class="small-note">A plain MCP client can discover and quote for free, but paying needs payment handling on the wallet side. The sample is a real endpoint; the paid <code>chat</code> tool is the only thing that can be charged.</p>
+
+      <h3 style="margin-top:26px">Request flow in one line</h3>
+      <pre id="snip-flow" tabindex="0">model request → answer prepared privately → actual-token invoice → exact wallet payment → answer + receipt</pre>
+      <div class="snip-actions">
+        <button class="copy" type="button" data-copy="#snip-flow">Copy flow</button>
+        <span class="copy-status" role="status" aria-live="polite"></span>
+      </div>
+    </section>
+
+    <section id="proof">
+      <h2>Live payment proof</h2>
+      <p class="section-lede">When the operator publishes verified paid requests, they load from <code>/proof.json</code> on this origin. There is no placeholder data here: if the file is absent, this section says so.</p>
+      <div class="status" id="proof-status">Checking <code>/proof.json</code>…</div>
+      <div id="proof-list"></div>
+    </section>
+
+  </div>
+</main>
+
+<footer class="site">
+  <div class="wrap">
+    <ul class="foot-links">
+      <li><a href="#endpoints">Endpoints</a></li>
+      <li><a href="#models">Models &amp; pricing</a></li>
+      <li><a href="#setup">Setup</a></li>
+      <li><a href="/llms.txt">llms.txt</a></li>
+      <li><a href="/v1/models">/v1/models</a></li>
+      <li><a href="/healthz">/healthz</a></li>
+      <li><a href="/proof.json">/proof.json</a></li>
+    </ul>
+    <p class="fine">LLM Wallet Router — a small, capped beta payment router. This page describes the intended contract and marks anything that is not live yet; it shows no partner logos, no customer counts and no unverified payment claims. No account is created by using it, and this service is not affiliated with any other company.</p>
+  </div>
+</footer>
+
+<noscript>
+  <div class="wrap"><div class="status warn">JavaScript is off: the endpoint list, setup commands and pricing explanation are all on this page, but the live model list and <code>/proof.json</code> cannot be loaded.</div></div>
+</noscript>
+
+<script>
+(function () {
+  "use strict";
+
+  var PUBLISHED_ORIGIN = "https://x402-direct.46-225-27-102.sslip.io";
+
+  // ---------- helpers ----------
+  function el(tag, opts, children) {
+    var node = document.createElement(tag);
+    opts = opts || {};
+    if (opts.className) node.className = opts.className;
+    if (opts.text !== undefined) node.textContent = String(opts.text);
+    if (opts.attrs) Object.keys(opts.attrs).forEach(function (k) { node.setAttribute(k, opts.attrs[k]); });
+    (children || []).forEach(function (c) { if (c) node.appendChild(c); });
+    return node;
+  }
+  function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+  function setStatus(node, kind, text) {
+    node.className = "status" + (kind ? " " + kind : "");
+    clear(node);
+    node.appendChild(document.createTextNode(text));
+  }
+  function setStatusNodes(node, kind, nodes) {
+    node.className = "status" + (kind ? " " + kind : "");
+    clear(node);
+    nodes.forEach(function (n) { node.appendChild(n); });
+  }
+  function humanize(key) {
+    return String(key).replace(/_/g, " ").replace(/\b\w/g, function (c) { return c.toUpperCase(); });
+  }
+  function isObject(v) { return v !== null && typeof v === "object" && !Array.isArray(v); }
+
+  // Endpoints are absolute on the published host; local or file:// previews keep
+  // the published host so a copied endpoint is always the real one.
+  function base() {
+    var o = location.origin;
+    if ((location.protocol === "http:" || location.protocol === "https:") &&
+        location.hostname && location.hostname !== "localhost" && location.hostname !== "127.0.0.1") {
+      return o.replace(/\/+$/, "");
+    }
+    return PUBLISHED_ORIGIN;
+  }
+  function absolute(path) { return base() + path; }
+
+  // ---------- copy controls ----------
+  // The nearest ancestor that holds exactly one status line owns the message,
+  // so each copy button reports into its own line and never a neighbour's.
+  function statusFor(button) {
+    var node = button.parentNode;
+    while (node && node !== document.body) {
+      var found = node.querySelectorAll ? node.querySelectorAll(".copy-status") : [];
+      if (found.length === 1) return found[0];
+      node = node.parentNode;
+    }
+    return null;
+  }
+  function report(button, ok, text) {
+    var node = statusFor(button);
+    if (!node) return;
+    node.textContent = text;
+    node.className = "copy-status" + (ok ? "" : " bad");
+  }
+  function selectNode(node) {
+    try {
+      var range = document.createRange();
+      range.selectNodeContents(node);
+      var sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      if (node.focus) node.focus();
+    } catch (e) { /* selection is best effort */ }
+  }
+  function fallbackCopy(text) {
+    try {
+      var ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.top = "-1000px";
+      ta.style.left = "-1000px";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      ta.setSelectionRange(0, text.length);
+      var ok = false;
+      try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+      document.body.removeChild(ta);
+      return ok;
+    } catch (e) { return false; }
+  }
+  function copyValue(button, text) {
+    // Exactly one outcome is reported, and a clipboard promise that never
+    // settles cannot leave the button silent: a timer runs the fallback path.
+    var done = false;
+    var showOk = function () {
+      if (done) return;
+      done = true;
+      report(button, true, "Copied: " + text);
+    };
+    var showFail = function () {
+      if (done) return;
+      done = true;
+      var target = button.getAttribute("data-copy");
+      if (target && target.charAt(0) === "#") {
+        var node = document.querySelector(target);
+        if (node) selectNode(node);
+      }
+      report(button, false, "Copy was blocked by the browser. The value is selected — press Ctrl/Cmd + C to copy it.");
+    };
+    var attemptFallback = function () { if (fallbackCopy(text)) showOk(); else showFail(); };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(showOk, attemptFallback);
+      window.setTimeout(function () { if (!done) attemptFallback(); }, 700);
+    } else {
+      attemptFallback();
+    }
+  }
+  document.addEventListener("click", function (event) {
+    var target = event.target;
+    if (!target || !target.closest) return;
+    if (target.id === "models-retry") { loadModels(); return; }
+    var button = target.closest("button[data-copy], button[data-copy-value]") ||
+      (target.closest("button.copy") || null);
+    if (!button) return;
+    if (button.hasAttribute("data-copy-value")) {
+      copyValue(button, button.getAttribute("data-copy-value"));
+      return;
+    }
+    var selector = button.getAttribute("data-copy");
+    var source = selector && selector.charAt(0) === "#" ? document.querySelector(selector) : null;
+    if (!source) { report(button, false, "Nothing to copy yet: this value is not loaded."); return; }
+    var text = (source.textContent || "").trim();
+    if (!text) { report(button, false, "Nothing to copy yet: this value is empty."); return; }
+    copyValue(button, text);
+  });
+
+  // ---------- endpoint copy targets (real values, filled in JS) ----------
+  function fillEndpoints() {
+    var pairs = [
+      ["#ep-http", absolute("/v1/chat/completions")],
+      ["#ep-mcp", absolute("/mcp")],
+      ["#ep-models", absolute("/v1/models")],
+      ["#ep-origin", base()],
+      ["#snip-models", "curl -sS " + absolute("/v1/models")],
+      ["#snip-mcp", '{\n  "mcpServers": {\n    "llm-wallet-router": {\n      "type": "http",\n      "url": "' + absolute("/mcp") + '"\n    }\n  }\n}'],
+      ["#snip-chat", "curl -sS " + absolute("/v1/chat/completions") + " \\\n  -H 'Content-Type: application/json' \\\n  -H 'Idempotency-Key: <private-random-uuidv4>' \\\n  -H 'PAYMENT-SIGNATURE: <x402-payment-payload>' \\\n  -d '{\"model\":\"<model-id-from-/v1/models>\",\"messages\":[{\"role\":\"user\",\"content\":\"Say hello.\"}],\"max_tokens\":64}'"]
+    ];
+    pairs.forEach(function (pair) {
+      var node = document.querySelector(pair[0]);
+      if (node) node.textContent = pair[1];
+    });
+  }
+
+  // ---------- same-origin JSON fetch ----------
+  function fetchJson(path) {
+    return fetch(path, { cache: "no-store", headers: { accept: "application/json" } }).then(function (res) {
+      if (!res.ok) return { ok: false, kind: "http", status: res.status };
+      return res.text().then(function (text) {
+        if (!text.trim()) return { ok: false, kind: "empty", status: res.status };
+        try { return { ok: true, data: JSON.parse(text), status: res.status }; }
+        catch (e) { return { ok: false, kind: "parse", status: res.status }; }
+      });
+    }, function () {
+      return { ok: false, kind: "network" };
+    });
+  }
+  function failureText(result, path) {
+    var where = "GET " + path;
+    if (result.kind === "http") return where + " returned HTTP " + result.status + ".";
+    if (result.kind === "parse") return where + " returned a body that is not valid JSON.";
+    if (result.kind === "empty") return where + " returned an empty body.";
+    return where + " could not be reached from this page (network or CORS failure).";
+  }
+
+  // ---------- models + pricing ----------
+  function pickArray(payload) {
+    if (!isObject(payload)) return null;
+    if (Array.isArray(payload.data)) return payload.data;
+    if (isObject(payload.catalog) && Array.isArray(payload.catalog.data)) return payload.catalog.data;
+    if (Array.isArray(payload.models)) return payload.models;
+    return null;
+  }
+  function pickPricing(payload) {
+    if (!isObject(payload)) return null;
+    if (isObject(payload.catalog) && isObject(payload.catalog.pricing)) return payload.catalog.pricing;
+    if (isObject(payload.pricing)) return payload.pricing;
+    var list = pickArray(payload);
+    if (list && isObject(list[0]) && isObject(list[0].pricing)) return list[0].pricing;
+    return null;
+  }
+
+  var PRICE_LABELS = {
+    currency: "Currency",
+    input_per_million: "Input — per million tokens",
+    output_per_million: "Output — per million tokens",
+    request_fee: "Completed-request fee",
+    max_authorized_usdc: "Client budget per request (not a charge)",
+    version: "Tariff version"
+  };
+  var PAYMENT_LABELS = {
+    protocol: "Payment protocol",
+    scheme: "Scheme",
+    network: "Network",
+    amount: "Amount (atomic units)",
+    asset: "Asset",
+    priceUSDC: "Listed price",
+    unit: "Billing unit",
+    restrictedTestnet: "Testnet only",
+    restrictedPayer: "Restricted to an allowlisted payer",
+    gatewayDepositRequired: "Deposit required",
+    responseRecoveryHours: "Response recovery window (hours)"
+  };
+  var LIMIT_LABELS = {
+    requestBytes: "Request bytes",
+    outputTokens: "Output tokens",
+    messages: "Messages",
+    streaming: "Streaming"
+  };
+  var NETWORKS = { "eip155:8453": "Base", "eip155:84532": "Base Sepolia", "eip155:137": "Polygon" };
+
+  function networkText(value) {
+    if (typeof value !== "string") return null;
+    return NETWORKS[value] ? NETWORKS[value] + " (" + value + ")" : value;
+  }
+  function valueNode(key, value) {
+    if (value === undefined || value === null || value === "") return el("span", { className: "kv-v", text: "—" });
+    if (key === "network") {
+      return el("span", { className: "kv-v", text: networkText(value) || String(value) });
+    }
+    if (typeof value === "boolean") {
+      return el("span", { className: "kv-v", text: value ? "yes" : "no", attrs: { "data-bool": String(value) } });
+    }
+    if (value === null) return el("span", { className: "kv-v", text: "—" });
+    if (isObject(value) || Array.isArray(value)) {
+      var chunks = Array.isArray(value) ? value : Object.keys(value).map(function (k) { return k + ": " + value[k]; });
+      return el("span", { className: "kv-v", text: chunks.map(function (c) { return typeof c === "object" ? JSON.stringify(c) : String(c); }).join(" · ") });
+    }
+    return el("span", { className: "kv-v mono", text: String(value) });
+  }
+  function kvRows(obj, labels) {
+    var wrap = el("div", { className: "kv" });
+    Object.keys(obj).forEach(function (key) {
+      var value = obj[key];
+      wrap.appendChild(el("div", { className: "kv-row" }, [
+        el("span", { className: "kv-k", text: labels[key] || humanize(key) }),
+        valueNode(key, value)
+      ]));
+    });
+    if (!wrap.childNodes.length) wrap.appendChild(el("p", { className: "skeleton-note", text: "No fields published for this entry." }));
+    return wrap;
+  }
+
+  function renderModels(payload) {
+    var listHost = document.getElementById("models-list");
+    var statusHost = document.getElementById("models-status");
+    var retryWrap = document.getElementById("models-retry-wrap");
+    clear(listHost);
+    retryWrap.hidden = true;
+
+    var entries = pickArray(payload);
+    if (!entries || !entries.length) {
+      setStatus(statusHost, "warn", "GET /v1/models answered, but the response contained no model entries. Nothing is shown rather than a made-up list.");
+      setReloadLabel("Retry loading models");
+      retryWrap.hidden = false;
+      return;
+    }
+    setStatus(statusHost, "ok", "Live from GET /v1/models on this origin: " + entries.length + " model entr" + (entries.length === 1 ? "y" : "ies") + ".");
+    setReloadLabel("Reload models");
+    retryWrap.hidden = false;
+
+    entries.forEach(function (entry) {
+      if (!isObject(entry)) return;
+      var id = typeof entry.id === "string" && entry.id ? entry.id : "(model without an id)";
+      var card = el("div", { className: "model-card" });
+      card.appendChild(el("div", { className: "model-head" }, [
+        el("span", { className: "model-id", text: id }),
+        el("button", { className: "copy", text: "Copy model id", attrs: { type: "button", "data-copy-value": id } })
+      ]));
+      if (entry.object !== undefined || entry.created !== undefined || entry.owned_by !== undefined) {
+        var meta = el("p", { className: "small-note" });
+        meta.textContent = ["object: " + entry.object, entry.created !== undefined ? "created: " + entry.created : null, entry.owned_by !== undefined ? "owned_by: " + entry.owned_by : null]
+          .filter(Boolean).join(" · ");
+        card.appendChild(meta);
+      }
+      if (isObject(entry.payment)) {
+        card.appendChild(el("h3", { text: "Payment" }));
+        card.appendChild(kvRows(entry.payment, PAYMENT_LABELS));
+      }
+      if (isObject(entry.limits)) {
+        card.appendChild(el("h3", { text: "Limits" }));
+        card.appendChild(kvRows(entry.limits, LIMIT_LABELS));
+      }
+      if (isObject(entry.pricing)) {
+        card.appendChild(el("h3", { text: "Tariff on this entry" }));
+        card.appendChild(kvRows(entry.pricing, PRICE_LABELS));
+      }
+      var extraKeys = Object.keys(entry).filter(function (k) {
+        return ["id", "object", "created", "owned_by", "payment", "limits", "pricing"].indexOf(k) === -1;
+      });
+      if (extraKeys.length) {
+        var extra = {};
+        extraKeys.forEach(function (k) { extra[k] = entry[k]; });
+        card.appendChild(el("h3", { text: "Other published fields" }));
+        card.appendChild(kvRows(extra, {}));
+      }
+      card.appendChild(el("span", { className: "copy-status", attrs: { role: "status", "aria-live": "polite" } }));
+      listHost.appendChild(card);
+    });
+  }
+
+  function renderPricing(payload) {
+    var host = document.getElementById("pricing-grid");
+    var source = document.getElementById("pricing-source");
+    clear(host);
+    var pricing = pickPricing(payload);
+
+    var cells = [
+      { k: "Input — per million tokens", v: "1", u: "USDC", hi: false },
+      { k: "Output — per million tokens", v: "3", u: "USDC", hi: false },
+      { k: "Completed-request fee", v: "0.002", u: "USDC", hi: false },
+      { k: "Client budget per request", v: "0.010000", u: "USDC budget — not the invoice amount", hi: true }
+    ];
+    var live = false;
+    var version = "beta-1";
+
+    if (isObject(pricing)) {
+      live = true;
+      version = typeof pricing.version === "string" ? pricing.version : version;
+      var currency = typeof pricing.currency === "string" ? pricing.currency : "USDC";
+      var fields = [
+        ["input_per_million", "Input — per million tokens", "USDC per million tokens"],
+        ["output_per_million", "Output — per million tokens", "USDC per million tokens"],
+        ["request_fee", "Completed-request fee", "USDC per completed request"],
+        ["max_authorized_usdc", "Client budget per request", "USDC budget — not the invoice amount"]
+      ];
+      cells = fields.filter(function (f) { return pricing[f[0]] !== undefined; }).map(function (f) {
+        return { k: f[1], v: String(pricing[f[0]]), u: f[2].replace("USDC", currency), hi: f[0] === "max_authorized_usdc" };
+      });
+      Object.keys(pricing).forEach(function (key) {
+        if (["input_per_million", "output_per_million", "request_fee", "max_authorized_usdc", "currency", "version"].indexOf(key) !== -1) return;
+        cells.push({ k: humanize(key), v: String(pricing[key]), u: "", hi: false });
+      });
+    }
+    if (!cells.length) cells = [{ k: "Tariff", v: "not published", u: "", hi: false }];
+
+    cells.forEach(function (cell) {
+      host.appendChild(el("div", { className: "price-cell" + (cell.hi ? " hi" : "") }, [
+        el("span", { className: "k", text: cell.k }),
+        el("span", { className: "v", text: cell.v }),
+        cell.u ? el("span", { className: "u", text: cell.u }) : null
+      ]));
+    });
+
+    if (live) {
+      setStatus(source, "ok", "These numbers are read live from the tariff in GET /v1/models (tariff version " + version + "). The strings are shown exactly as the endpoint publishes them.");
+    } else {
+      setStatus(source, "warn", "The live response did not include a tariff object, so the documented beta tariff is shown instead: 1 USDC per million input tokens, 3 USDC per million output tokens, plus a 0.002 USDC fee per completed request, capped at a 0.010000 USDC client budget per request (tariff version beta-1). Confirm it against GET /v1/models before paying.");
+    }
+  }
+
+  function setReloadLabel(text) {
+    var button = document.getElementById("models-retry");
+    if (button) button.textContent = text;
+  }
+  function loadModels() {
+    var statusHost = document.getElementById("models-status");
+    var retryWrap = document.getElementById("models-retry-wrap");
+    setStatus(statusHost, "", "Loading the model list from /v1/models…");
+    clear(document.getElementById("models-list"));
+    retryWrap.hidden = true;
+    fetchJson("/v1/models").then(function (result) {
+      if (!result.ok) {
+        setStatus(statusHost, "err", "Could not load the model list. " + failureText(result, "/v1/models") + " This page shows no substitute model list or invented prices when the endpoint is unavailable.");
+        setReloadLabel("Retry loading models");
+        retryWrap.hidden = false;
+        renderPricing(null);
+        return;
+      }
+      renderModels(result.data);
+      renderPricing(result.data);
+    }, function () {
+      setStatus(statusHost, "err", "Could not load the model list: the request failed before a response arrived.");
+      setReloadLabel("Retry loading models");
+      retryWrap.hidden = false;
+      renderPricing(null);
+    });
+  }
+
+  // ---------- proof ----------
+  var PROOF_LABELS = {
+    model: "Model",
+    input_tokens: "Input tokens",
+    output_tokens: "Output tokens",
+    billed_usdc: "Billed",
+    transaction: "Transaction",
+    network: "Network",
+    answer: "Answer"
+  };
+  function isTxHash(value) { return typeof value === "string" && /^0x[0-9a-fA-F]{64}$/.test(value); }
+
+  function renderProof(payload) {
+    var statusHost = document.getElementById("proof-status");
+    var listHost = document.getElementById("proof-list");
+    clear(listHost);
+    var results = isObject(payload) && Array.isArray(payload.results) ? payload.results : null;
+    if (!results || !results.length) {
+      setStatus(statusHost, "warn", "Live proof not yet published. /proof.json responded but contains no results, so no payment, token count or transaction is shown here.");
+      return;
+    }
+    var published = payload.published_at || payload.generated_at || payload.updated_at || payload.timestamp;
+    var text = "Published by the operator in /proof.json: " + results.length + " result" + (results.length === 1 ? "" : "s") + ".";
+    if (published) text += " Published at " + String(published) + ".";
+    if (typeof payload.total_usdc === "string") text += " Total paid: " + payload.total_usdc + " USDC.";
+    text += " Actual token usage, returned answers and transaction receipts below.";
+    setStatus(statusHost, "ok", text);
+
+    results.forEach(function (row, index) {
+      if (!isObject(row)) return;
+      var card = el("div", { className: "proof-card" });
+      card.appendChild(el("h3", { text: "Paid request " + (index + 1) + " — " + (typeof row.model === "string" ? row.model : "(model not published)") }));
+      var rows = Object.keys(row).filter(function (k) {
+        return k !== "answer" && k !== "request_id" && k !== "requestId"; // a private recovery UUID is never published
+      });
+      var table = el("div", { className: "kv" });
+      rows.forEach(function (key) {
+        var value = row[key];
+        var valueEl;
+        if (key === "network") {
+          valueEl = el("span", { className: "kv-v", text: String(value) });
+        } else if (key === "transaction" && isTxHash(value)) {
+          var net = typeof row.network === "string" ? row.network : "";
+          if (net === "eip155:8453") {
+            valueEl = el("span", { className: "kv-v" }, [el("a", { text: String(value), attrs: { href: "https://basescan.org/tx/" + value, rel: "noopener noreferrer", target: "_blank" } })]);
+          } else {
+            valueEl = el("span", { className: "kv-v mono", text: String(value) });
+          }
+        } else if (isObject(value) || Array.isArray(value)) {
+          valueEl = el("span", { className: "kv-v mono", text: JSON.stringify(value) });
+        } else {
+          valueEl = el("span", { className: "kv-v mono", text: String(value) });
+        }
+        table.appendChild(el("div", { className: "kv-row" }, [
+          el("span", { className: "kv-k", text: PROOF_LABELS[key] || humanize(key) }),
+          valueEl
+        ]));
+      });
+      card.appendChild(table);
+      if (typeof row.answer === "string" && row.answer) {
+        var pre = el("pre", { className: "proof-answer", text: row.answer });
+        card.appendChild(el("p", { className: "small-note", text: "Answer returned for this paid request:" }));
+        card.appendChild(pre);
+      }
+      listHost.appendChild(card);
+    });
+  }
+
+  function loadProof() {
+    var statusHost = document.getElementById("proof-status");
+    setStatus(statusHost, "", "Checking /proof.json…");
+    fetchJson("/proof.json").then(function (result) {
+      if (!result.ok) {
+        if (result.kind === "http" && result.status === 404) {
+          setStatus(statusHost, "warn", "Live proof not yet published. /proof.json returned HTTP 404 — there is no verified paid request to show yet, and this page will not display placeholder proof.");
+        } else {
+          setStatus(statusHost, "err", "Could not read /proof.json. " + failureText(result, "/proof.json") + " No proof data is shown.");
+        }
+        clear(document.getElementById("proof-list"));
+        return;
+      }
+      renderProof(result.data);
+    }, function () {
+      setStatus(statusHost, "err", "Could not read /proof.json: the request failed before a response arrived. No proof data is shown.");
+      clear(document.getElementById("proof-list"));
+    });
+  }
+
+  // ---------- wire up ----------
+  function boot() {
+    fillEndpoints();
+    loadModels();
+    loadProof();
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
+  else boot();
+})();
+</script>
+</body>
+</html>

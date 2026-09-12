@@ -8,13 +8,16 @@
   },
   "scripts": {
     "start": "node server.mjs",
-    "test": "node --test test.mjs"
+    "test": "node --test test.mjs mcp.test.mjs circle-signer.test.mjs postpriced.test.mjs"
   },
   "dependencies": {
     "@circle-fin/x402-batching": "3.4.0",
+    "@modelcontextprotocol/sdk": "1.30.0",
     "@x402/core": "2.25.0",
     "@x402/evm": "2.25.0",
+    "@x402/mcp": "2.25.0",
     "express": "5.2.1",
-    "viem": "2.56.3"
+    "viem": "2.56.3",
+    "zod": "3.25.76"
   }
 }

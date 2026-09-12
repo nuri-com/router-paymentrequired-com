@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="LLM Wallet Router">
+  <rect width="64" height="64" rx="14" fill="#ffffff"/>
+  <rect x="1" y="1" width="62" height="62" rx="13" fill="none" stroke="#bfd3ff" stroke-width="2"/>
+  <path d="M32 14 48 32 32 50 16 32Z" fill="none" stroke="#1d4ed8" stroke-width="4" stroke-linejoin="round"/>
+  <circle cx="32" cy="32" r="5" fill="#1d4ed8"/>
+</svg>
