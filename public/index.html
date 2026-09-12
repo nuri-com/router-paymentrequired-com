@@ -225,15 +225,15 @@
           <p><code>GET /v1/models</code> returns the priced models, the tariffs, and the request limits. Free, no payment header.</p>
         </div>
         <div class="card">
-          <p class="num">2 · Authorize</p>
+          <p class="num">2 · Ask</p>
           <p>The router prepares your answer privately and measures its actual input and output tokens. Your agent receives an exact x402 invoice, not an estimated token bill.</p>
         </div>
         <div class="card">
-          <p class="num">3 · Call</p>
-          <p>Send the request to <code>POST /v1/chat/completions</code>, or call the paid <code>chat</code> MCP tool. The payment travels with the request.</p>
+          <p class="num">3 · Pay the invoice</p>
+          <p>Your wallet checks the exact invoice against its budget, signs that amount, and repeats the same HTTP request or MCP call with the payment.</p>
         </div>
         <div class="card">
-          <p class="num">4 · Settle once</p>
+          <p class="num">4 · Get the answer</p>
           <p>Your wallet pays that exact invoice within its spending limit. The prepared answer and payment receipt are then released, with one settlement per answer.</p>
         </div>
       </div>
@@ -823,7 +823,8 @@
     var published = payload.published_at || payload.generated_at || payload.updated_at || payload.timestamp;
     var text = "Published by the operator in /proof.json: " + results.length + " result" + (results.length === 1 ? "" : "s") + ".";
     if (published) text += " Published at " + String(published) + ".";
-    text += " Numbers are reproduced from that file only — the page does not compute, round or invent them.";
+    if (typeof payload.total_usdc === "string") text += " Total paid: " + payload.total_usdc + " USDC.";
+    text += " Actual token usage, returned answers and transaction receipts below.";
     setStatus(statusHost, "ok", text);
 
     results.forEach(function (row, index) {
