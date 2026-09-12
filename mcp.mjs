@@ -77,13 +77,22 @@ export function createMcpServer(core) {
   }
   const priced = core.models.data?.[0];
   if (!priced?.id) throw new Error('createMcpServer requires core.models with one priced model');
+  // Every configured model id is selectable; the SDK schema rejects an unpriced
+  // model before the handler can reach a payment or a settlement.
+  const pricedModels = core.models.data.map(model => model.id).filter(id => typeof id === 'string' && id.length);
+  const modelSchema = z.enum(pricedModels);
   const limits = { ...FALLBACK_LIMITS, ...(priced.limits ?? {}) };
+  const pricing = core.models.pricing;
+  const priceText = pricing
+    ? `metered ${pricing.input_per_million} USDC per million input tokens + ${pricing.output_per_million} USDC per million output tokens + ${pricing.request_fee} USDC per request, charged after the answer from the provider's reported usage (the signed ${pricing.max_authorized_usdc} USDC ceiling is an authorization limit, not a price)`
+    : `${priced.payment?.priceUSDC ?? 'the quoted'} USDC per completed response`;
   // One paid resource URL, shared verbatim with the HTTP path: the core binds a
   // payment to it and rejects any envelope signed for a different resource.
   try { new URL(core.mcpEndpoint); } catch { throw new Error('createMcpServer requires an absolute core.mcpEndpoint'); }
   const resourceUrl = createToolResourceUrl(PAID_TOOL, core.mcpEndpoint);
 
   const chatInputSchema = z.object({
+    model: modelSchema.optional(),
     messages: z.array(z.object({
       role: z.enum(['system', 'user', 'assistant']),
       content: z.string().min(1).max(limits.requestBytes),
@@ -94,7 +103,7 @@ export function createMcpServer(core) {
 
   const server = new McpServer(
     { name: 'llm-x402-router', version: '0.1.0' },
-    { instructions: `Paid ${priced.id} completion over x402. Free tools: ${FREE_TOOLS.join(', ')}. Call ${PAID_TOOL} without _meta["x402/payment"] to get the PaymentRequired quote as an isError result, then repeat the identical call with _meta["x402/payment"] = PaymentPayload.` },
+    { instructions: `Paid completion over x402. Priced models: ${pricedModels.join(', ')} (pass model to choose one; it defaults to ${priced.id}). Free tools: ${FREE_TOOLS.join(', ')}. Call ${PAID_TOOL} without _meta["x402/payment"] to get the PaymentRequired quote as an isError result, then repeat the identical call with _meta["x402/payment"] = PaymentPayload.` },
   );
 
   server.registerTool('list_models', {
@@ -106,26 +115,28 @@ export function createMcpServer(core) {
 
   server.registerTool('quote', {
     title: 'Free payment quote',
-    description: 'Free. The exact PaymentRequired (network, asset, amount, payTo, timeout) for the paid chat tool. Calling this never charges anything.',
+    description: `Free. The exact PaymentRequired (network, asset, amount, payTo, timeout) for the paid chat tool, for the selected model (default ${priced.id}). Calling this never charges anything.`,
+    inputSchema: z.object({ model: modelSchema.optional() }).strict(),
     outputSchema: paymentRequiredSchema,
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  }, () => {
-    const paymentRequired = core.getPaymentRequired(resourceUrl);
+  }, args => {
+    const paymentRequired = core.getPaymentRequired(resourceUrl, args.model ?? priced.id);
     return { content: jsonText(paymentRequired), structuredContent: paymentRequired };
   });
 
   server.registerTool(PAID_TOOL, {
     title: 'Paid chat completion',
-    description: `Paid: ${priced.payment?.priceUSDC ?? 'the quoted'} USDC per completed response for ${priced.id}. Text-only messages (${limits.messages} max), ${limits.outputTokens} output tokens max, ${limits.requestBytes} input bytes max, no streaming. Call with no _meta["x402/payment"] to receive the PaymentRequired quote as an isError result; repeat the identical call with _meta["x402/payment"] = PaymentPayload. Pass request_id to make retries idempotent: the same request_id returns the same answer and receipt with X-Charged-USDC 0 and no second settlement.`,
+    description: `Paid: ${priceText} for the selected model (default ${priced.id}). Text-only messages (${limits.messages} max), ${limits.outputTokens} output tokens max, ${limits.requestBytes} input bytes max, no streaming. Call with no _meta["x402/payment"] to receive the PaymentRequired quote as an isError result; repeat the identical call with _meta["x402/payment"] = PaymentPayload. Pass request_id to make retries idempotent: the same request_id returns the same answer and receipt with X-Charged-USDC 0 and no second settlement.`,
     inputSchema: chatInputSchema,
     outputSchema: paidOutputSchema,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   }, async (args, extra) => {
-    const body = { model: priced.id, messages: args.messages, stream: false, ...(args.max_tokens === undefined ? {} : { max_tokens: args.max_tokens }) };
+    const model = args.model ?? priced.id;
+    const body = { model, messages: args.messages, stream: false, ...(args.max_tokens === undefined ? {} : { max_tokens: args.max_tokens }) };
     const bytes = Buffer.byteLength(JSON.stringify(body));
     if (bytes > limits.requestBytes) return errorResult(`Request is ${bytes} bytes; the priced limit is ${limits.requestBytes} bytes. No payment was settled.`);
     const payment = extractPaymentFromMeta(extra);
-    if (!payment) return paymentRequiredResult(core.getPaymentRequired(resourceUrl));
+    if (!payment) return paymentRequiredResult(core.getPaymentRequired(resourceUrl, model));
     const result = await core.executePaid({
       body,
       paymentHeader: encodePaymentSignatureHeader(payment),
@@ -195,5 +206,15 @@ function settledResult(headers, body) {
   }
   let toolResult = { content: [{ type: 'text', text: answer }], structuredContent: completion };
   if (headers['PAYMENT-RESPONSE']) toolResult = attachPaymentResponseToMeta(toolResult, decodePaymentResponseHeader(headers['PAYMENT-RESPONSE']));
+  // Billing metadata mirrors the HTTP headers of this very settlement: the amount
+  // charged for THIS call (0 for a cached/idempotent replay, never a second charge)
+  // and the request id that recovers it. The itemised invoice stays in
+  // structuredContent, where a replay keeps the original usage and amount.
+  if (headers['X-Charged-USDC'] !== undefined || headers['X-Request-ID'] !== undefined) {
+    toolResult._meta = { ...(toolResult._meta ?? {}), 'x402/billing': {
+      chargedUSDC: headers['X-Charged-USDC'] ?? null,
+      requestId: headers['X-Request-ID'] ?? null,
+    } };
+  }
   return toolResult;
 }
