@@ -226,7 +226,7 @@
         </div>
         <div class="card">
           <p class="num">2 · Authorize</p>
-          <p>Your wallet signs one x402 v2 <code>upto</code> authorization that caps the maximum spend for that single request. Nothing is sent to the router yet.</p>
+          <p>The router prepares your answer privately and measures its actual input and output tokens. Your agent receives an exact x402 invoice, not an estimated token bill.</p>
         </div>
         <div class="card">
           <p class="num">3 · Call</p>
@@ -234,7 +234,7 @@
         </div>
         <div class="card">
           <p class="num">4 · Settle once</p>
-          <p>Actual input and output tokens are metered and billed at or below your cap, one settlement per completed answer, with a receipt.</p>
+          <p>Your wallet pays that exact invoice within its spending limit. The prepared answer and payment receipt are then released, with one settlement per answer.</p>
         </div>
       </div>
     </section>
@@ -302,7 +302,7 @@
       <div class="grid cols-2" style="margin-top:20px">
         <div class="card white">
           <h3>Maximum authorized vs. actual charge</h3>
-          <p>The maximum authorized amount is a ceiling your wallet signs for one request. It is <strong>not</strong> the charge. You are billed the metered amount for that answer, which is at or below the ceiling; the ceiling itself is never charged on its own. Unused headroom is simply not billed.</p>
+          <p>The client budget is <strong>not</strong> the charge. The answer is prepared first, its actual token cost is calculated, and your wallet signs only that exact invoice amount. A bill above the budget is refused, not charged.</p>
         </div>
         <div class="card white">
           <h3>When you are not billed</h3>
@@ -321,11 +321,11 @@
         </div>
         <div class="card">
           <h3>One x402 authorization per request</h3>
-          <p>Your client signs a single x402 v2 <code>upto</code> authorization for the request's maximum. Depending on the client, the USDC spending approval for the payment contract is a one-time setup — an approval, not a transfer, so the funds stay in your wallet.</p>
+          <p>Your client signs a single x402 v2 <code>exact</code> USDC authorization after receiving the invoice. This EIP-3009 path needs no token allowance, router deposit or Gateway top-up.</p>
         </div>
         <div class="card">
           <h3>An x402-aware client</h3>
-          <p>A client that only implements fixed-price <code>exact</code> payments cannot pay here: this service uses the v2 <code>upto</code> scheme so a request can be billed for real input/output usage inside the cap. Use an x402-aware HTTP client or an MCP wallet bridge that supports it.</p>
+          <p>Use a client with x402 v2 <code>exact</code> EIP-3009 support on Base, or an MCP wallet bridge. The invoice amount is calculated from actual usage before signing; exact payment does not mean a flat per-call price.</p>
         </div>
         <div class="card">
           <h3>Keep the recovery key private</h3>
@@ -375,7 +375,7 @@
       <p class="small-note">A plain MCP client can discover and quote for free, but paying needs payment handling on the wallet side. The sample is a real endpoint; the paid <code>chat</code> tool is the only thing that can be charged.</p>
 
       <h3 style="margin-top:26px">Request flow in one line</h3>
-      <pre id="snip-flow" tabindex="0">wallet → x402 v2 upto authorization → paid call → metered answer + receipt (one settlement, ≤ your cap)</pre>
+      <pre id="snip-flow" tabindex="0">model request → answer prepared privately → actual-token invoice → exact wallet payment → answer + receipt</pre>
       <div class="snip-actions">
         <button class="copy" type="button" data-copy="#snip-flow">Copy flow</button>
         <span class="copy-status" role="status" aria-live="polite"></span>
@@ -607,7 +607,7 @@
     input_per_million: "Input — per million tokens",
     output_per_million: "Output — per million tokens",
     request_fee: "Completed-request fee",
-    max_authorized_usdc: "Maximum authorized per request (a ceiling, not a charge)",
+    max_authorized_usdc: "Client budget per request (not a charge)",
     version: "Tariff version"
   };
   var PAYMENT_LABELS = {
@@ -731,7 +731,7 @@
       { k: "Input — per million tokens", v: "1", u: "USDC", hi: false },
       { k: "Output — per million tokens", v: "3", u: "USDC", hi: false },
       { k: "Completed-request fee", v: "0.002", u: "USDC", hi: false },
-      { k: "Maximum authorized per request", v: "0.010000", u: "USDC ceiling — never charged on its own", hi: true }
+      { k: "Client budget per request", v: "0.010000", u: "USDC budget — not the invoice amount", hi: true }
     ];
     var live = false;
     var version = "beta-1";
@@ -744,7 +744,7 @@
         ["input_per_million", "Input — per million tokens", "USDC per million tokens"],
         ["output_per_million", "Output — per million tokens", "USDC per million tokens"],
         ["request_fee", "Completed-request fee", "USDC per completed request"],
-        ["max_authorized_usdc", "Maximum authorized per request", "USDC ceiling — never charged on its own"]
+        ["max_authorized_usdc", "Client budget per request", "USDC budget — not the invoice amount"]
       ];
       cells = fields.filter(function (f) { return pricing[f[0]] !== undefined; }).map(function (f) {
         return { k: f[1], v: String(pricing[f[0]]), u: f[2].replace("USDC", currency), hi: f[0] === "max_authorized_usdc" };
@@ -767,7 +767,7 @@
     if (live) {
       setStatus(source, "ok", "These numbers are read live from the tariff in GET /v1/models (tariff version " + version + "). The strings are shown exactly as the endpoint publishes them.");
     } else {
-      setStatus(source, "warn", "The live response did not include a tariff object, so the documented beta tariff is shown instead: 1 USDC per million input tokens, 3 USDC per million output tokens, plus a 0.002 USDC fee per completed request, capped at a 0.010000 USDC maximum authorization per request (tariff version beta-1). Confirm it against GET /v1/models before paying.");
+      setStatus(source, "warn", "The live response did not include a tariff object, so the documented beta tariff is shown instead: 1 USDC per million input tokens, 3 USDC per million output tokens, plus a 0.002 USDC fee per completed request, capped at a 0.010000 USDC client budget per request (tariff version beta-1). Confirm it against GET /v1/models before paying.");
     }
   }
 
