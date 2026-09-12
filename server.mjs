@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { pathToFileURL, fileURLToPath } from 'node:url';
 import { MAX_AUTHORIZED_ATOMIC, RATES, TARIFF, billUsage, formatAtomic, meteredInvoice, reportedUsage, withInvoice } from './metering.mjs';
 import { mountMcp } from './mcp.mjs';
 
@@ -379,6 +379,7 @@ export async function createApp({ sellerAddress, testPayer, endpoint, upstreamKe
   // The paid MCP surface shares this core (one journal, one settlement path) and must
   // be mounted before the 404 catch-all.
   mountMcp(app, core);
+  app.use(express.static(fileURLToPath(new URL('./public', import.meta.url)), { dotfiles: 'deny', index: 'index.html', maxAge: 0 }));
   app.use((_req, res) => res.status(404).json({ error: 'Not found' }));
   app.use((error, _req, res, _next) => res.status(Number.isInteger(error.status) && error.status >= 400 && error.status < 500 ? error.status : error instanceof SyntaxError ? 400 : 500).json({ error: 'Request rejected' }));
   return core;

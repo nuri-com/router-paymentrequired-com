@@ -61,6 +61,7 @@ export function readUsage(completion) {
     : usage.output_tokens !== undefined ? tokenCount(usage.output_tokens, 'usage.output_tokens') : undefined;
   if (input === undefined || output === undefined) throw new Error('Upstream reported no token usage for a metered answer');
   if (output < 1n) throw new Error('Upstream reported no completion tokens for a generated answer');
+  if (input > BigInt(Number.MAX_SAFE_INTEGER) || output > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('Unsafe token usage integer');
   return { input_tokens: Number(input), output_tokens: Number(output) };
 }
 

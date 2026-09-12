@@ -25,9 +25,12 @@ const mcp = new Client({ name: 'circle-wallet-paid-conversation-proof', version:
 await mcp.connect(new StreamableHTTPClientTransport(new URL(`${ORIGIN}/mcp`)));
 const catalog = (await mcp.callTool({ name: 'list_models', arguments: {} })).structuredContent;
 assert.ok(catalog?.data?.length > 0);
+assert.deepEqual(catalog.pricing, { currency: 'USDC', input_per_million: '1', output_per_million: '3', request_fee: '0.002', max_authorized_usdc: '0.01', version: 'beta-1' });
 for (const model of catalog.data) {
   assert.equal(model.payment.network, 'eip155:8453');
   assert.equal(model.payment.gatewayDepositRequired, false);
+  assert.equal(model.payment.restrictedPayer, false);
+  assert.equal(model.payment.scheme, 'upto');
 }
 console.log(JSON.stringify({ endpoint: `${ORIGIN}/mcp`, models: catalog.data.map(m => m.id), mode: PAY ? 'live_paid_three_turns' : 'discovery_only' }));
 if (!PAY) { await mcp.close(); process.exit(0); }

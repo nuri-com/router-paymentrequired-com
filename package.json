@@ -8,7 +8,7 @@
   },
   "scripts": {
     "start": "node server.mjs",
-    "test": "node --test test.mjs mcp.test.mjs"
+    "test": "node --test test.mjs mcp.test.mjs circle-signer.test.mjs"
   },
   "dependencies": {
     "@circle-fin/x402-batching": "3.4.0",
