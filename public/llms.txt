@@ -1,0 +1,59 @@
+# LLM Wallet Router
+
+> A registration-free paid LLM router: free model and price discovery over HTTP and MCP, and paid text chat settled from the caller's own wallet with x402 v2 on Base USDC. No account, no email, no router API key, no prepaid balance, no subscription.
+
+Machine-readable summary. Human-readable landing page: <https://x402-direct.46-225-27-102.sslip.io/>
+
+## Endpoints
+
+All endpoints share one origin: `https://x402-direct.46-225-27-102.sslip.io`
+
+- Paid inference (OpenAI-style, text subset): `POST /v1/chat/completions`
+  <https://x402-direct.46-225-27-102.sslip.io/v1/chat/completions>
+- Free model, tariff and limit discovery: `GET /v1/models`
+  <https://x402-direct.46-225-27-102.sslip.io/v1/models>
+- Free service status and network: `GET /healthz`
+  <https://x402-direct.46-225-27-102.sslip.io/healthz>
+- Native paid MCP (streamable HTTP, stateless, POST only, JSON responses): `POST /mcp`
+  <https://x402-direct.46-225-27-102.sslip.io/mcp>
+- Operator-published paid-request proofs (optional, may be absent): `GET /proof.json`
+  <https://x402-direct.46-225-27-102.sslip.io/proof.json>
+
+## Request body (paid HTTP endpoint)
+
+`application/json`, text only. Accepted fields: `model`, `messages` (roles `system`, `user`, `assistant`; `content` is a string), optional `max_tokens`, optional `stream`. Requests larger than the published byte limit, or with extra fields, tools, images, `n` or other OpenAI options, are rejected before any settlement.
+
+## MCP tools
+
+- `list_models` — free. The priced models with payment requirements and limits.
+- `quote` — free. The exact x402 PaymentRequired (network, asset, amount, payTo, timeout). Never charges.
+- `chat` — paid. Sending it without `params._meta["x402/payment"]` returns the PaymentRequired as a tool error result; repeating the identical call with that payment pays once and returns the answer.
+
+MCP initialization, tool discovery and the free tools cost nothing. Registering this MCP server does not pay anything: a charge can only happen inside the paid `chat` tool call.
+
+## Payment model
+
+- Scheme: x402 v2 `upto` — the caller signs one bounded authorization per request (a maximum), the service meters actual input/output tokens and bills at or below that maximum. Funds stay in the caller's wallet; there is no deposit into this service and no Gateway balance requirement.
+- Network and asset: Base mainnet USDC (`eip155:8453`, USDC `0x833589fcd6edb6e08f4c7c32d4f71b54bda02913`).
+- Tariff version `beta-1`: input 1 USDC per million tokens, output 3 USDC per million tokens, plus a 0.002 USDC fee per completed request.
+- `max_authorized_usdc` (0.01) is a per-request ceiling the wallet signs for, not the charge. The billed amount is the metered usage up to that ceiling.
+- Settlement happens once per completed answer. Upstream failure, an empty or malformed answer, or a rejected request before settlement incurs no payment.
+- Authoritative values come from `GET /v1/models`; the numbers above are the documented beta tariff and should be confirmed against that endpoint.
+
+## Wallet requirements
+
+- A Base mainnet USDC balance in the wallet that calls the service.
+- An x402-aware client or wallet bridge that signs x402 v2 `upto` authorizations. A client that supports only fixed-price `exact` payments cannot pay here.
+- The USDC spending approval for the payment contract is a one-time approval, not a transfer: funds are not moved into the service ahead of time.
+- Optional: pass a private random UUIDv4 as `request_id` (MCP) or `Idempotency-Key` (HTTP) to make retries free and recover the same answer. It is a per-request recovery capability, not an account or API key; direct payment signatures are public calldata, so this value is what proves recovery. Do not publish it.
+
+## Client notes
+
+- A call to `POST /v1/chat/completions` with no payment header costs nothing and returns HTTP 402 with the exact x402 requirement to sign.
+- This is not a full OpenAI-compatible service: it is a bounded text subset. Tool calling, the Responses API, images and multi-model routing are not offered.
+- Service status: capped beta. No partner logos, customer statistics or unverified payment claims are published. Verified paid-request proofs appear at `/proof.json` when the operator publishes them; if that file is absent, no proof is being claimed.
+
+## Optional
+
+- Landing page: <https://x402-direct.46-225-27-102.sslip.io/>
+- This file: <https://x402-direct.46-225-27-102.sslip.io/llms.txt>
