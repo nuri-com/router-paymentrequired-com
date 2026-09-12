@@ -1,0 +1,9 @@
+{
+  "network": "eip155:84532",
+  "sellerAddress": "0xb36322bF12b2d0260d2700fdDf7328774f88722E",
+  "testPayer": "0x7E1C58dac0852E4b1055AeBE3b71C3b5898cc0fF",
+  "priceAtomic": "1000",
+  "facilitatorUrl": "https://gateway-api-testnet.circle.com",
+  "endpoint": "https://x402.46-225-27-102.sslip.io/v1/chat/completions",
+  "task": "https://github.com/nuri-com/emino-swarm-board/issues/53"
+}
