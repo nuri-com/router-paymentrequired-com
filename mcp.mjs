@@ -1,0 +1,199 @@
+// Native paid MCP surface for the x402 LLM router.
+//
+// Free: initialize, notifications/initialized, tools/list (MCP SDK), plus the
+// `list_models` and `quote` tools.
+// Paid: `chat`. The payment travels in tools/call params._meta["x402/payment"]
+// and is handed to the SAME core.executePaid() the HTTP endpoint uses, through
+// the identical base64 envelope the HTTP path already speaks. This module never
+// verifies, signs or settles anything itself (no createPaymentWrapper): it only
+// translates wire formats, so there is exactly one settlement path.
+//
+// Streamable HTTP in stateless mode: a fresh McpServer + transport per request,
+// JSON responses only (no SSE) and no `stream: true` upstream requests, so the
+// buffered OpenAI JSON body cannot fail to parse after a settlement.
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { decodePaymentRequiredHeader, decodePaymentResponseHeader, encodePaymentSignatureHeader } from '@x402/core/http';
+import { attachPaymentResponseToMeta, createToolResourceUrl, extractPaymentFromMeta } from '@x402/mcp';
+import { z } from 'zod';
+
+export const MCP_PATH = '/mcp';
+export const PAID_TOOL = 'chat';
+export const FREE_TOOLS = ['list_models', 'quote'];
+export const TOOL_NAMES = [...FREE_TOOLS, PAID_TOOL];
+
+const FALLBACK_LIMITS = { messages: 16, outputTokens: 512, requestBytes: 16384 };
+const IDEMPOTENCY_KEY = /^[A-Za-z0-9._-]{8,128}$/;
+const JSONRPC = { jsonrpc: '2.0', error: { code: -32603, message: 'Internal error' }, id: null };
+
+// Output schema for the priced answer: the buffered OpenAI completion body is
+// the structuredContent, and content[0].text repeats the model answer.
+const completionChoices = z.array(z.object({
+  message: z.object({ role: z.string().optional(), content: z.string().min(1) }).passthrough(),
+}).passthrough()).min(1);
+
+// Output schema for the free quote / native 402 payload.
+const acceptSchema = z.object({
+  scheme: z.string(), network: z.string(), asset: z.string(), amount: z.string(),
+  payTo: z.string(), maxTimeoutSeconds: z.number().int(),
+}).passthrough();
+const paymentRequiredSchema = z.object({
+  x402Version: z.number().int(),
+  resource: z.object({ url: z.string().url() }).passthrough(),
+  accepts: z.array(acceptSchema).min(1),
+}).passthrough();
+
+// A tool that can return structuredContent MUST declare an outputSchema that
+// admits every structuredContent it returns: the MCP SDK client validates the
+// structured content against the declared schema even when isError is true, and
+// it silently drops any outputSchema that is not a plain object schema (so
+// z.union cannot be used here). The two payloads chat can return are therefore
+// both optional branches of one object schema; the handler always sets exactly
+// one of them.
+const paidOutputSchema = z.object({
+  choices: completionChoices.optional(),
+  x402Version: paymentRequiredSchema.shape.x402Version.optional(),
+  resource: paymentRequiredSchema.shape.resource.optional(),
+  accepts: paymentRequiredSchema.shape.accepts.optional(),
+}).passthrough();
+
+const modelListSchema = z.object({
+  object: z.literal('list'),
+  data: z.array(z.object({ id: z.string().min(1) }).passthrough()).min(1),
+}).passthrough();
+
+const errorResult = text => ({ content: [{ type: 'text', text }], isError: true });
+const jsonText = value => [{ type: 'text', text: JSON.stringify(value) }];
+
+/**
+ * Builds the MCP server exposing exactly three tools: list_models (free),
+ * quote (free) and chat (paid through core.executePaid, never settled twice).
+ * Arguments are validated against the declared schemas by the SDK before the
+ * handler runs, so an invalid call can never reach a settlement.
+ */
+export function createMcpServer(core) {
+  for (const member of ['executePaid', 'getPaymentRequired', 'models', 'mcpEndpoint']) {
+    if (!core?.[member]) throw new Error(`createMcpServer requires core.${member}`);
+  }
+  const priced = core.models.data?.[0];
+  if (!priced?.id) throw new Error('createMcpServer requires core.models with one priced model');
+  const limits = { ...FALLBACK_LIMITS, ...(priced.limits ?? {}) };
+  // One paid resource URL, shared verbatim with the HTTP path: the core binds a
+  // payment to it and rejects any envelope signed for a different resource.
+  try { new URL(core.mcpEndpoint); } catch { throw new Error('createMcpServer requires an absolute core.mcpEndpoint'); }
+  const resourceUrl = createToolResourceUrl(PAID_TOOL, core.mcpEndpoint);
+
+  const chatInputSchema = z.object({
+    messages: z.array(z.object({
+      role: z.enum(['system', 'user', 'assistant']),
+      content: z.string().min(1).max(limits.requestBytes),
+    }).strict()).min(1).max(limits.messages),
+    max_tokens: z.number().int().min(1).max(limits.outputTokens).optional(),
+    request_id: z.string().regex(IDEMPOTENCY_KEY).optional(),
+  }).strict();
+
+  const server = new McpServer(
+    { name: 'llm-x402-router', version: '0.1.0' },
+    { instructions: `Paid ${priced.id} completion over x402. Free tools: ${FREE_TOOLS.join(', ')}. Call ${PAID_TOOL} without _meta["x402/payment"] to get the PaymentRequired quote as an isError result, then repeat the identical call with _meta["x402/payment"] = PaymentPayload.` },
+  );
+
+  server.registerTool('list_models', {
+    title: 'List priced models',
+    description: 'Free. The models this router prices, with payment requirements and request limits.',
+    outputSchema: modelListSchema,
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  }, () => ({ content: jsonText(core.models), structuredContent: core.models }));
+
+  server.registerTool('quote', {
+    title: 'Free payment quote',
+    description: 'Free. The exact PaymentRequired (network, asset, amount, payTo, timeout) for the paid chat tool. Calling this never charges anything.',
+    outputSchema: paymentRequiredSchema,
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  }, () => {
+    const paymentRequired = core.getPaymentRequired(resourceUrl);
+    return { content: jsonText(paymentRequired), structuredContent: paymentRequired };
+  });
+
+  server.registerTool(PAID_TOOL, {
+    title: 'Paid chat completion',
+    description: `Paid: ${priced.payment?.priceUSDC ?? 'the quoted'} USDC per completed response for ${priced.id}. Text-only messages (${limits.messages} max), ${limits.outputTokens} output tokens max, ${limits.requestBytes} input bytes max, no streaming. Call with no _meta["x402/payment"] to receive the PaymentRequired quote as an isError result; repeat the identical call with _meta["x402/payment"] = PaymentPayload. Pass request_id to make retries idempotent: the same request_id returns the same answer and receipt with X-Charged-USDC 0 and no second settlement.`,
+    inputSchema: chatInputSchema,
+    outputSchema: paidOutputSchema,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  }, async (args, extra) => {
+    const body = { model: priced.id, messages: args.messages, stream: false, ...(args.max_tokens === undefined ? {} : { max_tokens: args.max_tokens }) };
+    const bytes = Buffer.byteLength(JSON.stringify(body));
+    if (bytes > limits.requestBytes) return errorResult(`Request is ${bytes} bytes; the priced limit is ${limits.requestBytes} bytes. No payment was settled.`);
+    const payment = extractPaymentFromMeta(extra);
+    if (!payment) return paymentRequiredResult(core.getPaymentRequired(resourceUrl));
+    const result = await core.executePaid({
+      body,
+      paymentHeader: encodePaymentSignatureHeader(payment),
+      resourceUrl,
+      idempotencyKey: args.request_id,
+    });
+    return toToolResult(result);
+  });
+
+  return server;
+}
+
+/**
+ * Mounts POST /mcp on an express app. Must be registered BEFORE the app's
+ * 404 catch-all. Stateless: one fresh server + transport per request.
+ */
+export function mountMcp(app, core) {
+  const handler = async (req, res) => {
+    const server = createMcpServer(core);
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+    res.on('close', () => {
+      transport.close().catch(() => {});
+      server.close().catch(() => {});
+    });
+    try {
+      await server.connect(transport);
+      await transport.handleRequest(req, res, req.body);
+    } catch {
+      if (!res.headersSent) res.status(500).json(JSONRPC);
+      await transport.close().catch(() => {});
+    }
+  };
+  app.post(MCP_PATH, handler);
+  app.all(MCP_PATH, (_req, res) => res.status(405).set('Allow', 'POST').json({ jsonrpc: '2.0', error: { code: -32600, message: 'MCP streamable HTTP endpoint accepts POST only' }, id: null }));
+  return app;
+}
+
+// A native 402: a payment WAS requested, so it is an isError result carrying the
+// PaymentRequired as both structuredContent and JSON text (no protocol error).
+function paymentRequiredResult(paymentRequired) {
+  return { content: jsonText(paymentRequired), structuredContent: paymentRequired, isError: true };
+}
+
+// Maps the shared core's HTTP-style result onto MCP. Never calls the core twice,
+// so a failure here can never create a second payment.
+function toToolResult(result) {
+  const { status, headers = {}, body } = result ?? {};
+  if (status === 200) return settledResult(headers, body);
+  if (status === 402 && headers['PAYMENT-REQUIRED']) return paymentRequiredResult(decodePaymentRequiredHeader(headers['PAYMENT-REQUIRED']));
+  // Every other failure is reported as an informative tool error with no new
+  // payment requirement, so an x402 client cannot settle by retrying it.
+  const error = typeof body === 'object' && body !== null ? body.error : undefined;
+  const requestId = typeof body === 'object' && body !== null ? body.requestId : undefined;
+  return errorResult(`${error ?? 'Request rejected'} (HTTP ${status}${requestId ? `, request_id ${requestId}` : ''}). No new payment is requested; do not retry with a fresh payment until the request is fixed.`);
+}
+
+function settledResult(headers, body) {
+  let completion;
+  try {
+    completion = JSON.parse(typeof body === 'string' ? body : JSON.stringify(body));
+  } catch {
+    return errorResult('The charged response was not valid JSON; the answer and receipt are retained for reconciliation. Do not pay again.');
+  }
+  const answer = completion?.choices?.[0]?.message?.content;
+  if (typeof answer !== 'string' || answer.length === 0) {
+    return errorResult('The charged response contained no answer; it is retained for reconciliation. Do not pay again.');
+  }
+  let toolResult = { content: [{ type: 'text', text: answer }], structuredContent: completion };
+  if (headers['PAYMENT-RESPONSE']) toolResult = attachPaymentResponseToMeta(toolResult, decodePaymentResponseHeader(headers['PAYMENT-RESPONSE']));
+  return toolResult;
+}
