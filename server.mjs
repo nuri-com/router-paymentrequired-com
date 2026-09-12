@@ -13,8 +13,10 @@ import { dirname } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { MAX_AUTHORIZED_ATOMIC, RATES, TARIFF, billUsage, formatAtomic, meteredInvoice, reportedUsage, withInvoice } from './metering.mjs';
 import { mountMcp } from './mcp.mjs';
+import { BASE_NETWORK, PAYAI_FACILITATOR, POSTPRICED_MODE, createPostpricedCore } from './postpriced.mjs';
 
 export { MAX_AUTHORIZED_ATOMIC, RATES, TARIFF };
+export { BASE_NETWORK, PAYAI_FACILITATOR, POSTPRICED_MODE };
 
 export const NETWORK = 'eip155:84532';
 export const FACILITATOR = 'https://gateway-api-testnet.circle.com';
@@ -57,7 +59,13 @@ export function validateBody(body, modelIds = [MODEL]) {
   return { model: body.model, messages: body.messages.map(({ role, content }) => ({ role, content })), max_tokens, stream: body.stream ?? false };
 }
 
-export async function createApp({ sellerAddress, testPayer, endpoint, upstreamKey, upstreamUrl = 'http://127.0.0.1:4001/v1/chat/completions', dbPath = '.state/payments.sqlite', network: requestedNetwork = NETWORK, facilitatorUrl, facilitator, revision = 'development', modelIds }) {
+export async function createApp({ sellerAddress, testPayer, endpoint, upstreamKey, upstreamUrl = 'http://127.0.0.1:4001/v1/chat/completions', dbPath = '.state/payments.sqlite', network: requestedNetwork = NETWORK, facilitatorUrl, facilitator, revision = 'development', modelIds, paymentMode }) {
+  // Explicit response-first mode: the answer is generated and metered first, then
+  // billed as an exact x402 invoice for the ACTUAL amount (PayAI facilitator). The
+  // legacy exact canaries and the upto metered policy are untouched and defaulted.
+  if (paymentMode === POSTPRICED_MODE) {
+    return createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath, modelIds, network: requestedNetwork, facilitatorUrl, facilitator, revision, validateBody, normalizeModelIds });
+  }
   const policy = NETWORK_POLICIES[requestedNetwork];
   if (!policy || (facilitatorUrl !== undefined && facilitatorUrl !== policy.facilitatorUrl)) throw new Error('Unsupported or mismatched payment-network policy');
   const NETWORK = requestedNetwork;
@@ -388,11 +396,19 @@ export async function createApp({ sellerAddress, testPayer, endpoint, upstreamKe
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const config = JSON.parse(readFileSync(new URL(process.env.CONFIG_FILE || './deployment.json', import.meta.url)));
   const policy = NETWORK_POLICIES[config.network];
-  const priceOk = policy?.metered ? config.ceilingAtomic === MAX_AUTHORIZED_ATOMIC : config.priceAtomic === AMOUNT;
-  if (!policy || config.facilitatorUrl !== policy.facilitatorUrl || !priceOk) throw new Error('Payment policy mismatch');
+  let port;
+  if (config.paymentMode === POSTPRICED_MODE) {
+    // Pinned policy: Base mainnet USDC through the PayAI facilitator only. No
+    // arbitrary facilitator URL and no other network can be configured.
+    if (config.network !== BASE_NETWORK || config.facilitatorUrl !== PAYAI_FACILITATOR || config.ceilingAtomic !== MAX_AUTHORIZED_ATOMIC) throw new Error('Payment policy mismatch');
+    port = config.port ?? 8404;
+  } else {
+    const priceOk = policy?.metered ? config.ceilingAtomic === MAX_AUTHORIZED_ATOMIC : config.priceAtomic === AMOUNT;
+    if (!policy || config.facilitatorUrl !== policy.facilitatorUrl || !priceOk) throw new Error('Payment policy mismatch');
+    port = policy.port;
+  }
   const { app } = await createApp({ ...config, upstreamKey: process.env.UPSTREAM_KEY, dbPath: process.env.DB_PATH || '.state/payments.sqlite', revision: process.env.BUILD_SHA || 'development' });
-  const port = NETWORK_POLICIES[config.network].port;
-  const server = app.listen(port, '127.0.0.1', () => console.log(JSON.stringify({ listening: `127.0.0.1:${port}`, network: config.network })));
+  const server = app.listen(port, '127.0.0.1', () => console.log(JSON.stringify({ listening: `127.0.0.1:${port}`, network: config.network, paymentMode: config.paymentMode ?? 'legacy-exact-or-upto' })));
   server.requestTimeout = 200000;
   server.headersTimeout = 10000;
 }

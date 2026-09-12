@@ -1,0 +1,418 @@
+// Exact-after-answer billing tests: the REAL express app + REAL MCP server over a
+// REAL @modelcontextprotocol/sdk client, against a loopback upstream "inference"
+// fixture and a stub facilitator that never touches a chain.
+//
+// FIXTURES (everything fake is marked): locally generated throwaway keys with no
+// funds, a stub facilitator that only records what it was asked to verify/settle,
+// and a loopback fixture answering as the upstream provider. No Circle API call,
+// no wallet service, no signing service, no real money, no settlement, no deploy.
+// Counters assert WHEN the core would have verified/settled/generated.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import express from 'express';
+import { once } from 'node:events';
+import { randomUUID } from 'node:crypto';
+import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
+import { ExactEvmScheme as ExactEvmClient } from '@x402/evm/exact/client';
+import { decodePaymentRequiredHeader, encodePaymentSignatureHeader } from '@x402/core/http';
+import { x402Client } from '@x402/core/client';
+import { x402MCPClient } from '@x402/mcp';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { createApp } from './server.mjs';
+import { MCP_PATH, PAID_TOOL } from './mcp.mjs';
+import { MAX_AUTHORIZED_ATOMIC, TARIFF, formatAtomic } from './metering.mjs';
+
+const ENDPOINT = 'https://postpriced.invalid/v1/chat/completions';
+const NETWORK_BASE = 'eip155:8453';
+const MODEL_IDS = ['subs/gpt-6-astra', 'subs/gpt-5.6-luna'];
+const ANSWER = 'fixture-postpriced-answer';
+const TRANSACTION = 'fixture-postpriced-not-a-chain-tx';
+const FIXTURE_BODY = { id: 'fixture-completion', object: 'chat.completion', model: MODEL_IDS[0], choices: [{ index: 0, message: { role: 'assistant', content: ANSWER }, finish_reason: 'stop' }] };
+// Fixture reported usage: 2000 fee + 10 input + 3*20 output = 2070 atomic = 0.00207 USDC.
+const BASE_USAGE = { prompt_tokens: 10, completion_tokens: 20 };
+const ATOMIC = '2070';
+const USDC = formatAtomic(ATOMIC);
+const messages = [{ role: 'user', content: 'fixture prompt' }];
+const body = model => ({ model, messages, max_tokens: 8 });
+
+async function listen(app) {
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return { server, url: `http://127.0.0.1:${server.address().port}` };
+}
+
+// Fixture core: the production createApp in exact-after-answer mode with a stub
+// facilitator and a loopback upstream. Nothing here reaches a chain or a wallet.
+async function harness(t) {
+  const counters = { verify: 0, settle: 0, inference: 0 };
+  const state = { upstreamStatus: 200, upstreamBody: undefined, usage: BASE_USAGE, gate: null, inflight: 0, maxInflight: 0 };
+  const seen = { verify: [], settle: [] };
+  const payer = privateKeyToAccount(generatePrivateKey()); // fixture payer, unfunded
+  const seller = privateKeyToAccount(generatePrivateKey()).address; // fixture seller
+  const upstream = express();
+  upstream.use(express.json());
+  upstream.post('/v1/chat/completions', async (req, res) => {
+    counters.inference++;
+    state.inflight++; state.maxInflight = Math.max(state.maxInflight, state.inflight);
+    try {
+      assert.equal(req.get('PAYMENT-SIGNATURE'), undefined, 'the x402 envelope must never leak upstream');
+      assert.equal(req.body.stream, false);
+      if (state.gate) await state.gate;
+      if (state.upstreamStatus !== 200) return res.status(state.upstreamStatus).json({ error: 'fixture upstream failure' });
+      if (state.upstreamBody !== undefined) return res.type('application/json').send(typeof state.upstreamBody === 'string' ? state.upstreamBody : JSON.stringify(state.upstreamBody));
+      res.json({ ...FIXTURE_BODY, model: req.body.model, usage: state.usage });
+    } finally { state.inflight--; }
+  });
+  const upstreamHost = await listen(upstream);
+  const facilitator = {
+    getSupported: async () => ({ kinds: [{ x402Version: 2, scheme: 'exact', network: NETWORK_BASE }], signers: { 'eip155:*': [] } }),
+    verify: async (payment, requirements) => { counters.verify++; seen.verify.push(requirements); return { isValid: true, payer: payment.payload.authorization.from }; },
+    settle: async (payment, requirements) => {
+      counters.settle++; seen.settle.push(requirements);
+      return { success: true, payer: payment.payload.authorization.from, network: NETWORK_BASE, transaction: TRANSACTION, amount: requirements.amount };
+    },
+  };
+  const core = await createApp({ paymentMode: 'exact-after-answer', network: NETWORK_BASE, sellerAddress: seller, endpoint: ENDPOINT, upstreamKey: 'unit-fixture-key', upstreamUrl: `${upstreamHost.url}/v1/chat/completions`, dbPath: ':memory:', modelIds: MODEL_IDS, facilitator });
+  const gate = await listen(core.app);
+  t.after(async () => {
+    await new Promise(r => gate.server.close(r));
+    await new Promise(r => upstreamHost.server.close(r));
+    core.db.close();
+  });
+  const send = (payload, headers = {}) => fetch(`${gate.url}/v1/chat/completions`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(payload) });
+  // Unsigned first call: prepares + meters the answer and returns the exact invoice 402.
+  const unpaid = async (model = MODEL_IDS[0], key) => {
+    const res = await send(body(model), key ? { 'Idempotency-Key': key } : {});
+    const encoded = res.headers.get('PAYMENT-REQUIRED');
+    return { res, quote: encoded ? decodePaymentRequiredHeader(encoded) : undefined };
+  };
+  // Fixture signer: the official exact client scheme signs the ACTUAL invoice amount
+  // locally (throwaway unfunded key, no wallet service, no chain call).
+  const sign = async (quote, signer = payer) => {
+    const accepted = quote.accepts[0];
+    const payload = await new ExactEvmClient(signer).createPaymentPayload(2, accepted);
+    return { x402Version: 2, ...payload, accepted, resource: quote.resource };
+  };
+  const connect = async () => {
+    const client = new Client({ name: 'postpriced-fixture-client', version: '0.0.0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${gate.url}${MCP_PATH}`)));
+    t.after(() => client.close());
+    return client;
+  };
+  const count = (where, ...args) => core.db.prepare(`SELECT COUNT(*) AS n FROM ${where}${args.length ? ' WHERE state=?' : ''}`).get(...args).n;
+  return { counters, state, seen, core, facilitator, payer, seller, send, unpaid, sign, connect, count, url: gate.url };
+}
+
+const header = payment => ({ 'PAYMENT-SIGNATURE': encodePaymentSignatureHeader(payment) });
+
+test('catalog advertises exact-after-answer billing on Base with the shared tariff', async t => {
+  const h = await harness(t);
+  const catalog = await (await fetch(`${h.url}/v1/models`)).json();
+  const payment = catalog.data[0].payment;
+  assert.equal(payment.scheme, 'exact');
+  assert.equal(payment.network, NETWORK_BASE);
+  assert.equal(payment.billing, 'actual_tokens_exact_after_answer');
+  assert.equal(payment.assetTransferMethod, 'eip3009');
+  assert.equal(payment.gatewayDepositRequired, false);
+  assert.equal(payment.restrictedPayer, false);
+  assert.equal(payment.priceUSDC, TARIFF.request_fee);
+  assert.deepEqual(catalog.pricing, TARIFF);
+  assert.deepEqual(payment.pricing, TARIFF);
+  assert.deepEqual(catalog.data.map(m => m.id), MODEL_IDS);
+  const estimate = h.core.estimateQuote(MODEL_IDS[1]);
+  assert.deepEqual({ model: estimate.model, max_cost_usdc: estimate.max_cost_usdc, flow: estimate.flow }, { model: MODEL_IDS[1], max_cost_usdc: '0.01', flow: 'prepare_answer_then_exact_invoice' });
+  assert.equal((await (await fetch(`${h.url}/healthz`)).json()).mode, 'exact-after-answer');
+  assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 0 });
+});
+
+test('an unsigned first chat prepares the real answer, meters the ACTUAL usage and withholds it', async t => {
+  const h = await harness(t);
+  const { res, quote } = await h.unpaid();
+  assert.equal(res.status, 402);
+  assert.equal(h.counters.inference, 1, 'the provider really generated the answer (owned-wallet PoC cost)');
+  assert.equal(h.counters.settle, 0);
+  assert.equal(quote.accepts[0].amount, ATOMIC, 'the invoice is the metered usage, not a flat price');
+  assert.equal(quote.accepts[0].scheme, 'exact');
+  assert.equal(quote.accepts[0].network, NETWORK_BASE);
+  assert.match(quote.resource.url, /^https:\/\/postpriced\.invalid\/v1\/chat\/completions\?invoice=[0-9a-f]{48}$/, 'challenge resource is a unique opaque invoice URL');
+  assert.equal(quote.model, MODEL_IDS[0]);
+  const raw = await res.text();
+  assert.equal(raw.includes(ANSWER), false, 'no answer may leak before payment');
+  const row = h.core.db.prepare('SELECT state, atomic, response FROM postpriced_invoices').get();
+  assert.equal(row.state, 'quoted');
+  assert.equal(row.atomic, ATOMIC);
+  assert.ok(row.response.includes(ANSWER), 'the answer is retained durably for the paid retry');
+});
+
+test('the exact invoice is the metered amount, strictly below the authorization ceiling', async t => {
+  const h = await harness(t);
+  const { quote } = await h.unpaid();
+  assert.ok(Number(quote.accepts[0].amount) < Number(MAX_AUTHORIZED_ATOMIC), 'actual amount must be below the ceiling');
+  assert.equal(USDC, '0.00207');
+  assert.equal(quote.max_cost_usdc, '0.01');
+  assert.ok(Number(USDC) < Number(TARIFF.max_authorized_usdc));
+});
+
+test('model selection quotes the chosen priced model and rejects an unpriced one before anything runs', async t => {
+  const h = await harness(t);
+  const { quote } = await h.unpaid(MODEL_IDS[1]);
+  assert.equal(quote.model, MODEL_IDS[1]);
+  assert.equal((await h.send(body('gpt-image-2'))).status, 400);
+  assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 1 });
+});
+
+test('missing or malformed provider usage is never billed', async t => {
+  const h = await harness(t);
+  h.state.upstreamBody = FIXTURE_BODY; // no usage reported
+  const { res } = await h.unpaid();
+  assert.equal(res.status, 502);
+  assert.match((await res.json()).error, /no token usage/i);
+  assert.equal(h.count( 'postpriced_invoices'), 0);
+  assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 1 });
+});
+
+test('usage above the authorization ceiling is refused without an invoice or a charge', async t => {
+  const h = await harness(t);
+  h.state.usage = { prompt_tokens: 100000, completion_tokens: 1 };
+  const { res } = await h.unpaid();
+  assert.equal(res.status, 502);
+  assert.match((await res.json()).error, /above the 0.01 USDC ceiling/);
+  assert.equal(h.count('postpriced_invoices'), 0);
+  assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 1 });
+});
+
+test('oversized or unsupported request bodies are rejected before generation', async t => {
+  const h = await harness(t);
+  assert.equal((await h.send({ ...body(MODEL_IDS[0]), max_tokens: 513 })).status, 400);
+  assert.equal((await h.send({ ...body(MODEL_IDS[0]), messages: [{ role: 'user', content: 'x'.repeat(17000) }] })).status, 400);
+  assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 0 });
+});
+
+test('the paid retry settles the exact metered amount, never the ceiling, and returns the answer with the invoice', async t => {
+  const h = await harness(t);
+  const { quote } = await h.unpaid();
+  const res = await h.send(body(MODEL_IDS[0]), header(await h.sign(quote)));
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('X-Charged-USDC'), USDC);
+  assert.ok(res.headers.get('X-Request-ID'));
+  const completion = await res.json();
+  assert.equal(completion.choices[0].message.content, ANSWER);
+  assert.equal(completion.x402.scheme, 'exact');
+  assert.equal(completion.x402.amount_atomic, ATOMIC);
+  assert.equal(completion.x402.amount_usdc, USDC);
+  assert.notEqual(completion.x402.amount_usdc, TARIFF.max_authorized_usdc, 'the settled amount is the actual usage, not 10000');
+  assert.deepEqual(completion.x402.usage, { input_tokens: 10, output_tokens: 20 });
+  assert.equal(completion.x402.receipt.transaction, TRANSACTION);
+  assert.equal(h.seen.verify[0].amount, ATOMIC, 'the facilitator verifies the exact invoice amount');
+  assert.equal(h.seen.settle[0].amount, ATOMIC);
+  assert.deepEqual(h.counters, { verify: 1, settle: 1, inference: 1 }, 'the answer is settled, never regenerated');
+});
+
+test('a tampered invoice token is refused without settlement', async t => {
+  const h = await harness(t);
+  const { quote } = await h.unpaid();
+  const tampered = { ...quote, resource: { ...quote.resource, url: `${ENDPOINT}?invoice=${'a'.repeat(48)}` } };
+  const res = await h.send(body(MODEL_IDS[0]), header(await h.sign(tampered)));
+  assert.equal(res.status, 402);
+  assert.equal((await res.json()).error, 'invalid_invoice');
+  assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 1 });
+});
+
+test('a payment whose body hash does not match the invoice is refused', async t => {
+  const h = await harness(t);
+  const { quote } = await h.unpaid();
+  const payment = await h.sign(quote);
+  const other = { model: MODEL_IDS[0], messages: [{ role: 'user', content: 'different body' }], max_tokens: 8 };
+  const res = await h.send(other, header(payment));
+  assert.equal(res.status, 402);
+  assert.equal((await res.json()).error, 'invalid_invoice');
+  assert.equal(res.headers.get('X-Charged-USDC'), null);
+  assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 1 });
+});
+
+test('a tampered amount is refused', async t => {
+  const h = await harness(t);
+  const { quote } = await h.unpaid();
+  const payment = await h.sign(quote);
+  payment.accepted.amount = '9999';
+  payment.payload.authorization.value = '9999';
+  const res = await h.send(body(MODEL_IDS[0]), header(payment));
+  assert.equal(res.status, 402);
+  assert.equal((await res.json()).error, 'invalid_payment');
+  assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 1 });
+});
+
+test('the same invoice and payment replay for free without a second settlement', async t => {
+  const h = await harness(t);
+  const { quote } = await h.unpaid();
+  const signed = header(await h.sign(quote));
+  assert.equal((await h.send(body(MODEL_IDS[0]), signed)).status, 200);
+  const replay = await h.send(body(MODEL_IDS[0]), signed);
+  assert.equal(replay.status, 200);
+  assert.equal(replay.headers.get('X-Charged-USDC'), '0');
+  assert.equal(replay.headers.get('X-Idempotent-Replay'), 'true');
+  assert.equal((await replay.json()).choices[0].message.content, ANSWER);
+  assert.deepEqual(h.counters, { verify: 1, settle: 1, inference: 1 });
+});
+
+test('a private Idempotency-Key recovers the paid answer with no second payment or settlement', async t => {
+  const h = await harness(t);
+  const key = randomUUID();
+  const { quote } = await h.unpaid(MODEL_IDS[0], key);
+  assert.equal((await h.send(body(MODEL_IDS[0]), { ...header(await h.sign(quote)), 'Idempotency-Key': key })).status, 200);
+  // A fresh signature (new nonce) with the same private key and body recovers for free.
+  const recovered = await h.send(body(MODEL_IDS[0]), { ...header(await h.sign(quote)), 'Idempotency-Key': key });
+  assert.equal(recovered.status, 200);
+  assert.equal(recovered.headers.get('X-Charged-USDC'), '0');
+  assert.equal((await recovered.json()).choices[0].message.content, ANSWER);
+  assert.deepEqual(h.counters, { verify: 1, settle: 1, inference: 1 });
+});
+
+test('a nonce cannot pay two invoices', async t => {
+  const h = await harness(t);
+  const first = await h.unpaid();
+  const second = await h.unpaid(); // separate keyless invoice for the same body
+  const payment = await h.sign(first.quote);
+  assert.equal((await h.send(body(MODEL_IDS[0]), header(payment))).status, 200);
+  const reused = await h.send(body(MODEL_IDS[0]), header({ ...payment, resource: second.quote.resource }));
+  assert.equal(reused.status, 409);
+  assert.equal((await reused.json()).error.includes('bound to another invoice'), true);
+  assert.deepEqual(h.counters, { verify: 1, settle: 1, inference: 2 });
+});
+
+test('a retried or concurrent payment settles at most once', async t => {
+  const h = await harness(t);
+  const { quote } = await h.unpaid();
+  const signed = header(await h.sign(quote));
+  const [a, b] = await Promise.all([h.send(body(MODEL_IDS[0]), signed), h.send(body(MODEL_IDS[0]), signed)]);
+  assert.equal(h.counters.settle, 1, 'exactly one settlement');
+  assert.equal(h.counters.inference, 1);
+  assert.ok([a.status, b.status].includes(200));
+  assert.ok([a.status, b.status].every(status => status < 500));
+  const charged = [a, b].map(r => r.headers.get('X-Charged-USDC'));
+  assert.equal(charged.filter(amount => amount === USDC).length, 1, 'only one response charges');
+});
+
+test('an unknown settlement outcome is persisted and never auto-resettled', async t => {
+  const h = await harness(t);
+  h.facilitator.settle = async () => { h.counters.settle++; throw new Error('fixture transport failure'); };
+  const { quote } = await h.unpaid();
+  const signed = header(await h.sign(quote));
+  const res = await h.send(body(MODEL_IDS[0]), signed);
+  assert.equal(res.status, 503);
+  assert.match((await res.json()).error, /unknown|reconcil/i);
+  assert.equal(res.headers.get('X-Charged-USDC'), null);
+  assert.equal(h.core.db.prepare('SELECT state FROM postpriced_invoices').get().state, 'settlement_unknown');
+  assert.equal(h.core.db.prepare('SELECT state FROM postpriced_nonces').get().state, 'settlement_unknown');
+  const retry = await h.send(body(MODEL_IDS[0]), signed);
+  assert.equal(retry.status, 503);
+  assert.equal(h.counters.settle, 1, 'an unknown outcome is never auto-resettled');
+});
+
+test('a settlement_pending receipt is retained as unknown and blocked from resettlement', async t => {
+  const h = await harness(t);
+  h.facilitator.settle = async () => { h.counters.settle++; return { success: false, errorReason: 'settlement_pending', transaction: '' }; };
+  const { quote } = await h.unpaid();
+  const signed = header(await h.sign(quote));
+  const res = await h.send(body(MODEL_IDS[0]), signed);
+  assert.equal(res.status, 503);
+  assert.equal(h.core.db.prepare('SELECT state FROM postpriced_nonces').get().state, 'settlement_unknown');
+  assert.equal((await h.send(body(MODEL_IDS[0]), signed)).status, 503);
+  assert.equal(h.counters.settle, 1);
+});
+
+test('quote TTL expiry blocks payment and withholds the answer', async t => {
+  const h = await harness(t);
+  const { quote } = await h.unpaid();
+  h.core.db.prepare('UPDATE postpriced_invoices SET expires_at=0').run();
+  const res = await h.send(body(MODEL_IDS[0]), header(await h.sign(quote)));
+  assert.equal(res.status, 409);
+  assert.match((await res.json()).error, /expired/);
+  assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 1 });
+});
+
+test('outstanding unpaid quotes are capped', async t => {
+  const h = await harness(t);
+  let last;
+  for (let i = 0; i < 9; i++) last = await h.unpaid();
+  assert.equal(last.res.status, 429);
+  assert.equal(h.count('postpriced_invoices', 'quoted'), 8);
+  assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 8 });
+});
+
+test('concurrent unsigned generations are capped at two', async t => {
+  const h = await harness(t);
+  let release; h.state.gate = new Promise(r => { release = r; });
+  const inflight = [h.unpaid(), h.unpaid(), h.unpaid()];
+  await new Promise(r => setTimeout(r, 50)); // let the server admit two and cap the third
+  release();
+  const results = await Promise.all(inflight);
+  assert.deepEqual(results.map(r => r.res.status).sort(), [402, 402, 429]);
+  assert.equal(h.state.maxInflight, 2);
+  assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 2 });
+});
+
+test('MCP quote is a non-payable estimate and chat prepares the answer as a native PaymentRequired', async t => {
+  const h = await harness(t);
+  const client = await h.connect();
+  const estimate = (await client.callTool({ name: 'quote', arguments: {} })).structuredContent;
+  assert.equal(estimate.payable, false);
+  assert.equal(estimate.max_cost_usdc, '0.01');
+  assert.equal(estimate.flow, 'prepare_answer_then_exact_invoice');
+  assert.deepEqual(estimate.accepts ?? [], [], 'the estimate is not payable');
+  const challenge = await client.callTool({ name: PAID_TOOL, arguments: { model: MODEL_IDS[0], messages } });
+  assert.equal(challenge.isError, true);
+  assert.equal(challenge.content[0].text.includes(ANSWER), false, 'no answer before payment over MCP');
+  assert.match(challenge.structuredContent.resource.url, /^https:\/\/postpriced\.invalid\/mcp\?invoice=[0-9a-f]{48}$/);
+  assert.equal(challenge.structuredContent.accepts[0].amount, ATOMIC);
+  const accepted = challenge.structuredContent.accepts[0];
+  const payment = { x402Version: 2, ...(await new ExactEvmClient(h.payer).createPaymentPayload(2, accepted)), accepted, resource: challenge.structuredContent.resource };
+  const paid = await client.callTool({ name: PAID_TOOL, arguments: { model: MODEL_IDS[0], messages }, _meta: { 'x402/payment': payment } });
+  assert.equal(paid.isError, undefined);
+  assert.equal(paid.content[0].text, ANSWER);
+  assert.equal(paid.structuredContent.choices[0].message.content, ANSWER);
+  assert.equal(paid.structuredContent.x402.scheme, 'exact');
+  assert.equal(paid._meta['x402/billing'].chargedUSDC, USDC);
+  assert.deepEqual(h.counters, { verify: 1, settle: 1, inference: 1 });
+});
+
+test('the real x402 MCP client auto-retries the native 402 and pays the exact invoice', async t => {
+  const h = await harness(t);
+  const mcpClient = new Client({ name: 'postpriced-auto-client', version: '0.0.0' });
+  const payingClient = new x402Client().register(NETWORK_BASE, new ExactEvmClient(h.payer));
+  const auto = new x402MCPClient(mcpClient, payingClient, { autoPayment: true });
+  await auto.connect(new StreamableHTTPClientTransport(new URL(`${h.url}${MCP_PATH}`)));
+  t.after(() => auto.close());
+  const result = await auto.callTool(PAID_TOOL, { model: MODEL_IDS[0], messages, request_id: randomUUID() });
+  assert.equal(result.paymentMade, true);
+  assert.equal(result.content[0].text, ANSWER);
+  assert.deepEqual(h.counters, { verify: 1, settle: 1, inference: 1 });
+});
+
+test('three paid turns stay inside the 0.05 USDC budget and each is below the ceiling', async t => {
+  const h = await harness(t);
+  let total = 0n;
+  for (let turn = 0; turn < 3; turn++) {
+    const model = MODEL_IDS[turn % MODEL_IDS.length];
+    const key = randomUUID();
+    const { quote } = await h.unpaid(model, key);
+    const res = await h.send(body(model), { ...header(await h.sign(quote)), 'Idempotency-Key': key });
+    assert.equal(res.status, 200);
+    const charged = res.headers.get('X-Charged-USDC');
+    assert.ok(BigInt(quote.accepts[0].amount) < BigInt(MAX_AUTHORIZED_ATOMIC));
+    total += BigInt(quote.accepts[0].amount);
+    assert.equal((await res.json()).model, model);
+    assert.equal(charged, USDC);
+  }
+  assert.equal(formatAtomic(total), '0.00621');
+  assert.ok(Number(formatAtomic(total)) <= 0.05);
+  assert.deepEqual(h.counters, { verify: 3, settle: 3, inference: 3 });
+});
+
+test('the pinned startup policy rejects a mismatched facilitator and the legacy path still rejects PayAI', async t => {
+  const base = { sellerAddress: '0xb36322bF12b2d0260d2700fdDf7328774f88722E', endpoint: ENDPOINT, upstreamKey: 'unit-fixture-key', dbPath: ':memory:', modelIds: MODEL_IDS };
+  await assert.rejects(createApp({ ...base, paymentMode: 'exact-after-answer', facilitatorUrl: 'https://x402.dexter.cash' }), /payment-network policy/);
+  await assert.rejects(createApp({ ...base, network: 'eip155:84532', paymentMode: 'exact-after-answer' }), /payment-network policy/);
+  await assert.rejects(createApp({ ...base, network: NETWORK_BASE, facilitatorUrl: 'https://facilitator.payai.network' }), /payment-network policy/, 'without the explicit mode PayAI is not reachable');
+});
