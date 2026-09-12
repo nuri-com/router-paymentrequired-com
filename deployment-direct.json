@@ -1,0 +1,8 @@
+{
+  "network": "eip155:8453",
+  "sellerAddress": "0xb36322bF12b2d0260d2700fdDf7328774f88722E",
+  "priceAtomic": "1000",
+  "facilitatorUrl": "https://facilitator.payai.network",
+  "endpoint": "https://x402-direct.46-225-27-102.sslip.io/v1/chat/completions",
+  "task": "https://github.com/nuri-com/llm-x402-router/issues/3"
+}

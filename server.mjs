@@ -1,5 +1,7 @@
 import express from 'express';
 import { BatchFacilitatorClient } from '@circle-fin/x402-batching/server';
+import { HTTPFacilitatorClient } from '@x402/core/server';
+import { ExactEvmScheme } from '@x402/evm/exact/server';
 import { encodePaymentRequiredHeader, decodePaymentSignatureHeader, encodePaymentResponseHeader } from '@x402/core/http';
 import { isAddress } from 'viem';
 import { DatabaseSync } from 'node:sqlite';
@@ -14,9 +16,11 @@ export const MODEL = 'subs/gpt-6-astra';
 export const AMOUNT = '1000'; // 0.001 USDC per bounded canary request, not token-based pricing.
 const PATH = '/v1/chat/completions';
 export const NETWORK_POLICIES = {
-  'eip155:84532': { testnet: true, port: 8402, facilitatorUrl: FACILITATOR, asset: '0x036cbd53842c5426634e7929541ec2318f3dcf7e', contract: '0x0077777d7eba4688bdef3e311b846f25870a19b9' },
-  'eip155:137': { testnet: false, port: 8403, facilitatorUrl: 'https://gateway-api.circle.com', asset: '0x3c499c542cef5e3811e1192ce70d8cc03d5c3359', contract: '0x77777777dcc4d5a8b6e418fd04d8997ef11000ee' },
+  'eip155:84532': { gateway: true, testnet: true, port: 8402, facilitatorUrl: FACILITATOR, asset: '0x036cbd53842c5426634e7929541ec2318f3dcf7e', contract: '0x0077777d7eba4688bdef3e311b846f25870a19b9' },
+  'eip155:137': { gateway: true, testnet: false, port: 8403, facilitatorUrl: 'https://gateway-api.circle.com', asset: '0x3c499c542cef5e3811e1192ce70d8cc03d5c3359', contract: '0x77777777dcc4d5a8b6e418fd04d8997ef11000ee' },
+  'eip155:8453': { gateway: false, publicPayers: true, testnet: false, port: 8404, facilitatorUrl: 'https://facilitator.payai.network', asset: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', contract: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913' },
 };
+const RECOVERY_KEY = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const sameAddress = (a, b) => typeof a === 'string' && a.toLowerCase() === b.toLowerCase();
 
 export function validateBody(body) {
@@ -40,25 +44,30 @@ export async function createApp({ sellerAddress, testPayer, endpoint, upstreamKe
   const NETWORK = requestedNetwork;
   const ASSET = policy.asset;
   const CONTRACT = policy.contract;
-  facilitator ??= new BatchFacilitatorClient({ url: policy.facilitatorUrl });
-  if (!isAddress(sellerAddress) || !isAddress(testPayer) || !upstreamKey) throw new Error('Seller, test payer and private upstream key required');
+  facilitator ??= policy.gateway ? new BatchFacilitatorClient({ url: policy.facilitatorUrl }) : new HTTPFacilitatorClient({ url: policy.facilitatorUrl });
+  if (!isAddress(sellerAddress) || (!policy.publicPayers && !isAddress(testPayer)) || !upstreamKey) throw new Error('Seller, test payer and private upstream key required');
   const publicUrl = new URL(endpoint);
   if (publicUrl.protocol !== 'https:' || publicUrl.pathname !== PATH || publicUrl.search || publicUrl.hash || publicUrl.username || publicUrl.password) throw new Error('Canonical HTTPS inference endpoint required');
   const upstream = new URL(upstreamUrl);
   if (upstream.protocol !== 'http:' || upstream.hostname !== '127.0.0.1' || upstream.pathname !== PATH) throw new Error('Upstream must be loopback inference endpoint');
   const supported = await facilitator.getSupported();
-  const kind = supported.kinds.find(k => k.x402Version === 2 && k.scheme === 'exact' && k.network === NETWORK && k.extra?.name === 'GatewayWalletBatched');
-  const asset = kind?.extra?.assets?.find(a => a.symbol === 'USDC' && a.decimals === 6 && sameAddress(a.address, ASSET));
-  if (!asset || kind.extra.version !== '1' || !sameAddress(kind.extra.verifyingContract, CONTRACT)) throw new Error('Expected Gateway payment kind unavailable');
-  const requirements = {
-    scheme: 'exact', network: NETWORK, asset: asset.address, amount: AMOUNT,
-    payTo: sellerAddress, maxTimeoutSeconds: 604900,
-    extra: { name: kind.extra.name, version: kind.extra.version, verifyingContract: kind.extra.verifyingContract },
-  };
+  const kind = supported.kinds.find(k => k.x402Version === 2 && k.scheme === 'exact' && k.network === NETWORK && (policy.gateway ? k.extra?.name === 'GatewayWalletBatched' : k.extra?.name !== 'GatewayWalletBatched'));
+  if (!kind) throw new Error('Expected payment kind unavailable');
+  let price;
+  if (policy.gateway) {
+    const asset = kind.extra.assets?.find(a => a.symbol === 'USDC' && a.decimals === 6 && sameAddress(a.address, ASSET));
+    if (!asset || kind.extra.version !== '1' || !sameAddress(kind.extra.verifyingContract, CONTRACT)) throw new Error('Expected Gateway payment kind unavailable');
+    price = { asset: asset.address, amount: AMOUNT, extra: { name: kind.extra.name, version: kind.extra.version, verifyingContract: kind.extra.verifyingContract } };
+  } else {
+    price = await new ExactEvmScheme().parsePrice('$0.001', NETWORK);
+    if (!sameAddress(price.asset, ASSET) || price.amount !== AMOUNT || price.extra.name !== 'USD Coin' || price.extra.version !== '2') throw new Error('Unexpected direct-USDC policy');
+    price.extra.assetTransferMethod = 'eip3009';
+  }
+  const requirements = { scheme: 'exact', network: NETWORK, ...price, payTo: sellerAddress, maxTimeoutSeconds: policy.gateway ? 604900 : 600 };
   const mcpEndpoint = new URL('/mcp', publicUrl).href;
   const getPaymentRequired = (url = endpoint) => ({
     x402Version: 2,
-    resource: { url, description: `${policy.testnet ? 'testnet' : 'mainnet'} LLM; 0.001 ${policy.testnet ? 'test ' : ''}USDC per completed response; 16 KiB input / 512 output tokens; Circle Gateway funded wallet required`, mimeType: 'application/json' },
+    resource: { url, description: `${policy.testnet ? 'testnet' : 'mainnet'} LLM; 0.001 ${policy.testnet ? 'test ' : ''}USDC per completed response; 16 KiB input / 512 output tokens; ${policy.gateway ? 'Circle Gateway funded wallet required' : 'direct USDC from own wallet; no Gateway deposit; use a private UUIDv4 Idempotency-Key for free recovery'}`, mimeType: 'application/json' },
     accepts: [requirements],
   });
   if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
@@ -77,8 +86,8 @@ export async function createApp({ sellerAddress, testPayer, endpoint, upstreamKe
   const hash = value => createHash('sha256').update(value).digest('hex');
   const activePayers = new Set(); // One process; DB uniqueness also protects cross-process retries.
   const models = { object: 'list', data: [{ id: MODEL, object: 'model', payment: {
-    protocol: 'x402-v2', scheme: 'GatewayWalletBatched', network: NETWORK, amount: AMOUNT, asset: ASSET,
-    restrictedTestnet: policy.testnet, restrictedPayer: true, gatewayDepositRequired: true,
+    protocol: 'x402-v2', scheme: policy.gateway ? 'GatewayWalletBatched' : 'EIP3009', network: NETWORK, amount: AMOUNT, asset: ASSET,
+    restrictedTestnet: policy.testnet, restrictedPayer: !policy.publicPayers, gatewayDepositRequired: !!policy.gateway,
     priceUSDC: '0.001', unit: 'completed_response', responseRecoveryHours: 24,
   }, limits: { requestBytes: 16384, outputTokens: 512, messages: 16, streaming: 'buffered-SSE, not realtime' } }] };
   const failure = (status, error, requestId, headers = {}) => ({ status, headers, body: { error, ...(requestId ? { requestId } : {}) } });
@@ -96,6 +105,7 @@ export async function createApp({ sellerAddress, testPayer, endpoint, upstreamKe
       body = validateBody(input);
       if (![endpoint, mcpEndpoint].includes(resourceUrl)) throw new Error('Unknown paid resource');
       if (idempotencyKey !== undefined && (typeof idempotencyKey !== 'string' || !/^[A-Za-z0-9._-]{8,128}$/.test(idempotencyKey))) throw new Error('Idempotency-Key must be 8–128 letters, digits, dots, underscores or hyphens');
+      if (policy.publicPayers && idempotencyKey !== undefined && !RECOVERY_KEY.test(idempotencyKey)) throw new Error('Direct-payment recovery requires a private, random UUIDv4 Idempotency-Key');
     } catch (error) { return failure(400, error.message); }
     if (!paymentHeader) return challenge(resourceUrl);
     let payment, auth;
@@ -103,13 +113,14 @@ export async function createApp({ sellerAddress, testPayer, endpoint, upstreamKe
       if (typeof paymentHeader !== 'string' || paymentHeader.length > 8192) throw new Error('Oversized payment');
       payment = decodePaymentSignatureHeader(paymentHeader);
       auth = payment.payload?.authorization;
-      if (payment.x402Version !== 2 || payment.resource?.url !== resourceUrl || payment.accepted?.network !== NETWORK || payment.accepted?.scheme !== 'exact' || payment.accepted?.amount !== AMOUNT || !sameAddress(payment.accepted?.payTo, sellerAddress) || !sameAddress(payment.accepted?.asset, ASSET) || !auth || !/^0x[0-9a-fA-F]{64}$/.test(auth.nonce) || !/^0x[0-9a-fA-F]{130}$/.test(payment.payload.signature)) throw new Error('Invalid payment envelope');
-      if (!sameAddress(auth.from, testPayer)) return failure(403, 'Canary is restricted to its configured payer; no payment submitted');
+      if (payment.x402Version !== 2 || payment.resource?.url !== resourceUrl || payment.accepted?.network !== NETWORK || payment.accepted?.scheme !== 'exact' || payment.accepted?.amount !== AMOUNT || !sameAddress(payment.accepted?.payTo, sellerAddress) || !sameAddress(payment.accepted?.asset, ASSET) || !auth || !isAddress(auth.from) || !/^0x[0-9a-fA-F]{64}$/.test(auth.nonce) || !(policy.gateway ? /^0x[0-9a-fA-F]{130}$/ : /^0x(?:[0-9a-fA-F]{2}){1,2048}$/).test(payment.payload.signature)) throw new Error('Invalid payment envelope');
+      if (!policy.publicPayers && !sameAddress(auth.from, testPayer)) return failure(403, 'Canary is restricted to its configured payer; no payment submitted');
+      if (payment.accepted.extra?.name !== requirements.extra.name || payment.accepted.extra?.version !== requirements.extra.version || (policy.gateway ? !sameAddress(payment.accepted.extra?.verifyingContract, CONTRACT) : payment.accepted.extra?.assetTransferMethod !== 'eip3009')) throw new Error('Payment scheme metadata mismatch');
       if (!sameAddress(auth.to, sellerAddress) || auth.value !== AMOUNT) throw new Error('Wrong payment recipient/amount');
     } catch { return challenge(resourceUrl, 'invalid_payment'); }
     const payer = auth.from.toLowerCase();
     const nonce = `${NETWORK}:${payer}:${auth.nonce.toLowerCase()}`;
-    const logicalKey = idempotencyKey ? `${NETWORK}:${payer}:${idempotencyKey}` : null;
+    const logicalKey = idempotencyKey ? `${NETWORK}:${payer}:${hash(idempotencyKey)}` : null;
     const requestHash = hash(JSON.stringify(body));
     // This is a recovery bearer proof, not local cryptographic verification.
     // First-use authenticity is always checked by the official facilitator.
@@ -122,6 +133,8 @@ export async function createApp({ sellerAddress, testPayer, endpoint, upstreamKe
       return challenge(resourceUrl, 'invalid_recovery_proof');
     }
     const replay = row => {
+      // Direct EIP-3009 signatures become public calldata. They alone cannot authorize response recovery.
+      if (policy.publicPayers && (!logicalKey || row.logical_key !== logicalKey)) return failure(409, 'Recovery requires the original private Idempotency-Key; no new payment submitted', row.request_id);
       if (row.request_hash !== requestHash || (logicalKey && row.logical_key !== logicalKey)) return failure(409, 'Payment or Idempotency-Key belongs to a different request', row.request_id);
       if (row.state === 'completed' && row.response && row.response_expires > Date.now()) {
         const result = success(row, true);
@@ -191,6 +204,10 @@ export async function createApp({ sellerAddress, testPayer, endpoint, upstreamKe
       let settlement;
       try { settlement = await facilitator.settle(payment, requirements); }
       catch { return failure(503, 'Settlement outcome unknown; answer retained for reconciliation; do not pay again', requestId); }
+      if (settlement?.success === false && (settlement.errorReason === 'settlement_pending' || settlement.transaction)) {
+        update.run('settlement_unknown', JSON.stringify(settlement), nonce);
+        return failure(503, 'Settlement may already be on chain; retained for reconciliation; do not pay again', requestId);
+      }
       if (settlement?.success === false) {
         update.run('payment_rejected', null, nonce);
         return { ...challenge(resourceUrl, settlement.errorReason || 'payment_rejected'), headers: { ...challenge(resourceUrl).headers, 'X-Request-ID': requestId } };
@@ -214,7 +231,7 @@ export async function createApp({ sellerAddress, testPayer, endpoint, upstreamKe
   app.set('strict routing', true);
   app.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
   app.use(express.json({ limit: '20kb', strict: true }));
-  app.get('/healthz', (_req, res) => res.json({ status: 'ok', revision, network: NETWORK, mode: policy.testnet ? 'testnet-canary' : 'mainnet-canary' }));
+  app.get('/healthz', (_req, res) => res.json({ status: 'ok', revision, network: NETWORK, mode: policy.publicPayers ? 'mainnet-direct' : policy.testnet ? 'testnet-canary' : 'mainnet-canary' }));
   app.get('/v1/models', (_req, res) => res.json(models));
   app.post(PATH, async (req, res) => {
     const result = await executePaid({ body: req.body, paymentHeader: req.get('PAYMENT-SIGNATURE'), idempotencyKey: req.get('Idempotency-Key') });

@@ -22,4 +22,12 @@ Generation happens after a valid payment verification but before settlement. The
 
 ## Compatibility
 
-The existing canary accepts Polygon Circle Gateway `GatewayWalletBatched`, not every vanilla x402 wallet. It still requires Gateway funds and its configured payer. Do not remove that restriction silently or describe it as no-prepay. Direct-wallet public access remains #2; retain the exact live compatibility in model/quote discovery and the handoff.
+The new separate Base-mainnet deployment accepts standard x402 v2 EIP-3009 USDC directly from the payer's wallet, through the official x402 SDK and PayAI facilitator. It has no payer allowlist, router account/API key, or Gateway deposit requirement. Original Polygon Gateway/testnet canaries stay unchanged.
+
+Direct payment signatures appear in public transaction calldata. To recover a direct-payment response, clients must supply a **private random UUIDv4** in HTTP `Idempotency-Key` or MCP `request_id`, preserve it across retries, and not publish it in receipts/logs. Only its hash is journaled. The key is a per-request recovery capability, not a router account or persistent API key. A public on-chain payment signature alone cannot recover an answer. Requests without a recovery key can still pay normally but cannot recover their response automatically; repeated used payments remain blocked rather than charged again.
+
+The installed Circle CLI was checked with a **zero-USDC signature only**: the Base smart account returned ERC-1271 `0x1626ba7e` for its USDC typed-data signature. That establishes signer compatibility, not a paid settlement proof.
+
+PayAI's documented free tier is up to **1,000 lifetime settlements per receiving wallet**, also subject to a shared-host/IP pool. Minimum payment is **0.001 USDC**. Beyond that, merchant credits cost **0.001 per transaction**, which would consume the entire beta price. This deployment supplies no merchant key and never buys credits, funds an operator wallet, or upgrades automatically. A commercial model/token tariff must cover supplier costs, settlement fees and margin before scaling beyond this capped beta. Sources: https://docs.payai.network/x402/facilitators/pricing.md and live https://facilitator.payai.network/supported.
+
+A `settlement_pending` response, or a failure response carrying a transaction hash, is ambiguous: retain its receipt/answer and block re-settlement until on-chain reconciliation. Do not treat every `success:false` as a terminal unpaid outcome.

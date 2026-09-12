@@ -8,6 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { BatchEvmScheme } from '@circle-fin/x402-batching/client';
+import { ExactEvmScheme as ExactEvmClient } from '@x402/evm/exact/client';
+import { randomUUID } from 'node:crypto';
 import { decodePaymentRequiredHeader, encodePaymentSignatureHeader } from '@x402/core/http';
 import { createApp, MODEL, NETWORK, NETWORK_POLICIES, AMOUNT, validateBody } from './server.mjs';
 
@@ -38,17 +40,17 @@ async function harness(t, { result = 'success', upstreamStatus = 200, dbPath = '
   });
   const upstream = await listen(mock);
   const facilitator = {
-    getSupported: async () => ({ kinds: [{ ...support.kinds[0], network, extra: { ...support.kinds[0].extra, verifyingContract: policy.contract, assets: [{ ...support.kinds[0].extra.assets[0], address: policy.asset }] } }] }),
-    verify: async () => {
+    getSupported: async () => ({ kinds: [policy.gateway ? { ...support.kinds[0], network, extra: { ...support.kinds[0].extra, verifyingContract: policy.contract, assets: [{ ...support.kinds[0].extra.assets[0], address: policy.asset }] } } : { x402Version: 2, scheme: 'exact', network }] }),
+    verify: async payment => {
       if (verificationResult === 'unknown') throw new Error('fixture verification failure');
       if (verificationResult === 'invalid') return { isValid: false, invalidReason: 'invalid_signature' };
-      return { isValid: true, ...(omitVerifiedPayer ? {} : { payer: payer.address }) };
+      return { isValid: true, ...(omitVerifiedPayer ? {} : { payer: payment.payload.authorization.from }) };
     },
-    settle: async () => {
+    settle: async payment => {
       counters.settles++;
       if (result === 'unknown') throw new Error('fixture transport failure');
       if (result === 'reject') return { success: false, errorReason: 'invalid_signature' };
-      return { success: true, ...(omitSettlementPayer ? {} : { payer: payer.address }), network, transaction: 'fixture-settlement-not-a-chain-tx' };
+      return { success: true, ...(omitSettlementPayer ? {} : { payer: payment.payload.authorization.from }), network, transaction: 'fixture-settlement-not-a-chain-tx' };
     },
   };
   const config = { sellerAddress: seller, testPayer: payer.address, endpoint, upstreamKey: 'unit-fixture-key', upstreamUrl: `${upstream.url}/v1/chat/completions`, dbPath, network, facilitatorUrl: policy.facilitatorUrl, facilitator };
@@ -64,12 +66,89 @@ async function harness(t, { result = 'success', upstreamStatus = 200, dbPath = '
     const unpaid = await send();
     const quote = decodePaymentRequiredHeader(unpaid.headers.get('PAYMENT-REQUIRED'));
     const accepted = quote.accepts[0];
-    const payload = await new BatchEvmScheme(signer).createPaymentPayload(2, accepted);
+    const payload = await new (policy.gateway ? BatchEvmScheme : ExactEvmClient)(signer).createPaymentPayload(2, accepted);
     return { ...payload, accepted, resource: quote.resource };
   };
   return { counters, db, send, sign, config, url: gate.url, executePaid, getPaymentRequired, models, mcpEndpoint };
 }
 const header = payment => ({ 'PAYMENT-SIGNATURE': encodePaymentSignatureHeader(payment) });
+
+test('public Base quote uses standard direct EIP3009 without Gateway or payer signup', async t => {
+  const h = await harness(t, { network: 'eip155:8453' });
+  const unpaid = await h.send();
+  const quote = decodePaymentRequiredHeader(unpaid.headers.get('PAYMENT-REQUIRED'));
+  assert.equal(quote.accepts[0].amount, '1000');
+  assert.equal(quote.accepts[0].asset.toLowerCase(), NETWORK_POLICIES['eip155:8453'].asset);
+  assert.deepEqual(quote.accepts[0].extra, { name: 'USD Coin', version: '2', assetTransferMethod: 'eip3009' });
+  assert.equal(h.models.data[0].payment.gatewayDepositRequired, false);
+  assert.equal(h.models.data[0].payment.restrictedPayer, false);
+  assert.equal((await (await fetch(`${h.url}/healthz`)).json()).mode, 'mainnet-direct');
+  assert.deepEqual(h.counters, { settles: 0, inference: 0 });
+});
+test('fresh non-allowlisted direct wallet can obtain a completion after verification', async t => {
+  const h = await harness(t, { network: 'eip155:8453' });
+  const freshWallet = privateKeyToAccount(generatePrivateKey());
+  assert.notEqual(freshWallet.address, h.config.testPayer);
+  const res = await h.send(body, { ...header(await h.sign(freshWallet)), 'Idempotency-Key': randomUUID() });
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).choices[0].message.content, 'unit-test-fixture');
+  assert.equal(h.db.prepare('SELECT nonce FROM payments').get().nonce.split(':')[2], freshWallet.address.toLowerCase());
+  assert.deepEqual(h.counters, { settles: 1, inference: 1 });
+});
+test('public-chain payment proof alone cannot recover a private answer', async t => {
+  const h = await harness(t, { network: 'eip155:8453' });
+  const signed = header(await h.sign());
+  const key = randomUUID();
+  assert.equal((await h.send(body, { ...signed, 'Idempotency-Key': key })).status, 200);
+  for (const headers of [signed, { ...signed, 'Idempotency-Key': randomUUID() }]) {
+    const res = await h.send(body, headers);
+    assert.equal(res.status, 409);
+    assert.equal((await res.text()).includes('unit-test-fixture'), false);
+  }
+  const recovered = await h.send(body, { ...signed, 'Idempotency-Key': key });
+  assert.equal(recovered.status, 200);
+  assert.equal(recovered.headers.get('X-Charged-USDC'), '0');
+  const freshAuthRecovery = await h.send(body, { ...header(await h.sign()), 'Idempotency-Key': key });
+  assert.equal(freshAuthRecovery.status, 200);
+  assert.equal(freshAuthRecovery.headers.get('X-Charged-USDC'), '0');
+  assert.equal(h.db.prepare('SELECT logical_key FROM payments').get().logical_key.includes(key), false);
+  assert.deepEqual(h.counters, { settles: 1, inference: 1 });
+});
+test('a direct payment without a private recovery key remains non-replayable', async t => {
+  const h = await harness(t, { network: 'eip155:8453' });
+  const headers = header(await h.sign());
+  assert.equal((await h.send(body, headers)).status, 200);
+  assert.equal((await h.send(body, headers)).status, 409);
+  assert.deepEqual(h.counters, { settles: 1, inference: 1 });
+});
+test('direct recovery key shape and scheme tampering fail before generation or payment', async t => {
+  const h = await harness(t, { network: 'eip155:8453' });
+  assert.equal((await h.send(body, { ...header(await h.sign()), 'Idempotency-Key': 'guessable-label' })).status, 400);
+  const payment = await h.sign();
+  payment.accepted.extra.name = 'GatewayWalletBatched';
+  assert.equal((await h.send(body, header(payment))).status, 402);
+  assert.deepEqual(h.counters, { settles: 0, inference: 0 });
+});
+test('settlement_pending or a failed receipt carrying a tx hash never permits resettlement', async t => {
+  for (const failure of [{ success: false, errorReason: 'settlement_pending', transaction: '' }, { success: false, errorReason: 'unconfirmed', transaction: `0x${'11'.repeat(32)}` }]) {
+    const h = await harness(t, { network: 'eip155:8453' });
+    h.config.facilitator.settle = async () => { h.counters.settles++; return { ...failure, network: 'eip155:8453' }; };
+    const headers = { ...header(await h.sign()), 'Idempotency-Key': randomUUID() };
+    assert.equal((await h.send(body, headers)).status, 503);
+    assert.equal((await h.send(body, headers)).status, 409);
+    const row = h.db.prepare('SELECT state,receipt FROM payments').get();
+    assert.equal(row.state, 'settlement_unknown');
+    assert.equal(JSON.parse(row.receipt).errorReason, failure.errorReason);
+    assert.deepEqual(h.counters, { settles: 1, inference: 1 });
+  }
+});
+test('a facilitator-verified payer mismatch cannot execute or settle a direct request', async t => {
+  const h = await harness(t, { network: 'eip155:8453' });
+  h.config.facilitator.verify = async () => ({ isValid: true, payer: seller });
+  assert.equal((await h.send(body, header(await h.sign()))).status, 402);
+  assert.deepEqual(h.counters, { settles: 0, inference: 0 });
+});
+
 
 test('successful same-proof recovery returns identical content/receipt and charges zero', async t => {
   const h = await harness(t);
