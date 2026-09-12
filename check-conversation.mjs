@@ -116,7 +116,7 @@ try {
     assert.equal(replay.billedNow, '0', 'Recovery must explicitly report zero new charge');
     const text = answer.completion.choices[0].message.content;
     messages.push({ role: 'assistant', content: text });
-    results.push({ turn: index + 1, interface: via, model, returned_model: answer.completion.model, input_tokens: input, output_tokens: output, billed_usdc: formatUnits(debit, 6), seller_received_usdc: formatUnits(received, 6), maximum_authorized_usdc: formatUnits(BigInt(accepted.amount),6), transaction: answer.receipt.transaction, block: tx.blockNumber.toString(), answer: text, replay_cost_usdc: '0' });
+    results.push({ turn: index + 1, interface: via, model, network: answer.receipt.network, returned_model: answer.completion.model, input_tokens: input, output_tokens: output, billed_usdc: formatUnits(debit, 6), seller_received_usdc: formatUnits(received, 6), maximum_authorized_usdc: formatUnits(BigInt(accepted.amount),6), transaction: answer.receipt.transaction, block: tx.blockNumber.toString(), answer: text, replay_cost_usdc: '0' });
     save('results.json', { results, total_usdc: formatUnits(spent,6) });
     console.log(JSON.stringify(results.at(-1)));
   }
