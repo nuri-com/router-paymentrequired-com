@@ -8,11 +8,11 @@ Buyer -> x402 Circle Gateway -> private LLMGateway -> Codex subscription -> resp
 
 ## Current scope
 
-- Base Sepolia only (`eip155:84532`). Official `@circle-fin/x402-batching@3.4.0` verifies and settles signatures; no hand-written signing or verification in the server.
-- One priced text model: `subs/gpt-6-astra`. Fixed test price: 0.001 test USDC per request. Input <=16 KiB; <=16 text messages; output <=512 tokens. JSON and SSE supported. This is not commercial/token-based pricing.
+- Default remains Base Sepolia (`eip155:84532`). An explicitly selected, isolated Polygon mainnet canary (`eip155:137`) is configured in `deployment-mainnet.json` following user approval. Official `@circle-fin/x402-batching@3.4.0` verifies and settles signatures; no hand-written signing or verification in the server.
+- One priced text model: `subs/gpt-6-astra`. Fixed canary price: 0.001 USDC per request (test USDC on Base Sepolia; real USDC on Polygon). Input <=16 KiB; <=16 text messages; output <=512 tokens. JSON and SSE supported. This is not commercial/token-based pricing.
 - Only the configured test payer may spend test USDC, to prevent anonymous testnet-faucet users exhausting the real subscription. Even this payer must supply a valid x402 payment; no free bypass key.
 - Only `/v1/chat/completions` executes inference. `/v1/models` and `/healthz` are free discovery endpoints. Other routes are rejected.
-- L402, all-model rollout, mainnet, refunds and local Codex account changes are outside this slice.
+- L402, all-model rollout, automatic refunds and local Codex account changes are outside this slice. The mainnet proof is one explicitly approved payment, not a public commercial launch.
 
 ## Run and test
 
@@ -27,7 +27,7 @@ node --env-file=.env server.mjs
 node check-unpaid.mjs
 ```
 
-`UPSTREAM_KEY` is a private backend credential, never a caller payment bypass. The seller's private key stays in 1Password and is not required by the server. `deployment.json` contains only public test configuration. The proxy binds `127.0.0.1:8402`; Caddy terminates HTTPS. The upstream is restricted to host/container traffic.
+`UPSTREAM_KEY` is a private backend credential, never a caller payment bypass. The seller's private key stays in 1Password and is not required by the server. `deployment.json` contains only public test configuration. The default proxy binds `127.0.0.1:8402`; selecting `CONFIG_FILE=./deployment-mainnet.json` starts the separate mainnet instance on `127.0.0.1:8403`. Use a separate SQLite state directory/container for each. Caddy terminates HTTPS. The upstream is restricted to host/container traffic.
 
 ## Payment and failure semantics
 

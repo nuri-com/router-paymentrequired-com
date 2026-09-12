@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { BatchEvmScheme } from '@circle-fin/x402-batching/client';
 import { decodePaymentRequiredHeader, encodePaymentSignatureHeader } from '@x402/core/http';
-import { createApp, MODEL, NETWORK, AMOUNT, validateBody } from './server.mjs';
+import { createApp, MODEL, NETWORK, NETWORK_POLICIES, AMOUNT, validateBody } from './server.mjs';
 
 // Isolated control-flow fixtures, not real settlement or inference evidence.
 const payer = privateKeyToAccount(generatePrivateKey());
@@ -22,8 +22,9 @@ async function listen(app) {
   await once(server, 'listening');
   return { server, url: `http://127.0.0.1:${server.address().port}` };
 }
-async function harness(t, { result = 'success', upstreamStatus = 200, dbPath = ':memory:', verificationResult = 'success', omitSettlementPayer = false, omitVerifiedPayer = false } = {}) {
+async function harness(t, { result = 'success', upstreamStatus = 200, dbPath = ':memory:', network = NETWORK, verificationResult = 'success', omitSettlementPayer = false, omitVerifiedPayer = false } = {}) {
   const counters = { settles: 0, inference: 0 };
+  const policy = NETWORK_POLICIES[network];
   const mock = express();
   mock.use(express.json());
   mock.post('/v1/chat/completions', (req, res) => {
@@ -36,7 +37,7 @@ async function harness(t, { result = 'success', upstreamStatus = 200, dbPath = '
   });
   const upstream = await listen(mock);
   const facilitator = {
-    getSupported: async () => support,
+    getSupported: async () => ({ kinds: [{ ...support.kinds[0], network, extra: { ...support.kinds[0].extra, verifyingContract: policy.contract, assets: [{ ...support.kinds[0].extra.assets[0], address: policy.asset }] } }] }),
     verify: async () => {
       if (verificationResult === 'unknown') throw new Error('fixture verification failure');
       if (verificationResult === 'invalid') return { isValid: false, invalidReason: 'invalid_signature' };
@@ -46,10 +47,10 @@ async function harness(t, { result = 'success', upstreamStatus = 200, dbPath = '
       counters.settles++;
       if (result === 'unknown') throw new Error('fixture transport failure');
       if (result === 'reject') return { success: false, errorReason: 'invalid_signature' };
-      return { success: true, ...(omitSettlementPayer ? {} : { payer: payer.address }), network: NETWORK, transaction: 'fixture-settlement-not-a-chain-tx' };
+      return { success: true, ...(omitSettlementPayer ? {} : { payer: payer.address }), network, transaction: 'fixture-settlement-not-a-chain-tx' };
     },
   };
-  const config = { sellerAddress: seller, testPayer: payer.address, endpoint, upstreamKey: 'unit-fixture-key', upstreamUrl: `${upstream.url}/v1/chat/completions`, dbPath, facilitator };
+  const config = { sellerAddress: seller, testPayer: payer.address, endpoint, upstreamKey: 'unit-fixture-key', upstreamUrl: `${upstream.url}/v1/chat/completions`, dbPath, network, facilitatorUrl: policy.facilitatorUrl, facilitator };
   const { app, db } = await createApp(config);
   const gate = await listen(app);
   t.after(async () => {
@@ -133,6 +134,34 @@ test('application payment-header limit rejects oversized envelopes before verifi
   assert.ok(encodePaymentSignatureHeader(p).length > 8192);
   assert.equal((await h.send(body, header(p))).status, 402);
   assert.deepEqual(h.counters, { settles: 0, inference: 0 });
+});
+
+test('mainnet quote pins Polygon USDC, mainnet contract and exact price', async t => {
+  const h = await harness(t, { network: 'eip155:137' });
+  const res = await h.send();
+  assert.equal(res.status, 402);
+  const quote = decodePaymentRequiredHeader(res.headers.get('PAYMENT-REQUIRED'));
+  assert.equal(quote.accepts[0].network, 'eip155:137');
+  assert.equal(quote.accepts[0].asset, NETWORK_POLICIES['eip155:137'].asset);
+  assert.equal(quote.accepts[0].extra.verifyingContract, NETWORK_POLICIES['eip155:137'].contract);
+  assert.equal(quote.accepts[0].amount, '1000');
+  assert.match(quote.resource.description, /mainnet/);
+  assert.equal((await (await fetch(`${h.url}/healthz`)).json()).mode, 'mainnet-canary');
+  const paidFixture = await h.send(body, header(await h.sign()));
+  assert.equal(paidFixture.status, 200);
+  await paidFixture.text();
+  assert.deepEqual(h.counters, { settles: 1, inference: 1 });
+});
+test('testnet payment cannot cross into the mainnet canary', async t => {
+  const testnet = await harness(t);
+  const mainnet = await harness(t, { network: 'eip155:137' });
+  assert.equal((await mainnet.send(body, header(await testnet.sign()))).status, 402);
+  assert.deepEqual(mainnet.counters, { settles: 0, inference: 0 });
+});
+test('unknown networks and wrong facilitator environment fail at startup', async () => {
+  const base = { sellerAddress: seller, testPayer: payer.address, endpoint, upstreamKey: 'unit-fixture-key', dbPath: ':memory:' };
+  await assert.rejects(createApp({ ...base, network: 'eip155:1' }), /payment-network policy/);
+  await assert.rejects(createApp({ ...base, network: 'eip155:137', facilitatorUrl: 'https://gateway-api-testnet.circle.com' }), /payment-network policy/);
 });
 
 test('bounded text request rejects unpriced models and unsupported expensive options', () => {

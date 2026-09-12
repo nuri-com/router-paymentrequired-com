@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 
 // No signing, depositing or paying. The only submitted signature is provably invalid.
-const config = JSON.parse(readFileSync(new URL('./deployment.json', import.meta.url)));
+const config = JSON.parse(readFileSync(new URL(process.argv.includes('--mainnet') ? './deployment-mainnet.json' : './deployment.json', import.meta.url)));
 const body = { model: 'subs/gpt-6-astra', max_tokens: 8, messages: [{ role: 'user', content: 'Reply OK' }] };
 const send = (payload, headers = {}) => fetch(config.endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(payload) });
 const unpaid = await send(body);
@@ -12,7 +12,7 @@ assert.equal(unpaid.status, 402);
 const quote = decodePaymentRequiredHeader(unpaid.headers.get('PAYMENT-REQUIRED'));
 assert.equal(quote.x402Version, 2);
 assert.equal(quote.accepts.length, 1);
-assert.equal(quote.accepts[0].network, 'eip155:84532');
+assert.equal(quote.accepts[0].network, config.network);
 assert.equal(quote.accepts[0].amount, '1000');
 assert.equal(quote.accepts[0].payTo, config.sellerAddress);
 assert.equal(quote.resource.url, config.endpoint);
