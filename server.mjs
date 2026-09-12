@@ -340,7 +340,7 @@ export async function createApp({ sellerAddress, testPayer, endpoint, upstreamKe
         return failure(503, 'Settlement may already be on chain; retained for reconciliation; do not pay again', requestId);
       }
       if (settlement?.success === false) {
-        update.run('payment_rejected', null, nonce);
+        update.run('payment_rejected', JSON.stringify(settlement), nonce);
         return { ...challenge(resourceUrl, body.model, settlement.errorReason || 'payment_rejected'), headers: { ...challenge(resourceUrl, body.model).headers, 'X-Request-ID': requestId } };
       }
       if (settlement?.success !== true) return failure(503, 'Malformed settlement result; retained for reconciliation; do not pay again', requestId);

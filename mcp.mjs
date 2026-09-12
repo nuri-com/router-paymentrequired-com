@@ -185,7 +185,7 @@ function paymentRequiredResult(paymentRequired) {
 function toToolResult(result) {
   const { status, headers = {}, body } = result ?? {};
   if (status === 200) return settledResult(headers, body);
-  if (status === 402 && headers['PAYMENT-REQUIRED']) return paymentRequiredResult(decodePaymentRequiredHeader(headers['PAYMENT-REQUIRED']));
+  if (status === 402 && headers['PAYMENT-REQUIRED']) return paymentRequiredResult({ ...decodePaymentRequiredHeader(headers['PAYMENT-REQUIRED']), error: typeof body === 'object' ? body.error : 'payment_required' });
   // Every other failure is reported as an informative tool error with no new
   // payment requirement, so an x402 client cannot settle by retrying it.
   const error = typeof body === 'object' && body !== null ? body.error : undefined;
