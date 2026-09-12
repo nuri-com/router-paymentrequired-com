@@ -4,8 +4,6 @@ import { encodePaymentRequiredHeader, decodePaymentSignatureHeader, encodePaymen
 import { isAddress } from 'viem';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomUUID } from 'node:crypto';
-import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -24,7 +22,7 @@ const sameAddress = (a, b) => typeof a === 'string' && a.toLowerCase() === b.toL
 export function validateBody(body) {
   if (!body || Array.isArray(body) || typeof body !== 'object') throw new Error('JSON object required');
   if (Object.keys(body).some(k => !['model', 'messages', 'max_tokens', 'stream'].includes(k))) throw new Error('Unsupported request field');
-  if (body.model !== MODEL) throw new Error(`Only ${MODEL} is priced in this testnet canary`);
+  if (body.model !== MODEL) throw new Error(`Only ${MODEL} is priced in this canary`);
   if (!Array.isArray(body.messages) || body.messages.length < 1 || body.messages.length > 16) throw new Error('Supply 1–16 text messages');
   for (const m of body.messages) {
     if (!m || !['system', 'user', 'assistant'].includes(m.role) || typeof m.content !== 'string' || Object.keys(m).some(k => !['role', 'content'].includes(k))) throw new Error('Only text messages with role/content are supported');
@@ -33,7 +31,7 @@ export function validateBody(body) {
   if (!Number.isInteger(max_tokens) || max_tokens < 1 || max_tokens > 512) throw new Error('max_tokens must be 1–512');
   if (body.stream !== undefined && typeof body.stream !== 'boolean') throw new Error('stream must be boolean');
   if (Buffer.byteLength(JSON.stringify(body)) > 16384) throw new Error('Request exceeds 16384 bytes');
-  return { model: MODEL, messages: body.messages, max_tokens, stream: body.stream ?? false };
+  return { model: MODEL, messages: body.messages.map(({ role, content }) => ({ role, content })), max_tokens, stream: body.stream ?? false };
 }
 
 export async function createApp({ sellerAddress, testPayer, endpoint, upstreamKey, upstreamUrl = 'http://127.0.0.1:4001/v1/chat/completions', dbPath = '.state/payments.sqlite', network: requestedNetwork = NETWORK, facilitatorUrl, facilitator, revision = 'development' }) {
@@ -57,81 +55,174 @@ export async function createApp({ sellerAddress, testPayer, endpoint, upstreamKe
     payTo: sellerAddress, maxTimeoutSeconds: 604900,
     extra: { name: kind.extra.name, version: kind.extra.version, verifyingContract: kind.extra.verifyingContract },
   };
-  const resource = { url: endpoint, description: `Private-payer ${policy.testnet ? 'testnet' : 'mainnet'} LLM canary; up to 16 KiB input and 512 output tokens; 0.001 ${policy.testnet ? 'test ' : ''}USDC per request`, mimeType: 'application/json' };
+  const mcpEndpoint = new URL('/mcp', publicUrl).href;
+  const getPaymentRequired = (url = endpoint) => ({
+    x402Version: 2,
+    resource: { url, description: `${policy.testnet ? 'testnet' : 'mainnet'} LLM; 0.001 ${policy.testnet ? 'test ' : ''}USDC per completed response; 16 KiB input / 512 output tokens; Circle Gateway funded wallet required`, mimeType: 'application/json' },
+    accepts: [requirements],
+  });
   if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(dbPath);
   db.exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS payments (nonce TEXT PRIMARY KEY, request_id TEXT NOT NULL, request_hash TEXT NOT NULL, state TEXT NOT NULL, receipt TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
-  const reserve = db.prepare("INSERT OR IGNORE INTO payments(nonce,request_id,request_hash,state) VALUES(?,?,?,'settlement_unknown')");
+  // Additive migration: old receipts/tombstones remain non-replayable on rollback.
+  const columns = new Set(db.prepare('PRAGMA table_info(payments)').all().map(c => c.name));
+  for (const [name, type] of Object.entries({ signature_hash: 'TEXT', response: 'TEXT', logical_key: 'TEXT', response_expires: 'INTEGER' })) {
+    if (!columns.has(name)) db.exec(`ALTER TABLE payments ADD COLUMN ${name} ${type}`);
+  }
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS payment_logical_key ON payments(logical_key) WHERE logical_key IS NOT NULL');
+  const byNonce = db.prepare('SELECT * FROM payments WHERE nonce=?');
+  const byKey = db.prepare('SELECT * FROM payments WHERE logical_key=?');
+  const reserve = db.prepare("INSERT OR IGNORE INTO payments(nonce,request_id,request_hash,signature_hash,logical_key,state) VALUES(?,?,?,?,?,'generating')");
   const update = db.prepare('UPDATE payments SET state=?, receipt=? WHERE nonce=?');
+  const hash = value => createHash('sha256').update(value).digest('hex');
+  const activePayers = new Set(); // One process; DB uniqueness also protects cross-process retries.
+  const models = { object: 'list', data: [{ id: MODEL, object: 'model', payment: {
+    protocol: 'x402-v2', scheme: 'GatewayWalletBatched', network: NETWORK, amount: AMOUNT, asset: ASSET,
+    restrictedTestnet: policy.testnet, restrictedPayer: true, gatewayDepositRequired: true,
+    priceUSDC: '0.001', unit: 'completed_response', responseRecoveryHours: 24,
+  }, limits: { requestBytes: 16384, outputTokens: 512, messages: 16, streaming: 'buffered-SSE, not realtime' } }] };
+  const failure = (status, error, requestId, headers = {}) => ({ status, headers, body: { error, ...(requestId ? { requestId } : {}) } });
+  const challenge = (url, error = 'payment_required') => failure(402, error, undefined, { 'PAYMENT-REQUIRED': encodePaymentRequiredHeader(getPaymentRequired(url)) });
+  const conflict = row => failure(409, 'Request is pending, expired, or needs reconciliation; do not pay again automatically', row.request_id);
+  const success = (row, replay) => ({ status: 200, headers: {
+    'Content-Type': 'application/json', 'X-Request-ID': row.request_id,
+    'PAYMENT-RESPONSE': encodePaymentResponseHeader(JSON.parse(row.receipt)),
+    'X-Charged-USDC': replay ? '0' : '0.001', 'X-Idempotent-Replay': String(replay),
+  }, body: row.response });
+
+  async function executePaid({ body: input, paymentHeader, resourceUrl = endpoint, idempotencyKey }) {
+    let body;
+    try {
+      body = validateBody(input);
+      if (![endpoint, mcpEndpoint].includes(resourceUrl)) throw new Error('Unknown paid resource');
+      if (idempotencyKey !== undefined && (typeof idempotencyKey !== 'string' || !/^[A-Za-z0-9._-]{8,128}$/.test(idempotencyKey))) throw new Error('Idempotency-Key must be 8–128 letters, digits, dots, underscores or hyphens');
+    } catch (error) { return failure(400, error.message); }
+    if (!paymentHeader) return challenge(resourceUrl);
+    let payment, auth;
+    try {
+      if (typeof paymentHeader !== 'string' || paymentHeader.length > 8192) throw new Error('Oversized payment');
+      payment = decodePaymentSignatureHeader(paymentHeader);
+      auth = payment.payload?.authorization;
+      if (payment.x402Version !== 2 || payment.resource?.url !== resourceUrl || payment.accepted?.network !== NETWORK || payment.accepted?.scheme !== 'exact' || payment.accepted?.amount !== AMOUNT || !sameAddress(payment.accepted?.payTo, sellerAddress) || !sameAddress(payment.accepted?.asset, ASSET) || !auth || !/^0x[0-9a-fA-F]{64}$/.test(auth.nonce) || !/^0x[0-9a-fA-F]{130}$/.test(payment.payload.signature)) throw new Error('Invalid payment envelope');
+      if (!sameAddress(auth.from, testPayer)) return failure(403, 'Canary is restricted to its configured payer; no payment submitted');
+      if (!sameAddress(auth.to, sellerAddress) || auth.value !== AMOUNT) throw new Error('Wrong payment recipient/amount');
+    } catch { return challenge(resourceUrl, 'invalid_payment'); }
+    const payer = auth.from.toLowerCase();
+    const nonce = `${NETWORK}:${payer}:${auth.nonce.toLowerCase()}`;
+    const logicalKey = idempotencyKey ? `${NETWORK}:${payer}:${idempotencyKey}` : null;
+    const requestHash = hash(JSON.stringify(body));
+    // This is a recovery bearer proof, not local cryptographic verification.
+    // First-use authenticity is always checked by the official facilitator.
+    const signatureHash = hash(payment.payload.signature.toLowerCase());
+    db.prepare("UPDATE payments SET response=NULL WHERE state='completed' AND response_expires<? AND response IS NOT NULL").run(Date.now());
+    let previous = byNonce.get(nonce) ?? (logicalKey ? byKey.get(logicalKey) : undefined);
+    const sameProof = previous?.nonce === nonce && previous.signature_hash === signatureHash;
+    if (previous?.nonce === nonce && !sameProof) {
+      if (!previous.signature_hash) return conflict(previous); // Legacy rows have no recoverable proof/result.
+      return challenge(resourceUrl, 'invalid_recovery_proof');
+    }
+    const replay = row => {
+      if (row.request_hash !== requestHash || (logicalKey && row.logical_key !== logicalKey)) return failure(409, 'Payment or Idempotency-Key belongs to a different request', row.request_id);
+      if (row.state === 'completed' && row.response && row.response_expires > Date.now()) {
+        const result = success(row, true);
+        if (body.stream) result.headers['Content-Type'] = 'text/event-stream';
+        return result;
+      }
+      if (row.state === 'unpaid_error') return failure(502, 'Previous upstream attempt failed; no payment submitted', row.request_id);
+      if (row.state !== 'payment_rejected' || !row.response || row.response_expires <= Date.now()) return conflict(row);
+      return null; // Definitively unpaid generated answer may be settled, never regenerated.
+    };
+    if (sameProof) {
+      const cached = replay(previous);
+      if (cached) return cached;
+    }
+    // Never let an unverified envelope create a durable reservation or recover another payer's answer.
+    let verification;
+    try { verification = await facilitator.verify(payment, requirements); }
+    catch { return failure(503, 'Payment verification unavailable; no settlement submitted'); }
+    if (verification?.isValid !== true) return challenge(resourceUrl, verification?.invalidReason || 'invalid_payment');
+    const verifiedPayer = verification.payer ?? auth.from;
+    if (!sameAddress(verifiedPayer, auth.from)) return challenge(resourceUrl, 'unexpected_verified_payer');
+    previous ??= byNonce.get(nonce) ?? (logicalKey ? byKey.get(logicalKey) : undefined);
+    if (previous) {
+      const cached = replay(previous);
+      if (cached) return cached;
+      // Never settle a new authorization against an old rejected nonce record.
+      if (previous.nonce !== nonce) return failure(409, 'Retry a rejected payment with its original authorization', previous.request_id);
+    }
+    if (activePayers.has(payer) || activePayers.size >= 4) return failure(429, 'Generation capacity reached; no payment submitted');
+    activePayers.add(payer);
+    try {
+      const requestId = previous?.request_id ?? randomUUID();
+      if (previous) {
+        if (!db.prepare("UPDATE payments SET state='generating' WHERE nonce=? AND state='payment_rejected'").run(nonce).changes) return conflict(byNonce.get(nonce));
+      } else if (!reserve.run(nonce, requestId, requestHash, signatureHash, logicalKey).changes) {
+        return conflict(byNonce.get(nonce) ?? byKey.get(logicalKey));
+      }
+      let raw = previous?.response;
+      if (!raw) {
+        try {
+          const response = await fetch(upstream, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${upstreamKey}` }, body: JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(180000) });
+          if (!response.ok || !response.body) { await response.body?.cancel(); throw new Error('Upstream rejected'); }
+          const chunks = [];
+          let bytes = 0;
+          for await (const chunk of response.body) {
+            bytes += chunk.byteLength;
+            if (bytes > 1048576) throw new Error('Oversized upstream response');
+            chunks.push(chunk);
+          }
+          raw = Buffer.concat(chunks).toString('utf8');
+          if (body.stream) {
+            const events = raw.split(/\r?\n\r?\n/).map(event => event.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n')).filter(Boolean);
+            if (events.at(-1) !== '[DONE]') throw new Error('Incomplete upstream stream');
+            const records = events.slice(0, -1).map(event => JSON.parse(event));
+            if (records.some(r => r.error) || !records.some(r => r.choices?.some(c => typeof c.delta?.content === 'string' && c.delta.content.length))) throw new Error('No valid upstream answer');
+          } else {
+            const parsed = JSON.parse(raw);
+            if (parsed.error || parsed.choices?.length !== 1 || typeof parsed.choices[0]?.message?.content !== 'string' || !parsed.choices[0].message.content.length) throw new Error('No valid upstream answer');
+          }
+        } catch {
+          update.run('unpaid_error', null, nonce);
+          return failure(502, 'Upstream failed or returned an incomplete answer; no payment submitted', requestId);
+        }
+      }
+      // Persist answer + uncertain marker BEFORE the external settlement side effect.
+      db.prepare("UPDATE payments SET response=?, response_expires=?, state='settlement_unknown' WHERE nonce=?").run(raw, Date.now() + 24 * 60 * 60 * 1000, nonce);
+      let settlement;
+      try { settlement = await facilitator.settle(payment, requirements); }
+      catch { return failure(503, 'Settlement outcome unknown; answer retained for reconciliation; do not pay again', requestId); }
+      if (settlement?.success === false) {
+        update.run('payment_rejected', null, nonce);
+        return { ...challenge(resourceUrl, settlement.errorReason || 'payment_rejected'), headers: { ...challenge(resourceUrl).headers, 'X-Request-ID': requestId } };
+      }
+      if (settlement?.success !== true) return failure(503, 'Malformed settlement result; retained for reconciliation; do not pay again', requestId);
+      settlement = { ...settlement, payer: settlement.payer ?? verifiedPayer };
+      if (!sameAddress(settlement.payer, verifiedPayer) || settlement.network !== NETWORK || typeof settlement.transaction !== 'string' || !settlement.transaction) {
+        update.run('paid_unexpected', JSON.stringify(settlement), nonce);
+        return failure(502, 'Unexpected payment receipt; retained for reconciliation; do not pay again', requestId);
+      }
+      update.run('completed', JSON.stringify(settlement), nonce);
+      const result = success(byNonce.get(nonce), false);
+      if (body.stream) result.headers['Content-Type'] = 'text/event-stream';
+      return result;
+    } finally { activePayers.delete(payer); }
+  }
+
   const app = express();
   app.disable('x-powered-by');
   app.set('case sensitive routing', true);
   app.set('strict routing', true);
   app.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
   app.use(express.json({ limit: '20kb', strict: true }));
-  const challenge = (res, error = 'payment_required') => res.status(402).set('PAYMENT-REQUIRED', encodePaymentRequiredHeader({ x402Version: 2, resource, accepts: [requirements] })).json({ error });
   app.get('/healthz', (_req, res) => res.json({ status: 'ok', revision, network: NETWORK, mode: policy.testnet ? 'testnet-canary' : 'mainnet-canary' }));
-  app.get('/v1/models', (_req, res) => res.json({ object: 'list', data: [{ id: MODEL, object: 'model', payment: { protocol: 'x402-v2', scheme: 'GatewayWalletBatched', network: NETWORK, amount: AMOUNT, asset: ASSET, restrictedTestnet: policy.testnet, restrictedPayer: true }, limits: { requestBytes: 16384, outputTokens: 512, messages: 16 } }] }));
+  app.get('/v1/models', (_req, res) => res.json(models));
   app.post(PATH, async (req, res) => {
-    let body;
-    try { body = validateBody(req.body); } catch (error) { return res.status(400).json({ error: error.message }); }
-    const header = req.get('PAYMENT-SIGNATURE');
-    if (!header) return challenge(res);
-    let payment, auth;
-    try {
-      if (header.length > 8192) throw new Error('Oversized payment');
-      payment = decodePaymentSignatureHeader(header);
-      auth = payment.payload?.authorization;
-      if (payment.x402Version !== 2 || payment.resource?.url !== endpoint || payment.accepted?.network !== NETWORK || payment.accepted?.scheme !== 'exact' || payment.accepted?.amount !== AMOUNT || !sameAddress(payment.accepted?.payTo, sellerAddress) || !sameAddress(payment.accepted?.asset, ASSET) || !auth || !/^0x[0-9a-fA-F]{64}$/.test(auth.nonce) || !/^0x[0-9a-fA-F]{130}$/.test(payment.payload.signature)) throw new Error('Invalid payment envelope');
-      if (!sameAddress(auth.from, testPayer)) return res.status(403).json({ error: 'Canary is restricted to its configured payer; no payment submitted' });
-      if (!sameAddress(auth.to, sellerAddress) || auth.value !== AMOUNT) throw new Error('Payment does not match quoted recipient/amount');
-    } catch { return challenge(res, 'invalid_payment'); }
-    const nonce = `${NETWORK}:${testPayer.toLowerCase()}:${auth.nonce.toLowerCase()}`;
-    const previous = db.prepare('SELECT request_id FROM payments WHERE nonce=?').get(nonce);
-    if (previous) return res.status(409).json({ error: 'Payment already submitted; do not pay again automatically', requestId: previous.request_id });
-    // Verify before a durable reservation: forged envelopes must not poison the journal.
-    let verification;
-    try { verification = await facilitator.verify(payment, requirements); }
-    catch { return res.status(503).json({ error: 'Payment verification unavailable; no settlement submitted' }); }
-    if (verification.isValid !== true) return challenge(res, verification.invalidReason || 'invalid_payment');
-    // A successful verification authenticates authorization.from even if payer metadata is omitted.
-    const verifiedPayer = verification.payer ?? auth.from;
-    if (!sameAddress(verifiedPayer, testPayer)) return challenge(res, 'unexpected_verified_payer');
-    const requestId = randomUUID();
-    const requestHash = createHash('sha256').update(JSON.stringify(body)).digest('hex');
-    if (!reserve.run(nonce, requestId, requestHash).changes) return res.status(409).json({ error: 'Payment already submitted; do not pay again automatically', requestId: db.prepare('SELECT request_id FROM payments WHERE nonce=?').get(nonce).request_id });
-    res.set('X-Request-ID', requestId);
-    let settlement;
-    try { settlement = await facilitator.settle(payment, requirements); }
-    catch { return res.status(503).json({ error: 'Settlement outcome unknown; retained for reconciliation, no inference executed', requestId }); }
-    if (settlement.success !== true) {
-      db.prepare('DELETE FROM payments WHERE nonce=?').run(nonce);
-      return challenge(res, settlement.errorReason || 'payment_rejected');
-    }
-    settlement = { ...settlement, payer: settlement.payer ?? verifiedPayer };
-    update.run('paid', JSON.stringify(settlement), nonce);
-    res.set('PAYMENT-RESPONSE', encodePaymentResponseHeader(settlement));
-    if (!sameAddress(settlement.payer, testPayer)) return res.status(502).json({ error: 'Unexpected settlement payer', requestId });
-    try {
-      const response = await fetch(upstream, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${upstreamKey}` }, body: JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(180000) });
-      if (!response.ok || !response.body) {
-        update.run('upstream_error', JSON.stringify(settlement), nonce);
-        await response.body?.cancel();
-        return res.status(502).json({ error: 'Payment accepted but upstream failed; do not pay again automatically', upstreamStatus: response.status, requestId });
-      }
-      res.status(200).set('Content-Type', body.stream ? 'text/event-stream' : 'application/json');
-      if (body.stream) res.set('X-Accel-Buffering', 'no');
-      await pipeline(Readable.fromWeb(response.body), res);
-      update.run('completed', JSON.stringify(settlement), nonce);
-    } catch {
-      update.run('upstream_error', JSON.stringify(settlement), nonce);
-      if (!res.headersSent) res.status(502).json({ error: 'Paid request interrupted; do not pay again automatically', requestId });
-      else res.destroy();
-    }
+    const result = await executePaid({ body: req.body, paymentHeader: req.get('PAYMENT-SIGNATURE'), idempotencyKey: req.get('Idempotency-Key') });
+    res.status(result.status).set(result.headers).send(result.body);
   });
   app.use((_req, res) => res.status(404).json({ error: 'Not found' }));
   app.use((error, _req, res, _next) => res.status(Number.isInteger(error.status) && error.status >= 400 && error.status < 500 ? error.status : error instanceof SyntaxError ? 400 : 500).json({ error: 'Request rejected' }));
-  return { app, db, requirements };
+  return { app, db, requirements, executePaid, getPaymentRequired, models, mcpEndpoint };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

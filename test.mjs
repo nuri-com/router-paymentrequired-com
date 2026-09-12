@@ -22,7 +22,7 @@ async function listen(app) {
   await once(server, 'listening');
   return { server, url: `http://127.0.0.1:${server.address().port}` };
 }
-async function harness(t, { result = 'success', upstreamStatus = 200, dbPath = ':memory:', network = NETWORK, verificationResult = 'success', omitSettlementPayer = false, omitVerifiedPayer = false } = {}) {
+async function harness(t, { result = 'success', upstreamStatus = 200, dbPath = ':memory:', network = NETWORK, verificationResult = 'success', omitSettlementPayer = false, omitVerifiedPayer = false, upstreamBody, streamBody } = {}) {
   const counters = { settles: 0, inference: 0 };
   const policy = NETWORK_POLICIES[network];
   const mock = express();
@@ -32,7 +32,8 @@ async function harness(t, { result = 'success', upstreamStatus = 200, dbPath = '
     assert.equal(req.get('Authorization'), 'Bearer unit-fixture-key');
     assert.equal(req.get('PAYMENT-SIGNATURE'), undefined);
     if (upstreamStatus !== 200) return res.status(upstreamStatus).json({ error: 'unit fixture upstream failure' });
-    if (req.body.stream) return res.type('text/event-stream').send('data: {"fixture":true}\n\ndata: [DONE]\n\n');
+    if (req.body.stream) return res.type('text/event-stream').send(streamBody ?? 'data: {"choices":[{"delta":{"content":"unit-test-fixture"}}]}\n\ndata: [DONE]\n\n');
+    if (upstreamBody !== undefined) return res.type('application/json').send(upstreamBody);
     res.json({ choices: [{ message: { content: 'unit-test-fixture' } }] });
   });
   const upstream = await listen(mock);
@@ -51,7 +52,7 @@ async function harness(t, { result = 'success', upstreamStatus = 200, dbPath = '
     },
   };
   const config = { sellerAddress: seller, testPayer: payer.address, endpoint, upstreamKey: 'unit-fixture-key', upstreamUrl: `${upstream.url}/v1/chat/completions`, dbPath, network, facilitatorUrl: policy.facilitatorUrl, facilitator };
-  const { app, db } = await createApp(config);
+  const { app, db, executePaid, getPaymentRequired, models, mcpEndpoint } = await createApp(config);
   const gate = await listen(app);
   t.after(async () => {
     await new Promise(r => gate.server.close(r));
@@ -66,9 +67,145 @@ async function harness(t, { result = 'success', upstreamStatus = 200, dbPath = '
     const payload = await new BatchEvmScheme(signer).createPaymentPayload(2, accepted);
     return { ...payload, accepted, resource: quote.resource };
   };
-  return { counters, db, send, sign, config, url: gate.url };
+  return { counters, db, send, sign, config, url: gate.url, executePaid, getPaymentRequired, models, mcpEndpoint };
 }
 const header = payment => ({ 'PAYMENT-SIGNATURE': encodePaymentSignatureHeader(payment) });
+
+test('successful same-proof recovery returns identical content/receipt and charges zero', async t => {
+  const h = await harness(t);
+  const headers = header(await h.sign());
+  const first = await h.send(body, headers);
+  const text = await first.text();
+  h.config.facilitator.verify = async () => { throw new Error('A consumed nonce must not need re-verification'); };
+  const recovered = await h.send(body, headers);
+  assert.equal(recovered.status, 200);
+  assert.equal(await recovered.text(), text);
+  assert.equal(recovered.headers.get('PAYMENT-RESPONSE'), first.headers.get('PAYMENT-RESPONSE'));
+  assert.equal(recovered.headers.get('X-Request-ID'), first.headers.get('X-Request-ID'));
+  assert.equal(recovered.headers.get('X-Charged-USDC'), '0');
+  assert.deepEqual(h.counters, { settles: 1, inference: 1 });
+});
+test('a known nonce with a forged signature cannot recover a paid answer', async t => {
+  const h = await harness(t);
+  const signed = await h.sign();
+  assert.equal((await h.send(body, header(signed))).status, 200);
+  signed.payload.signature = `0x${'00'.repeat(65)}`;
+  const attack = await h.send(body, header(signed));
+  assert.equal(attack.status, 402);
+  assert.equal((await attack.text()).includes('unit-test-fixture'), false);
+  assert.deepEqual(h.counters, { settles: 1, inference: 1 });
+});
+test('a payment cannot be reused for another prompt or output limit', async t => {
+  const h = await harness(t);
+  const headers = header(await h.sign());
+  assert.equal((await h.send(body, headers)).status, 200);
+  assert.equal((await h.send({ ...body, max_tokens: 9 }, headers)).status, 409);
+  assert.equal((await h.send({ ...body, messages: [{ role: 'user', content: 'different' }] }, headers)).status, 409);
+  assert.deepEqual(h.counters, { settles: 1, inference: 1 });
+});
+test('Idempotency-Key prevents a second charge even with a fresh valid authorization', async t => {
+  const h = await harness(t);
+  const key = { 'Idempotency-Key': 'fixture-logical-request-1' };
+  const first = await h.send(body, { ...header(await h.sign()), ...key });
+  const replay = await h.send(body, { ...header(await h.sign()), ...key });
+  assert.equal(first.status, 200);
+  assert.equal(replay.status, 200);
+  assert.equal(await replay.text(), await first.text());
+  assert.equal(replay.headers.get('X-Charged-USDC'), '0');
+  assert.equal(h.db.prepare('SELECT count(*) AS n FROM payments').get().n, 1);
+  assert.deepEqual(h.counters, { settles: 1, inference: 1 });
+});
+test('Idempotency-Key recovery still requires authenticated payer and unchanged input', async t => {
+  const h = await harness(t);
+  const key = { 'Idempotency-Key': 'fixture-logical-request-2' };
+  assert.equal((await h.send(body, { ...header(await h.sign()), ...key })).status, 200);
+  assert.equal((await h.send({ ...body, max_tokens: 10 }, { ...header(await h.sign()), ...key })).status, 409);
+  h.config.facilitator.verify = async () => ({ isValid: false, invalidReason: 'invalid_signature' });
+  const res = await h.send(body, { ...header(await h.sign()), ...key });
+  assert.equal(res.status, 402);
+  assert.equal((await res.text()).includes('unit-test-fixture'), false);
+  assert.deepEqual(h.counters, { settles: 1, inference: 1 });
+});
+test('concurrent distinct authorizations with one logical key cannot double-bill', async t => {
+  const h = await harness(t);
+  const key = { 'Idempotency-Key': 'fixture-logical-concurrent' };
+  const payments = [await h.sign(), await h.sign()];
+  const results = await Promise.all(payments.map(p => h.send(body, { ...header(p), ...key })));
+  assert.ok(results.some(r => r.status === 200));
+  assert.ok(results.every(r => [200, 409].includes(r.status)));
+  await Promise.all(results.map(r => r.text()));
+  assert.deepEqual(h.counters, { settles: 1, inference: 1 });
+});
+test('settlement sees the fully generated answer already persisted with an unknown marker', async t => {
+  const h = await harness(t);
+  const settle = h.config.facilitator.settle;
+  h.config.facilitator.settle = async (...args) => {
+    assert.equal(h.counters.inference, 1);
+    const row = h.db.prepare('SELECT state,response FROM payments').get();
+    assert.equal(row.state, 'settlement_unknown');
+    assert.equal(JSON.parse(row.response).choices[0].message.content, 'unit-test-fixture');
+    return settle(...args);
+  };
+  assert.equal((await h.send(body, header(await h.sign()))).status, 200);
+});
+test('malformed, empty, error and oversized upstream responses cannot be charged', async t => {
+  for (const upstreamBody of ['<html>not a model</html>', '{}', '{"error":"failure"}', '{"choices":[{"message":{"content":""}}]}', 'x'.repeat(1048577)]) {
+    const h = await harness(t, { upstreamBody });
+    const res = await h.send(body, header(await h.sign()));
+    assert.equal(res.status, 502);
+    assert.equal(res.headers.get('PAYMENT-RESPONSE'), null);
+    assert.deepEqual(h.counters, { settles: 0, inference: 1 });
+  }
+});
+test('an interrupted or error SSE response cannot be charged', async t => {
+  for (const streamBody of ['data: {"choices":[{"delta":{"content":"partial"}}]}\n\n', 'data: {"error":"failure"}\n\ndata: [DONE]\n\n', 'data: [DONE]\n\n']) {
+    const h = await harness(t, { streamBody });
+    const res = await h.send({ ...body, stream: true }, header(await h.sign()));
+    assert.equal(res.status, 502);
+    assert.equal(res.headers.get('PAYMENT-RESPONSE'), null);
+    assert.deepEqual(h.counters, { settles: 0, inference: 1 });
+  }
+});
+test('expired response recovery retains the payment tombstone and never recharges', async t => {
+  const h = await harness(t);
+  const headers = header(await h.sign());
+  assert.equal((await h.send(body, headers)).status, 200);
+  h.db.prepare('UPDATE payments SET response_expires=?').run(Date.now() - 1);
+  assert.equal((await h.send(body, headers)).status, 409);
+  const row = h.db.prepare('SELECT state,response,receipt FROM payments').get();
+  assert.equal(row.state, 'completed');
+  assert.equal(row.response, null);
+  assert.ok(row.receipt);
+  assert.deepEqual(h.counters, { settles: 1, inference: 1 });
+});
+test('malformed settlement result stays blocked rather than becoming a fresh payment attempt', async t => {
+  const h = await harness(t);
+  h.config.facilitator.settle = async () => { h.counters.settles++; return {}; };
+  const headers = header(await h.sign());
+  assert.equal((await h.send(body, headers)).status, 503);
+  assert.equal((await h.send(body, headers)).status, 409);
+  assert.deepEqual(h.counters, { settles: 1, inference: 1 });
+});
+test('unrecoverable legacy paid rows cannot be executed or charged again', async t => {
+  const h = await harness(t);
+  const headers = header(await h.sign());
+  assert.equal((await h.send(body, headers)).status, 200);
+  h.db.exec('UPDATE payments SET signature_hash=NULL, response=NULL');
+  assert.equal((await h.send(body, headers)).status, 409);
+  assert.deepEqual(h.counters, { settles: 1, inference: 1 });
+});
+test('HTTP and MCP resource URLs share one payment journal and one generated answer', async t => {
+  const h = await harness(t);
+  const signed = await h.sign();
+  assert.equal((await h.send(body, header(signed))).status, 200);
+  signed.resource.url = h.mcpEndpoint;
+  const result = await h.executePaid({ body, paymentHeader: encodePaymentSignatureHeader(signed), resourceUrl: h.mcpEndpoint });
+  assert.equal(result.status, 200);
+  assert.equal(result.headers['X-Charged-USDC'], '0');
+  assert.equal(JSON.parse(result.body).choices[0].message.content, 'unit-test-fixture');
+  assert.deepEqual(h.counters, { settles: 1, inference: 1 });
+});
+
 
 test('invalid verified signature cannot reserve a nonce or reach settlement', async t => {
   const h = await harness(t, { verificationResult: 'invalid' });
@@ -114,11 +251,13 @@ test('a definitively rejected payment may be retried but never execute inference
   };
   const headers = header(await h.sign());
   assert.equal((await h.send(body, headers)).status, 402);
-  assert.equal(h.counters.inference, 0);
+  assert.equal(h.counters.inference, 1);
   const firstSuccess = await h.send(body, headers);
   assert.equal(firstSuccess.status, 200);
   await firstSuccess.text();
-  assert.equal((await h.send(body, headers)).status, 409);
+  const replay = await h.send(body, headers);
+  assert.equal(replay.status, 200);
+  assert.equal(replay.headers.get('X-Charged-USDC'), '0');
   assert.deepEqual(h.counters, { settles: 2, inference: 1 });
 });
 test('catalog does not disclose the payer allowlist', async t => {
@@ -195,12 +334,13 @@ test('unapproved testnet payer is refused before settlement', async t => {
   assert.equal((await h.send(body, header(await h.sign(privateKeyToAccount(generatePrivateKey()))))).status, 403);
   assert.deepEqual(h.counters, { settles: 0, inference: 0 });
 });
-test('facilitator rejection never executes inference', async t => {
+test('definitive settlement rejection retains a generated answer without releasing it', async t => {
   const h = await harness(t, { result: 'reject' });
   const res = await h.send(body, header(await h.sign()));
   assert.equal(res.status, 402);
   assert.equal((await res.json()).error, 'invalid_signature');
-  assert.equal(h.counters.inference, 0);
+  assert.equal(h.counters.inference, 1);
+  assert.equal(h.db.prepare('SELECT state FROM payments').get().state, 'payment_rejected');
 });
 test('accepted fixture payment forwards JSON and includes a payment receipt', async t => {
   const h = await harness(t);
@@ -210,13 +350,13 @@ test('accepted fixture payment forwards JSON and includes a payment receipt', as
   assert.equal((await res.json()).choices[0].message.content, 'unit-test-fixture');
   assert.deepEqual(h.counters, { settles: 1, inference: 1 });
 });
-test('SSE fixture is streamed without dropping payment headers', async t => {
+test('complete SSE fixture is buffered then returned with one payment receipt', async t => {
   const h = await harness(t);
   const res = await h.send({ ...body, stream: true }, header(await h.sign()));
   assert.equal(res.status, 200);
   assert.ok(res.headers.get('PAYMENT-RESPONSE'));
   assert.match(res.headers.get('Content-Type'), /^text\/event-stream/);
-  assert.equal(await res.text(), 'data: {"fixture":true}\n\ndata: [DONE]\n\n');
+  assert.equal(await res.text(), 'data: {"choices":[{"delta":{"content":"unit-test-fixture"}}]}\n\ndata: [DONE]\n\n');
 });
 test('concurrent payment replays cannot settle or execute twice', async t => {
   const h = await harness(t);
@@ -226,21 +366,25 @@ test('concurrent payment replays cannot settle or execute twice', async t => {
   await Promise.all(results.map(r => r.text()));
   assert.deepEqual(h.counters, { settles: 1, inference: 1 });
 });
-test('unknown settlement outcome stays non-replayable without inference', async t => {
+test('unknown settlement outcome retains the generated answer but never re-settles', async t => {
   const h = await harness(t, { result: 'unknown' });
   const headers = header(await h.sign());
   assert.equal((await h.send(body, headers)).status, 503);
   assert.equal((await h.send(body, headers)).status, 409);
-  assert.deepEqual(h.counters, { settles: 1, inference: 0 });
+  assert.deepEqual(h.counters, { settles: 1, inference: 1 });
+  const row = h.db.prepare('SELECT state,response FROM payments').get();
+  assert.equal(row.state, 'settlement_unknown');
+  assert.match(row.response, /unit-test-fixture/);
 });
-test('paid upstream failure retains receipt and prevents automatic retry', async t => {
+test('upstream failure is never charged, including same-proof retries', async t => {
   const h = await harness(t, { upstreamStatus: 503 });
   const headers = header(await h.sign());
   const res = await h.send(body, headers);
   assert.equal(res.status, 502);
-  assert.ok(res.headers.get('PAYMENT-RESPONSE'));
-  assert.equal((await h.send(body, headers)).status, 409);
-  assert.equal(h.db.prepare('SELECT state FROM payments').get().state, 'upstream_error');
+  assert.equal(res.headers.get('PAYMENT-RESPONSE'), null);
+  assert.equal((await h.send(body, headers)).status, 502);
+  assert.equal(h.db.prepare('SELECT state FROM payments').get().state, 'unpaid_error');
+  assert.deepEqual(h.counters, { settles: 0, inference: 1 });
 });
 test('payment replay protection survives a new app instance', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'x402-fixture-'));
@@ -254,6 +398,8 @@ test('payment replay protection survives a new app instance', async t => {
   const gate = await listen(second.app);
   t.after(async () => { await new Promise(r => gate.server.close(r)); second.db.close(); });
   const replay = await fetch(`${gate.url}/v1/chat/completions`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
-  assert.equal(replay.status, 409);
+  assert.equal(replay.status, 200);
+  assert.equal(replay.headers.get('X-Charged-USDC'), '0');
+  assert.equal((await replay.json()).choices[0].message.content, 'unit-test-fixture');
   assert.deepEqual(h.counters, { settles: 1, inference: 1 });
 });
