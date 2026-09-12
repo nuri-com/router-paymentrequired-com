@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
 import { once } from 'node:events';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,7 +22,7 @@ async function listen(app) {
   await once(server, 'listening');
   return { server, url: `http://127.0.0.1:${server.address().port}` };
 }
-async function harness(t, { result = 'success', upstreamStatus = 200, dbPath = ':memory:' } = {}) {
+async function harness(t, { result = 'success', upstreamStatus = 200, dbPath = ':memory:', verificationResult = 'success', omitSettlementPayer = false, omitVerifiedPayer = false } = {}) {
   const counters = { settles: 0, inference: 0 };
   const mock = express();
   mock.use(express.json());
@@ -36,11 +37,16 @@ async function harness(t, { result = 'success', upstreamStatus = 200, dbPath = '
   const upstream = await listen(mock);
   const facilitator = {
     getSupported: async () => support,
+    verify: async () => {
+      if (verificationResult === 'unknown') throw new Error('fixture verification failure');
+      if (verificationResult === 'invalid') return { isValid: false, invalidReason: 'invalid_signature' };
+      return { isValid: true, ...(omitVerifiedPayer ? {} : { payer: payer.address }) };
+    },
     settle: async () => {
       counters.settles++;
       if (result === 'unknown') throw new Error('fixture transport failure');
       if (result === 'reject') return { success: false, errorReason: 'invalid_signature' };
-      return { success: true, payer: payer.address, network: NETWORK, transaction: 'fixture-settlement-not-a-chain-tx' };
+      return { success: true, ...(omitSettlementPayer ? {} : { payer: payer.address }), network: NETWORK, transaction: 'fixture-settlement-not-a-chain-tx' };
     },
   };
   const config = { sellerAddress: seller, testPayer: payer.address, endpoint, upstreamKey: 'unit-fixture-key', upstreamUrl: `${upstream.url}/v1/chat/completions`, dbPath, facilitator };
@@ -59,9 +65,75 @@ async function harness(t, { result = 'success', upstreamStatus = 200, dbPath = '
     const payload = await new BatchEvmScheme(signer).createPaymentPayload(2, accepted);
     return { ...payload, accepted, resource: quote.resource };
   };
-  return { counters, db, send, sign, config };
+  return { counters, db, send, sign, config, url: gate.url };
 }
 const header = payment => ({ 'PAYMENT-SIGNATURE': encodePaymentSignatureHeader(payment) });
+
+test('invalid verified signature cannot reserve a nonce or reach settlement', async t => {
+  const h = await harness(t, { verificationResult: 'invalid' });
+  const p = await h.sign();
+  p.payload.signature = `0x${'00'.repeat(65)}`;
+  const res = await h.send(body, header(p));
+  assert.equal(res.status, 402);
+  assert.equal(h.db.prepare('SELECT count(*) AS n FROM payments').get().n, 0);
+  assert.deepEqual(h.counters, { settles: 0, inference: 0 });
+});
+test('verification transport failure cannot poison the nonce journal', async t => {
+  const h = await harness(t, { verificationResult: 'unknown' });
+  assert.equal((await h.send(body, header(await h.sign()))).status, 503);
+  assert.equal(h.db.prepare('SELECT count(*) AS n FROM payments').get().n, 0);
+  assert.deepEqual(h.counters, { settles: 0, inference: 0 });
+});
+test('optional settlement payer falls back to verified payment identity', async t => {
+  for (const omitVerifiedPayer of [false, true]) {
+    const h = await harness(t, { omitSettlementPayer: true, omitVerifiedPayer });
+    const res = await h.send(body, header(await h.sign()));
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).choices[0].message.content, 'unit-test-fixture');
+    const receipt = JSON.parse(Buffer.from(res.headers.get('PAYMENT-RESPONSE'), 'base64'));
+    assert.equal(receipt.payer, payer.address);
+  }
+});
+test('unsupported JSON charset returns 415 before payment handling', async t => {
+  const h = await harness(t);
+  assert.equal((await h.send(body, { 'Content-Type': 'application/json; charset=iso-8859-1' })).status, 415);
+  assert.deepEqual(h.counters, { settles: 0, inference: 0 });
+});
+test('module imports without a CLI script argument', () => {
+  assert.doesNotThrow(() => execFileSync(process.execPath, ['--input-type=module', '-e', 'await import("./server.mjs")'], { cwd: new URL('.', import.meta.url), stdio: 'pipe' }));
+});
+
+
+test('a definitively rejected payment may be retried but never execute inference twice', async t => {
+  const h = await harness(t);
+  let attempts = 0;
+  h.config.facilitator.settle = async () => {
+    h.counters.settles++;
+    return ++attempts === 1 ? { success: false, errorReason: 'insufficient_balance' } : { success: true, payer: payer.address, network: NETWORK, transaction: 'fixture-retry-not-a-chain-tx' };
+  };
+  const headers = header(await h.sign());
+  assert.equal((await h.send(body, headers)).status, 402);
+  assert.equal(h.counters.inference, 0);
+  const firstSuccess = await h.send(body, headers);
+  assert.equal(firstSuccess.status, 200);
+  await firstSuccess.text();
+  assert.equal((await h.send(body, headers)).status, 409);
+  assert.deepEqual(h.counters, { settles: 2, inference: 1 });
+});
+test('catalog does not disclose the payer allowlist', async t => {
+  const h = await harness(t);
+  const catalog = await (await fetch(`${h.url}/v1/models`)).json();
+  assert.equal(catalog.data[0].payment.restrictedTestnet, true);
+  assert.equal(JSON.stringify(catalog).includes(payer.address), false);
+});
+test('application payment-header limit rejects oversized envelopes before verification', async t => {
+  const h = await harness(t);
+  const p = await h.sign();
+  p.extensions = { unused: 'x'.repeat(6500) };
+  assert.ok(encodePaymentSignatureHeader(p).length > 8192);
+  assert.equal((await h.send(body, header(p))).status, 402);
+  assert.deepEqual(h.counters, { settles: 0, inference: 0 });
+});
 
 test('bounded text request rejects unpriced models and unsupported expensive options', () => {
   assert.equal(validateBody(body).max_tokens, 8);

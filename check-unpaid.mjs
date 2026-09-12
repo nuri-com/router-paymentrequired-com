@@ -1,4 +1,3 @@
-import { createApp } from './server.mjs';
 import { readFileSync } from 'node:fs';
 import { encodePaymentSignatureHeader, decodePaymentRequiredHeader } from '@x402/core/http';
 import assert from 'node:assert/strict';

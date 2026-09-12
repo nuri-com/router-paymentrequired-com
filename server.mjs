@@ -63,7 +63,7 @@ export async function createApp({ sellerAddress, testPayer, endpoint, upstreamKe
   app.use(express.json({ limit: '20kb', strict: true }));
   const challenge = (res, error = 'payment_required') => res.status(402).set('PAYMENT-REQUIRED', encodePaymentRequiredHeader({ x402Version: 2, resource, accepts: [requirements] })).json({ error });
   app.get('/healthz', (_req, res) => res.json({ status: 'ok', revision, network: NETWORK, mode: 'testnet-canary' }));
-  app.get('/v1/models', (_req, res) => res.json({ object: 'list', data: [{ id: MODEL, object: 'model', payment: { protocol: 'x402-v2', scheme: 'GatewayWalletBatched', network: NETWORK, amount: AMOUNT, asset: ASSET, testPayer }, limits: { requestBytes: 16384, outputTokens: 512, messages: 16 } }] }));
+  app.get('/v1/models', (_req, res) => res.json({ object: 'list', data: [{ id: MODEL, object: 'model', payment: { protocol: 'x402-v2', scheme: 'GatewayWalletBatched', network: NETWORK, amount: AMOUNT, asset: ASSET, restrictedTestnet: true }, limits: { requestBytes: 16384, outputTokens: 512, messages: 16 } }] }));
   app.post(PATH, async (req, res) => {
     let body;
     try { body = validateBody(req.body); } catch (error) { return res.status(400).json({ error: error.message }); }
@@ -71,7 +71,7 @@ export async function createApp({ sellerAddress, testPayer, endpoint, upstreamKe
     if (!header) return challenge(res);
     let payment, auth;
     try {
-      if (header.length > 16384) throw new Error('Oversized payment');
+      if (header.length > 8192) throw new Error('Oversized payment');
       payment = decodePaymentSignatureHeader(header);
       auth = payment.payload?.authorization;
       if (payment.x402Version !== 2 || payment.resource?.url !== endpoint || payment.accepted?.network !== NETWORK || payment.accepted?.scheme !== 'exact' || payment.accepted?.amount !== AMOUNT || !sameAddress(payment.accepted?.payTo, sellerAddress) || !sameAddress(payment.accepted?.asset, ASSET) || !auth || !/^0x[0-9a-fA-F]{64}$/.test(auth.nonce) || !/^0x[0-9a-fA-F]{130}$/.test(payment.payload.signature)) throw new Error('Invalid payment envelope');
@@ -79,6 +79,16 @@ export async function createApp({ sellerAddress, testPayer, endpoint, upstreamKe
       if (!sameAddress(auth.to, sellerAddress) || auth.value !== AMOUNT) throw new Error('Payment does not match quoted recipient/amount');
     } catch { return challenge(res, 'invalid_payment'); }
     const nonce = `${NETWORK}:${testPayer.toLowerCase()}:${auth.nonce.toLowerCase()}`;
+    const previous = db.prepare('SELECT request_id FROM payments WHERE nonce=?').get(nonce);
+    if (previous) return res.status(409).json({ error: 'Payment already submitted; do not pay again automatically', requestId: previous.request_id });
+    // Verify before a durable reservation: forged envelopes must not poison the journal.
+    let verification;
+    try { verification = await facilitator.verify(payment, requirements); }
+    catch { return res.status(503).json({ error: 'Payment verification unavailable; no settlement submitted' }); }
+    if (verification.isValid !== true) return challenge(res, verification.invalidReason || 'invalid_payment');
+    // A successful verification authenticates authorization.from even if payer metadata is omitted.
+    const verifiedPayer = verification.payer ?? auth.from;
+    if (!sameAddress(verifiedPayer, testPayer)) return challenge(res, 'unexpected_verified_payer');
     const requestId = randomUUID();
     const requestHash = createHash('sha256').update(JSON.stringify(body)).digest('hex');
     if (!reserve.run(nonce, requestId, requestHash).changes) return res.status(409).json({ error: 'Payment already submitted; do not pay again automatically', requestId: db.prepare('SELECT request_id FROM payments WHERE nonce=?').get(nonce).request_id });
@@ -86,10 +96,11 @@ export async function createApp({ sellerAddress, testPayer, endpoint, upstreamKe
     let settlement;
     try { settlement = await facilitator.settle(payment, requirements); }
     catch { return res.status(503).json({ error: 'Settlement outcome unknown; retained for reconciliation, no inference executed', requestId }); }
-    if (!settlement.success) {
+    if (settlement.success !== true) {
       db.prepare('DELETE FROM payments WHERE nonce=?').run(nonce);
       return challenge(res, settlement.errorReason || 'payment_rejected');
     }
+    settlement = { ...settlement, payer: settlement.payer ?? verifiedPayer };
     update.run('paid', JSON.stringify(settlement), nonce);
     res.set('PAYMENT-RESPONSE', encodePaymentResponseHeader(settlement));
     if (!sameAddress(settlement.payer, testPayer)) return res.status(502).json({ error: 'Unexpected settlement payer', requestId });
@@ -111,11 +122,11 @@ export async function createApp({ sellerAddress, testPayer, endpoint, upstreamKe
     }
   });
   app.use((_req, res) => res.status(404).json({ error: 'Not found' }));
-  app.use((error, _req, res, _next) => res.status(error.type === 'entity.too.large' ? 413 : error instanceof SyntaxError ? 400 : 500).json({ error: 'Request rejected' }));
+  app.use((error, _req, res, _next) => res.status(Number.isInteger(error.status) && error.status >= 400 && error.status < 500 ? error.status : error instanceof SyntaxError ? 400 : 500).json({ error: 'Request rejected' }));
   return { app, db, requirements };
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const config = JSON.parse(readFileSync(new URL('./deployment.json', import.meta.url)));
   if (config.network !== NETWORK || config.facilitatorUrl !== FACILITATOR || config.priceAtomic !== AMOUNT) throw new Error('This build is testnet-only');
   const { app } = await createApp({ ...config, upstreamKey: process.env.UPSTREAM_KEY, dbPath: process.env.DB_PATH || '.state/payments.sqlite', revision: process.env.BUILD_SHA || 'development' });
