@@ -65,7 +65,7 @@ const failure = (status, error, extra = {}) => ({
 
 const normalizeModels = (modelIds) => {
   const list = modelIds === undefined ? GATEWAY_MODELS : modelIds;
-  if (!Array.isArray(list) || list.length < 1 || list.length > 8) throw new Error('modelIds must be an array of 1-8 model ids');
+  if (!Array.isArray(list) || list.length < 1 || list.length > 256) throw new Error('modelIds must be an array of 1-256 model ids');
   for (const id of list) if (typeof id !== 'string' || !MODEL_ID.test(id)) throw new Error('Invalid model id');
   if (new Set(list).size !== list.length) throw new Error('Duplicate model id');
   return [...list];
