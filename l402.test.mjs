@@ -123,6 +123,18 @@ async function harness(t, options = {}) {
 
 const authorization = (challenge, preimage) => `L402 ${challenge.macaroon}:${preimage}`;
 
+// MPP (draft-httpauth-payment-00) interop fixtures, mirroring claw-cash's client:
+// JCS-canonical JSON (keys sorted recursively), base64url without padding.
+const canon = value => Array.isArray(value) ? value.map(canon) : (value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(k => [k, canon(value[k])])) : value);
+const b64urlEncode = value => Buffer.from(value, 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const b64urlDecode = value => Buffer.from(String(value).replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
+const mppSegment = www => String(www).split(/(?=\bPayment\s)/i).find(s => s.startsWith('Payment'));
+const mppParams = segment => Object.fromEntries([...String(segment).matchAll(/(\w[\w-]*)=(?:"([^"\\]*)"|([^\s,]+))/g)].map(m => [m[1], m[2] ?? m[3]]));
+const mppCredential = (params, preimage, requestOverride) => {
+  const challenge = { id: params.id, realm: params.realm, method: params.method, intent: params.intent, request: requestOverride ?? params.request, expires: params.expires };
+  return 'Payment ' + b64urlEncode(JSON.stringify(canon({ challenge, payload: { preimage } })));
+};
+
 test('the catalog and health endpoint advertise the L402 rail as in rollout', async t => {
   const h = await harness(t);
   const catalog = await (await fetch(`${h.url}/v1/models`)).json();
@@ -162,8 +174,8 @@ test('one 402 carries BOTH challenges for the SAME withheld answer, with the met
   assert.ok(res.headers.get('PAYMENT-REQUIRED'));
   assert.equal(quote.accepts[0].amount, ATOMIC);
   assert.match(quote.resource.url, /^https:\/\/l402\.invalid\/v1\/chat\/completions\?invoice=[0-9a-f]{48}$/);
-  // L402 half, for the identical answer.
-  assert.match(www, /^L402 macaroon="[0-9a-f]{48}", invoice="lnbcrt3n1p[0-9a-z]+"$/);
+  // L402 half, for the identical answer (the header then carries the MPP segment).
+  assert.match(www, /^L402 macaroon="[0-9a-f]{48}", invoice="lnbcrt3n1p[0-9a-z]+", Payment id="/);
   assert.match(challenge.macaroon, /^[0-9a-f]{48}$/);
   assert.match(challenge.invoice, /^lnbcrt3n1p[0-9a-z]+$/);
   assert.equal(l402.amount_sats, SATS, 'the invoice is the metered usage converted at the labelled rate, not a flat price');
@@ -357,6 +369,54 @@ test('cross-rail: an x402 settling twin blocks L402 with 409 and claims nothing'
   assert.equal(h.count('l402_preimages'), 0);
   assert.equal(h.count('l402_invoices', 'completed'), 0);
   assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 1 });
+});
+
+test('the 402 carries an MPP Payment challenge next to L402, bound to the same invoice', async t => {
+  const h = await harness(t);
+  const { challenge, www } = await h.unpaid();
+  const segment = mppSegment(www);
+  assert.ok(segment, 'an MPP Payment challenge rides in the same WWW-Authenticate header');
+  const params = mppParams(segment);
+  assert.equal(params.id, challenge.macaroon, 'the MPP id is our macaroon');
+  assert.equal(params.realm, 'l402.invalid');
+  assert.equal(params.method, 'lightning');
+  assert.equal(params.intent, 'charge');
+  assert.ok(params.expires, 'expires is present');
+  const request = JSON.parse(b64urlDecode(params.request));
+  assert.equal(request.methodDetails.invoice, challenge.invoice, 'the MPP request carries the same BOLT11');
+  assert.equal(request.currency, 'sat');
+  assert.equal(request.amount, SATS);
+});
+
+test('an MPP Payment client pays the challenge and replays for free (cash pay interop)', async t => {
+  const h = await harness(t);
+  const { challenge, www } = await h.unpaid();
+  const params = mppParams(mppSegment(www));
+  const { preimage } = h.payL402(challenge);
+  const paid = await h.send(body(MODEL_IDS[0]), { Authorization: mppCredential(params, preimage) });
+  assert.equal(paid.status, 200);
+  assert.equal(paid.headers.get('X-Charged-Sats'), String(SATS));
+  const replay = await h.send(body(MODEL_IDS[0]), { Authorization: mppCredential(params, preimage) });
+  assert.equal(replay.status, 200);
+  assert.equal(replay.headers.get('X-Charged-Sats'), '0', 'same credential replays at zero charge');
+  assert.equal(h.count('l402_invoices', 'completed'), 1);
+  assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 1 });
+});
+
+test('an MPP credential echoing a foreign invoice is refused, and malformed MPP is invalid', async t => {
+  const h = await harness(t);
+  const { challenge, www } = await h.unpaid();
+  const params = mppParams(mppSegment(www));
+  const { preimage } = h.payL402(challenge);
+  const foreign = b64urlEncode(JSON.stringify({ amount: SATS, currency: 'sat', methodDetails: { invoice: 'lnbcrt9n1pstubforeignxxxxxxxxxxxxxxxxxxxxxxxxx' } }));
+  const res = await h.send(body(MODEL_IDS[0]), { Authorization: mppCredential(params, preimage, foreign) });
+  assert.equal(res.status, 402);
+  assert.equal((await res.json()).error, 'invalid_l402', 'the echoed invoice must equal the row BOLT11');
+  const malformed = await h.send(body(MODEL_IDS[0]), { Authorization: 'Payment !!!not-base64!!!' });
+  assert.equal(malformed.status, 402);
+  assert.equal((await malformed.json()).error, 'invalid_l402');
+  assert.equal(h.count('l402_invoices', 'completed'), 0);
+  assert.equal(h.count('l402_preimages'), 0, 'nothing is reserved by refused proofs');
 });
 
 test('a private Idempotency-Key re-issues the SAME invoice while unpaid and recovers the paid answer for free', async t => {

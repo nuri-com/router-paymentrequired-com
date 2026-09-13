@@ -302,12 +302,12 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     const requestHash = hash(JSON.stringify(body));
     const keyHash = idempotencyKey ? hash(idempotencyKey) : null;
     // Rail negotiation is by header presence and nothing else. An `Authorization`
-    // that merely claims L402 is answered by the L402 rail (including its
-    // rejections); any other Authorization is ignored, so a stray Bearer token
-    // still gets the ordinary challenge instead of a rejected payment.
-    if (typeof l402Header === 'string' && /^L402(?:\s|$)/i.test(l402Header.trim())) {
+    // that merely claims L402 or MPP `Payment` is answered by the L402 rail
+    // (including its rejections); any other Authorization is ignored, so a stray
+    // Bearer token still gets the ordinary challenge instead of a rejected payment.
+    if (typeof l402Header === 'string' && /^(?:L402|Payment)(?:\s|$)/i.test(l402Header.trim())) {
       if (!rail) return failure(400, 'The L402 rail is not enabled on this deployment');
-      if (l402Header.length > 4096) return failure(402, 'invalid_l402');
+      if (l402Header.length > 8192) return failure(402, 'invalid_l402');
       return rail.settlePaid(l402Header, requestHash, keyHash);
     }
     return paymentHeader ? settlePaid(paymentHeader, requestHash, keyHash) : prepareUnpaid(body, requestHash, resourceUrl, keyHash);

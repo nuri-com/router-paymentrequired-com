@@ -328,6 +328,21 @@ A deployment enables rail C by naming an issuer module in its config
 `priceProvider()`. With no module configured the service serves exactly the
 x402 response it served before, and `/healthz` reports `rails: ["x402"]`.
 
+### MPP interop (draft-httpauth-payment-00)
+
+The same 402 also carries an MPP `Payment` challenge next to the L402 one
+(one `WWW-Authenticate` header, `L402 …, Payment id=…`): `id` is the macaroon,
+`realm` the public host, `method="lightning"`, `intent="charge"`, and the
+BOLT11 lives base64url'd inside `request.methodDetails.invoice`. An MPP client
+(e.g. claw-cash `cash pay`) pays the invoice and retries with
+`Authorization: Payment <base64url(JCS({challenge, payload:{preimage}}))>`.
+The rail binds the echoed challenge (`id` = macaroon, echoed invoice = the
+row's BOLT11) and reuses the same `sha256(preimage) === payment_hash` check —
+no second crypto, no second journal. Verified against the claw-cash client's
+own parsing grammar (split on the `Payment` boundary, auth-param regex, JCS
+credential echo); `Authorization: Payment …` reaches the rail through the same
+header-presence negotiation as `L402`.
+
 ## One answer, one charge — the rules the rails share
 
 - The paid answer, its exact amount and its receipt are stored before

@@ -115,6 +115,51 @@ export function formatL402Challenge({ macaroon, invoice }) {
   return `${L402_PROTOCOL} macaroon="${macaroon}", invoice="${invoice}"`;
 }
 
+// ---------------------------------------------------------------------------
+// MPP interop (IETF draft-httpauth-payment-00, scheme `Payment`).
+//
+// MPP clients (e.g. claw-cash `cash pay`) only understand the `Payment` scheme,
+// so the 402 carries BOTH challenges in one header: our native L402 form and
+//   Payment id="<token>", realm="<host>", method="lightning", intent="charge",
+//          request="<base64url JSON>", expires="<RFC3339>"
+// The invoice lives inside the base64url `request` JSON at methodDetails.invoice.
+// The retry is `Authorization: Payment <base64url(JCS({challenge, payload:{preimage}}))>`.
+// Verification reuses the same sha256(preimage) === payment_hash check; binding is
+// challenge.id === our macaroon and the echoed request's invoice === our BOLT11.
+// ---------------------------------------------------------------------------
+const base64urlEncode = value => Buffer.from(value, 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const base64urlDecode = value => Buffer.from(String(value).replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
+
+/** The MPP `request` parameter for one of our invoices (base64url, no padding). */
+export function mppRequestFor({ bolt11, amountSats }) {
+  return base64urlEncode(JSON.stringify({ amount: amountSats, currency: 'sat', methodDetails: { invoice: bolt11 } }));
+}
+
+/** `Payment id=…, realm=…, method="lightning", intent="charge", request=…, expires=…` */
+export function formatMppChallenge({ token, bolt11, amountSats, realm, expiresAt }) {
+  return `Payment id="${token}", realm="${realm}", method="lightning", intent="charge", request="${mppRequestFor({ bolt11, amountSats })}", expires="${new Date(expiresAt).toISOString()}"`;
+}
+
+/**
+ * Parses `Authorization: Payment <base64url credential>`. Returns the token,
+ * the echoed invoice and the preimage; the caller MUST bind invoice to the row's
+ * own BOLT11 before trusting the token. Anything malformed is not an MPP proof.
+ */
+export function parseMppAuthorization(value) {
+  if (typeof value !== 'string' || !value.startsWith('Payment ') || value.length > 2 * L402_MAX_AUTHORIZATION) return null;
+  try {
+    const credential = JSON.parse(base64urlDecode(value.slice('Payment '.length).trim()));
+    const challenge = credential?.challenge;
+    const preimage = credential?.payload?.preimage;
+    if (typeof challenge?.id !== 'string' || typeof challenge?.request !== 'string') return null;
+    if (!/^[0-9a-fA-F]{64}$/.test(preimage ?? '')) return null;
+    const request = JSON.parse(base64urlDecode(challenge.request));
+    const invoice = request?.methodDetails?.invoice;
+    if (typeof invoice !== 'string' || !L402_BOLT11.test(invoice)) return null;
+    return { token: challenge.id.toLowerCase(), invoice, preimage: preimage.toLowerCase() };
+  } catch { return null; }
+}
+
 /** Parses the challenge back out (used by tests and by any first-party client). */
 export function parseL402Challenge(header) {
   if (typeof header !== 'string') return null;
@@ -165,6 +210,9 @@ export function createL402Rail({ db, issuer, priceProvider, minSats = 1, invoice
   if (!Number.isSafeInteger(invoiceTtlMs) || invoiceTtlMs < 1) throw new Error('invoiceTtlMs must be a positive integer');
   if (!Number.isSafeInteger(issuerTimeoutMs) || issuerTimeoutMs < 1) throw new Error('issuerTimeoutMs must be a positive integer');
   if (typeof revision !== 'string') throw new Error('revision must be a string');
+  // The MPP realm is the public host of the paid endpoint.
+  let realm = 'localhost';
+  try { realm = new URL(endpoint).host; } catch { /* standalone fixture use */ }
 
   db.exec(`PRAGMA busy_timeout=5000;
     CREATE TABLE IF NOT EXISTS l402_invoices (token TEXT PRIMARY KEY, token_hash TEXT NOT NULL, request_id TEXT NOT NULL, request_hash TEXT NOT NULL, key_hash TEXT, answer_token_hash TEXT NOT NULL, model TEXT NOT NULL, resource_url TEXT NOT NULL, response TEXT NOT NULL, usage TEXT NOT NULL, atomic TEXT NOT NULL, amount_sats INTEGER NOT NULL, bolt11 TEXT NOT NULL, payment_hash TEXT NOT NULL, usd_per_btc TEXT NOT NULL, rate_source TEXT NOT NULL, state TEXT NOT NULL, receipt TEXT, expires_at INTEGER NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
@@ -224,7 +272,12 @@ export function createL402Rail({ db, issuer, priceProvider, minSats = 1, invoice
     settle_mode: issuer.settleMode, expires_at: row.expires_at, resource_url: row.resource_url,
     retry: `repeat the identical request with \`Authorization: L402 ${row.token}:<preimage>\``,
   });
-  const challengeOf = row => ({ header: formatL402Challenge({ macaroon: row.token, invoice: row.bolt11 }), body: quoteBody(row) });
+  const challengeOf = row => {
+    const mpp = { scheme: 'Payment', method: 'lightning', id: row.token, realm, request: mppRequestFor({ bolt11: row.bolt11, amountSats: row.amount_sats }), expires: new Date(row.expires_at).toISOString() };
+    // One header, both schemes: native L402 first, MPP `Payment` second. MPP
+    // clients split on the `Payment` boundary and ignore the rest.
+    return { header: `${formatL402Challenge({ macaroon: row.token, invoice: row.bolt11 })}, ${formatMppChallenge({ token: row.token, bolt11: row.bolt11, amountSats: row.amount_sats, realm, expiresAt: row.expires_at })}`, body: { ...quoteBody(row), mpp } };
+  };
 
   /**
    * Issues the L402 invoice for an answer the x402 rail just generated and
@@ -270,13 +323,23 @@ export function createL402Rail({ db, issuer, priceProvider, minSats = 1, invoice
    * outcome is unknown is never re-settled automatically.
    */
   async function settlePaid(authorization, requestHash, keyHash) {
+    // Accept the native form (`L402 <token>:<preimage>` or bare) and the MPP form
+    // (`Payment <base64url credential>`). The MPP credential echoes the challenge;
+    // its invoice is bound to the row's own BOLT11 after the row loads.
+    let token, preimage, mppInvoice;
     const parsed = parseL402Authorization(authorization);
-    if (!parsed) return failure(402, 'invalid_l402');
-    const { token, preimage } = parsed;
+    if (parsed) ({ token, preimage } = parsed);
+    else {
+      const mpp = parseMppAuthorization(authorization);
+      if (!mpp) return failure(402, 'invalid_l402');
+      ({ token, preimage } = mpp);
+      mppInvoice = mpp.invoice;
+    }
     const tokenHash = hash(token);
     const row = byToken.get(tokenHash);
     // The token is a private capability: it only ever pays the body it was quoted for.
     if (!row || row.request_hash !== requestHash) return failure(402, 'invalid_l402');
+    if (mppInvoice !== undefined && mppInvoice !== row.bolt11) return failure(402, 'invalid_l402');
     const proven = preimageOf(preimage);
     if (proven !== row.payment_hash) return failure(402, 'invalid_preimage', row.request_id);
     const known = byPreimage.get(preimage);
