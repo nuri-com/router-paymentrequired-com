@@ -1,0 +1,766 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>router-paymentrequired-com — One wallet. Any model. Paid per answer.</title>
+<meta name="description" content="The first service of the paymentrequired.com MCP + x402 platform: free model and price discovery over MCP and OpenAI-style HTTP, paid answers billed from your own wallet with x402 v2 on Base USDC, with no account. 402.paymentrequired.com is canonical; router.paymentrequired.com is an alias of the same service.">
+<meta name="color-scheme" content="light">
+<link rel="icon" href="data:,">
+<link rel="alternate" type="text/plain" href="/llms.txt" title="llms.txt">
+<link rel="service-desc" type="application/vnd.oai.openapi+json" href="/openapi.json">
+<link rel="service-doc" href="/docs">
+<style>
+*{box-sizing:border-box;font-size:inherit;color:inherit;overflow-wrap:anywhere}html{background:#fff;color:#000}body{margin:0 auto;max-width:76ch;padding:24px clamp(16px,4vw,40px);font:18px/1.6 system-ui,sans-serif}h1{font-size:28px}h2{font-size:23px}h1,h2,h3{line-height:1.25}p,pre,ul,ol,section,article{margin-block:1em}a,button{color:#000;text-decoration:underline}button,input,textarea,select{font:inherit}button{background:none;border:0;padding:0;cursor:pointer}a:focus-visible,button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid #000;outline-offset:3px}pre,code{white-space:pre-wrap;font-family:ui-monospace,monospace}pre{max-width:100%}.grid,.price-grid,.kv-row{display:block}.copy-status{font-size:18px}[hidden]{display:none!important}
+/* Existing metadata rows need explicit text separators. */
+header,footer,.hero{margin-block:2rem}
+nav a,.foot-links a{margin-right:.8em}
+.cta-row,.ep-head,.model-head{display:flex;flex-wrap:wrap;gap:.5rem 1rem;align-items:baseline}
+.card,.ep,.model-card,.proof-card{margin-block:1.5rem}
+.kv-k::after,.price-cell .k::after{content:": "}
+.price-cell .u::before{content:" "}
+.kv-k,.model-id,.price-cell .v{font-weight:600}
+.copy-status{display:block;white-space:pre-wrap}
+.url-row{display:block;margin-block:.5rem}
+button{min-height:44px;text-align:left}
+.foot-links{list-style:none;padding:0;display:flex;flex-wrap:wrap;gap:.5rem}
+
+</style>
+</head>
+<body>
+
+<header class="site">
+  <div class="bar">
+    <div class="brand"><span>router-paymentrequired-com</span></div>
+    <nav class="top" aria-label="Sections">
+      <a href="#how">How it works</a>
+      <a href="#endpoints">Endpoints</a>
+      <a href="#models">Models &amp; pricing</a>
+      <a href="#wallet">Wallet</a>
+      <a href="#setup">Setup</a>
+      <a href="#proof">Proof</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="wrap">
+
+    <div class="hero" id="platform">
+      <span class="eyebrow">Proof of concept · Wallet-paid AI</span>
+      <h1>One wallet. Any model. Paid per answer.</h1>
+      <p class="lede">The combination of MCP and x402 is the product: native MCP plus OpenAI-style HTTP, paid per answer from your own wallet, with no account and no API key.</p>
+      <div class="cta-row">
+        <button class="btn btn-primary" type="button" data-copy="#ep-mcp">Copy MCP endpoint</button>
+        <a class="btn btn-ghost" href="#models">Docs &amp; pricing</a>
+      </div>
+      <span class="copy-status" role="status" aria-live="polite"></span>
+      <p class="mt-note">This is the first service of the paymentrequired.com platform: one service per subdomain. <strong>402.paymentrequired.com</strong> is canonical; <strong>router.paymentrequired.com</strong> is an alias of the same service — the same deployment and the same invoice journal, not a second service and not a second charge. Later services and MCPs get their own subdomains.</p>
+      <p class="mt-note">Name: <strong>router-paymentrequired-com</strong> is the product. The repository is still called <strong>llm-x402-router</strong> while the rename is in progress.</p>
+      <p class="mt-note">Direct-wallet mode: no router account, email, API key, prepaid balance or subscription. An x402-aware client pays as it calls. The separate fixed-price Circle Gateway mode requires Gateway balance.</p>
+
+    </div>
+
+    <section id="how">
+      <h2>How it works</h2>
+      <p class="section-lede">Four steps, no registration anywhere in them. Discovery is free; only a completed answer is billed, once.</p>
+      <div class="grid cols-4">
+        <div class="card">
+          <p class="num">1 · Discover</p>
+          <p><code>GET /v1/models</code> returns the priced models, the tariffs, and the request limits. Free, no payment header. Free over MCP too: <code>list_models</code> and <code>quote</code>.</p>
+        </div>
+        <div class="card">
+          <p class="num">2 · Ask</p>
+          <p>The router prepares your answer privately and measures its actual input and output tokens. On the direct-wallet rail your agent then receives an exact x402 invoice for those tokens, not an estimated token bill. The fixed-price Gateway rail instead issues its one fixed invoice.</p>
+        </div>
+        <div class="card">
+          <p class="num">3 · Pay the invoice</p>
+          <p>Your wallet checks the invoice against its budget, signs that exact amount, and repeats the same HTTP request or MCP call with the payment. Nothing is charged before this step.</p>
+        </div>
+        <div class="card">
+          <p class="num">4 · Get the answer</p>
+          <p>The prepared answer and the payment receipt are released together, with one settlement per answer.</p>
+        </div>
+      </div>
+      <div class="kv" id="rails">
+        <div class="kv-row"><span class="kv-k">Direct-wallet rail</span><span class="kv-v">Steps 1–4 above. Usage-priced on Base: input and output tokens plus the small completed-request fee, invoiced at the real token count and signed by your wallet. No deposit, no Gateway balance, no account.</span></div>
+        <div class="kv-row"><span class="kv-k">Circle Gateway rail (fixed price)</span><span class="kv-v">A separate endpoint instead of steps 2–3 above: <code>POST /v1/gateway/chat/completions</code> costs exactly 0.010000 USDC per successful bounded answer, paid through Circle Gateway from a funded Gateway balance. Fixed price, so no token invoice. The two rails never mix in one request.</span></div>
+      </div>
+    </section>
+
+    <section id="endpoints">
+      <h2>Endpoints</h2>
+      <p><a href="/openapi.json">OpenAPI 3.1</a> · <a href="/docs">Agent API docs and examples</a></p>
+      <div class="ep">
+        <h3>Circle Gateway: fixed 0.010000 USDC</h3>
+        <p><code>POST /v1/gateway/chat/completions</code>. Choose either listed model; requested output limit 128 tokens. Real multi-network x402 through Circle Gateway. This optional mode requires funded Gateway balance on an accepted network. <a href="/docs#example">Request and payment example</a>.</p>
+      </div>
+      <p class="section-lede">Served from this origin. Free endpoints never need a wallet; the paid endpoint uses the same settlement core as the MCP tool, so it is one charge, never two.</p>
+
+      <div class="ep">
+        <div class="ep-head">
+          <div class="ep-title"><span class="pill paid">Paid</span><h3 style="margin:0">POST /v1/chat/completions</h3></div>
+          <button class="copy" type="button" data-copy="#ep-http">Copy endpoint</button>
+        </div>
+        <code class="url-row" id="ep-http" tabindex="0">/v1/chat/completions</code>
+        <span class="copy-status" role="status" aria-live="polite"></span>
+        <p class="small-note">OpenAI-style request body, text only: <code>model</code>, <code>messages</code> (roles <code>system</code>, <code>user</code>, <code>assistant</code>), optional <code>max_tokens</code>; buffered JSON, not live streaming. No tools, no images, no <code>n</code>, no other OpenAI options. An unsigned call prepares the answer privately and returns its actual-token x402 invoice (HTTP 402). Your wallet is not charged until payment; the provider bears the unpaid generation work.</p>
+      </div>
+
+      <div class="ep">
+        <div class="ep-head">
+          <div class="ep-title"><span class="pill paid">Paid</span><h3 style="margin:0">POST /mcp</h3></div>
+          <button class="copy" type="button" data-copy="#ep-mcp">Copy MCP endpoint</button>
+        </div>
+        <code class="url-row" id="ep-mcp" tabindex="0">/mcp</code>
+        <span class="copy-status" role="status" aria-live="polite"></span>
+        <p class="small-note">Native paid MCP (streamable HTTP, stateless, JSON responses, POST only). Tools: <code>list_models</code> (free), <code>quote</code> (free), <code>chat</code> (paid). Payment travels inside the tool call as <code>params._meta["x402/payment"]</code>; registering this server costs nothing and pays nothing.</p>
+      </div>
+
+      <div class="ep">
+        <div class="ep-head">
+          <div class="ep-title"><span class="pill free">Free</span><h3 style="margin:0">GET /v1/models</h3></div>
+          <button class="copy" type="button" data-copy="#ep-models">Copy URL</button>
+        </div>
+        <code class="url-row" id="ep-models" tabindex="0">/v1/models</code>
+        <span class="copy-status" role="status" aria-live="polite"></span>
+        <p class="small-note">The available models with their payment requirements, tariffs and limits. <code>GET /healthz</code> returns the service status and network. Both are free.</p>
+      </div>
+
+      <h3 style="margin-top:26px">Base URL</h3>
+      <div class="ep">
+        <div class="ep-head">
+          <div class="ep-title"><h3 style="margin:0">Canonical origin: 402.paymentrequired.com</h3></div>
+          <button class="copy" type="button" data-copy="#ep-origin">Copy base URL</button>
+        </div>
+        <code class="url-row" id="ep-origin" tabindex="0">https://402.paymentrequired.com</code>
+        <span class="copy-status" role="status" aria-live="polite"></span>
+        <p class="small-note">Use the same origin for the paid and free paths. The public host is reachable over HTTPS only. This hostname stays canonical.</p>
+      </div>
+      <div class="ep">
+        <div class="ep-head">
+          <div class="ep-title"><h3 style="margin:0">Alias origin: router.paymentrequired.com</h3></div>
+          <button class="copy" type="button" data-copy="#ep-router">Copy alias URL</button>
+        </div>
+        <code class="url-row" id="ep-router" tabindex="0">https://router.paymentrequired.com</code>
+        <span class="copy-status" role="status" aria-live="polite"></span>
+        <p class="small-note">The same service under a second hostname: one deployment, one invoice journal, one charge. <code>/mcp</code>, <code>/v1/models</code>, <code>/v1/chat/completions</code> and <code>/v1/gateway/chat/completions</code> answer on both hostnames, and a request paid on either one is the same paid request. <code>router.</code> is an alias, never a second deployment.</p>
+      </div>
+    </section>
+
+    <section id="models">
+      <h2>Models &amp; direct-wallet pricing</h2>
+      <p>The following token tariff applies to direct-wallet HTTP/MCP. The separate Gateway endpoint costs a fixed 0.010000 USDC.</p>
+      <p class="section-lede">Loaded live from <code>GET /v1/models</code> on this origin. Nothing on this page is a hard-coded model list or an invented number: if the endpoint is unreachable, the page says so.</p>
+
+      <div class="status" id="models-status">Loading the model list…</div>
+      <div id="models-list"></div>
+      <p class="inline-list" id="models-retry-wrap" hidden>
+        <button class="btn btn-ghost" type="button" id="models-retry">Retry loading models</button>
+      </p>
+
+      <h3 style="margin-top:30px">The tariff, in plain English</h3>
+      <div class="price-grid" id="pricing-grid"></div>
+      <div class="status" id="pricing-source"></div>
+
+      <div class="grid cols-2" style="margin-top:20px">
+        <div class="card white">
+          <h3>Client budget vs. actual charge</h3>
+          <p>The client budget is <strong>not</strong> the charge. The answer is prepared first, its actual token cost is calculated, and your wallet signs only that exact invoice amount. A bill above the budget is refused, not charged.</p>
+        </div>
+        <div class="card white">
+          <h3>When you are not billed</h3>
+          <p>If the upstream fails, the answer is empty or malformed, or the request is rejected before settlement, there is no settlement and no charge. A repeated request with the same private recovery key returns the already-paid answer with a charge of zero instead of a second settlement.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="wallet">
+      <h2>What your wallet needs</h2>
+      <p class="section-lede">Payment comes from your wallet, not from a router balance. There is nothing to top up inside this service.</p>
+      <div class="grid cols-2">
+        <div class="card">
+          <h3>USDC on Base</h3>
+          <p>A Base mainnet USDC balance in the wallet you call with (<code>eip155:8453</code>, USDC <code>0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913</code>). No Gateway deposit, no router credit, no prepaid balance.</p>
+        </div>
+        <div class="card">
+          <h3>One x402 authorization per request</h3>
+          <p>Your client signs a single x402 v2 <code>exact</code> USDC authorization after receiving the invoice. This EIP-3009 path needs no token allowance, router deposit or Gateway top-up.</p>
+        </div>
+        <div class="card">
+          <h3>An x402-aware client</h3>
+          <p>Use a client with x402 v2 <code>exact</code> EIP-3009 support on Base, or an MCP wallet bridge. The invoice amount is calculated from actual usage before signing; exact payment does not mean a flat per-call price.</p>
+        </div>
+        <div class="card">
+          <h3>Keep the recovery key private</h3>
+          <p>Pass a private random UUIDv4 as <code>request_id</code> (MCP) or <code>Idempotency-Key</code> (HTTP) to retry for free and recover the same answer. On-chain payment signatures are public calldata, so that key — not the signature — proves the recovery. It is a per-request capability, not an account or a router API key, and it is never shown on this page.</p>
+        </div>
+      </div>
+      <div class="status warn" style="margin-top:16px"><strong>Registering an MCP server does not pay anything.</strong> MCP initialization, tool discovery and the free tools are free. A charge can only happen inside the paid <code>chat</code> tool call, when your wallet signs for it.</div>
+    </section>
+
+    <section id="setup">
+      <h2>Setup</h2>
+      <p class="section-lede">Choose HTTP or MCP. Model and price discovery are free; chat uses x402 payment.</p>
+
+      <h3>1 · Read the models and prices (free)</h3>
+      <pre id="snip-models" tabindex="0">curl -sS https://402.paymentrequired.com/v1/models</pre>
+      <div class="snip-actions">
+        <button class="copy" type="button" data-copy="#snip-models">Copy command</button>
+        <span class="copy-status" role="status" aria-live="polite"></span>
+      </div>
+      <p class="small-note">The response carries the priced models with their payment requirements and limits, plus the tariff when the catalog publishes one.</p>
+
+      <h3 style="margin-top:26px">2 · Call the paid endpoint</h3>
+      <pre id="snip-chat" tabindex="0">curl -sS https://402.paymentrequired.com/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: &lt;private-random-uuidv4&gt;' \
+  -H 'PAYMENT-SIGNATURE: &lt;x402-payment-payload&gt;' \
+  -d '{"model":"&lt;model-id-from-/v1/models&gt;","messages":[{"role":"user","content":"Say hello."}],"max_tokens":64}'</pre>
+      <div class="snip-actions">
+        <button class="copy" type="button" data-copy="#snip-chat">Copy command</button>
+        <span class="copy-status" role="status" aria-live="polite"></span>
+      </div>
+      <p class="small-note">Run it once with no <code>PAYMENT-SIGNATURE</code> header: the 402 response is free and contains the exact x402 requirement to sign. Your client then fills the header and repeats the call. The answer arrives with the model's usage counts and a payment receipt.</p>
+
+      <h3 style="margin-top:26px">3 · Point an MCP client at the paid tools</h3>
+      <pre id="snip-mcp" tabindex="0">{
+  "mcpServers": {
+    "llm-wallet-router": {
+      "type": "http",
+      "url": "https://402.paymentrequired.com/mcp"
+    }
+  }
+}</pre>
+      <div class="snip-actions">
+        <button class="copy" type="button" data-copy="#snip-mcp">Copy MCP config</button>
+        <span class="copy-status" role="status" aria-live="polite"></span>
+      </div>
+      <p class="small-note">A plain MCP client can discover and quote for free, but paying needs payment handling on the wallet side. The sample is a real endpoint; the paid <code>chat</code> tool is the only thing that can be charged.</p>
+
+      <h3 style="margin-top:26px">Request flow in one line</h3>
+      <pre id="snip-flow" tabindex="0">model request → answer prepared privately → actual-token invoice → exact wallet payment → answer + receipt</pre>
+      <div class="snip-actions">
+        <button class="copy" type="button" data-copy="#snip-flow">Copy flow</button>
+        <span class="copy-status" role="status" aria-live="polite"></span>
+      </div>
+    </section>
+
+    <section id="proof">
+      <h2>Live payment proof</h2>
+      <p class="section-lede">Actual model answers, token counts and Base payment receipts from <a href="/proof.json">/proof.json</a>.</p>
+      <div class="status" id="proof-status">Checking <code>/proof.json</code>…</div>
+      <div id="proof-list"></div>
+    </section>
+
+  </div>
+</main>
+
+<footer class="site">
+  <div class="wrap">
+    <ul class="foot-links">
+      <li><a href="#endpoints">Endpoints</a></li>
+      <li><a href="#models">Models &amp; pricing</a></li>
+      <li><a href="#setup">Setup</a></li>
+      <li><a href="/llms.txt">llms.txt</a></li>
+      <li><a href="/v1/models">/v1/models</a></li>
+      <li><a href="/healthz">/healthz</a></li>
+      <li><a href="/proof.json">/proof.json</a></li>
+      <li><a href="/text-only-proof.json">Text-only draft: x402 receipt</a></li>
+    </ul>
+    <p class="fine">router-paymentrequired-com (the repository is still named llm-x402-router) — the first service on paymentrequired.com: a small, capped beta payment router. This page describes the intended contract and marks anything that is not live yet; it shows no partner logos, no customer counts and no unverified payment claims. No account is created by using it, and this service is not affiliated with any other company. Other services and MCPs under paymentrequired.com are not live yet and are not described here as if they were.</p>
+  </div>
+</footer>
+
+<noscript>
+  <div class="wrap"><div class="status warn">JavaScript is off: the endpoint list, setup commands and pricing explanation are all on this page, but the live model list and <code>/proof.json</code> cannot be loaded.</div></div>
+</noscript>
+
+<script>
+(function () {
+  "use strict";
+
+  var PUBLISHED_ORIGIN = "https://402.paymentrequired.com";
+
+  // ---------- helpers ----------
+  function el(tag, opts, children) {
+    var node = document.createElement(tag);
+    opts = opts || {};
+    if (opts.className) node.className = opts.className;
+    if (opts.text !== undefined) node.textContent = String(opts.text);
+    if (opts.attrs) Object.keys(opts.attrs).forEach(function (k) { node.setAttribute(k, opts.attrs[k]); });
+    (children || []).forEach(function (c) { if (c) node.appendChild(c); });
+    return node;
+  }
+  function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+  function setStatus(node, kind, text) {
+    node.className = "status" + (kind ? " " + kind : "");
+    clear(node);
+    node.appendChild(document.createTextNode(text));
+  }
+  function setStatusNodes(node, kind, nodes) {
+    node.className = "status" + (kind ? " " + kind : "");
+    clear(node);
+    nodes.forEach(function (n) { node.appendChild(n); });
+  }
+  function humanize(key) {
+    return String(key).replace(/_/g, " ").replace(/\b\w/g, function (c) { return c.toUpperCase(); });
+  }
+  function isObject(v) { return v !== null && typeof v === "object" && !Array.isArray(v); }
+
+  // Endpoints are absolute on the published host; local or file:// previews keep
+  // the published host so a copied endpoint is always the real one.
+  function base() {
+    var o = location.origin;
+    if ((location.protocol === "http:" || location.protocol === "https:") &&
+        location.hostname && location.hostname !== "localhost" && location.hostname !== "127.0.0.1") {
+      return o.replace(/\/+$/, "");
+    }
+    return PUBLISHED_ORIGIN;
+  }
+  function absolute(path) { return base() + path; }
+
+  // ---------- copy controls ----------
+  // The nearest ancestor that holds exactly one status line owns the message,
+  // so each copy button reports into its own line and never a neighbour's.
+  function statusFor(button) {
+    var node = button.parentNode;
+    while (node && node !== document.body) {
+      var found = node.querySelectorAll ? node.querySelectorAll(".copy-status") : [];
+      if (found.length === 1) return found[0];
+      node = node.parentNode;
+    }
+    return null;
+  }
+  function report(button, ok, text) {
+    var node = statusFor(button);
+    if (!node) return;
+    node.textContent = text;
+    node.className = "copy-status" + (ok ? "" : " bad");
+  }
+  function selectNode(node) {
+    try {
+      var range = document.createRange();
+      range.selectNodeContents(node);
+      var sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      if (node.focus) node.focus();
+    } catch (e) { /* selection is best effort */ }
+  }
+  function fallbackCopy(text) {
+    try {
+      var ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.top = "-1000px";
+      ta.style.left = "-1000px";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      ta.setSelectionRange(0, text.length);
+      var ok = false;
+      try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+      document.body.removeChild(ta);
+      return ok;
+    } catch (e) { return false; }
+  }
+  function copyValue(button, text) {
+    // Exactly one outcome is reported, and a clipboard promise that never
+    // settles cannot leave the button silent: a timer runs the fallback path.
+    var done = false;
+    var showOk = function () {
+      if (done) return;
+      done = true;
+      report(button, true, "Copied: " + text);
+    };
+    var showFail = function () {
+      if (done) return;
+      done = true;
+      var target = button.getAttribute("data-copy");
+      if (target && target.charAt(0) === "#") {
+        var node = document.querySelector(target);
+        if (node) selectNode(node);
+      }
+      report(button, false, "Copy was blocked by the browser. The value is selected — press Ctrl/Cmd + C to copy it.");
+    };
+    var attemptFallback = function () { if (fallbackCopy(text)) showOk(); else showFail(); };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(showOk, attemptFallback);
+      window.setTimeout(function () { if (!done) attemptFallback(); }, 700);
+    } else {
+      attemptFallback();
+    }
+  }
+  document.addEventListener("click", function (event) {
+    var target = event.target;
+    if (!target || !target.closest) return;
+    if (target.id === "models-retry") { loadModels(); return; }
+    var button = target.closest("button[data-copy], button[data-copy-value]") ||
+      (target.closest("button.copy") || null);
+    if (!button) return;
+    if (button.hasAttribute("data-copy-value")) {
+      copyValue(button, button.getAttribute("data-copy-value"));
+      return;
+    }
+    var selector = button.getAttribute("data-copy");
+    var source = selector && selector.charAt(0) === "#" ? document.querySelector(selector) : null;
+    if (!source) { report(button, false, "Nothing to copy yet: this value is not loaded."); return; }
+    var text = (source.textContent || "").trim();
+    if (!text) { report(button, false, "Nothing to copy yet: this value is empty."); return; }
+    copyValue(button, text);
+  });
+
+  // ---------- endpoint copy targets (real values, filled in JS) ----------
+  function fillEndpoints() {
+    var pairs = [
+      ["#ep-http", absolute("/v1/chat/completions")],
+      ["#ep-mcp", absolute("/mcp")],
+      ["#ep-models", absolute("/v1/models")],
+      ["#ep-origin", base()],
+      ["#snip-models", "curl -sS " + absolute("/v1/models")],
+      ["#snip-mcp", '{\n  "mcpServers": {\n    "llm-wallet-router": {\n      "type": "http",\n      "url": "' + absolute("/mcp") + '"\n    }\n  }\n}'],
+      ["#snip-chat", "curl -sS " + absolute("/v1/chat/completions") + " \\\n  -H 'Content-Type: application/json' \\\n  -H 'Idempotency-Key: <private-random-uuidv4>' \\\n  -H 'PAYMENT-SIGNATURE: <x402-payment-payload>' \\\n  -d '{\"model\":\"<model-id-from-/v1/models>\",\"messages\":[{\"role\":\"user\",\"content\":\"Say hello.\"}],\"max_tokens\":64}'"]
+    ];
+    pairs.forEach(function (pair) {
+      var node = document.querySelector(pair[0]);
+      if (node) node.textContent = pair[1];
+    });
+  }
+
+  // ---------- same-origin JSON fetch ----------
+  function fetchJson(path) {
+    return fetch(path, { cache: "no-store", headers: { accept: "application/json" } }).then(function (res) {
+      if (!res.ok) return { ok: false, kind: "http", status: res.status };
+      return res.text().then(function (text) {
+        if (!text.trim()) return { ok: false, kind: "empty", status: res.status };
+        try { return { ok: true, data: JSON.parse(text), status: res.status }; }
+        catch (e) { return { ok: false, kind: "parse", status: res.status }; }
+      });
+    }, function () {
+      return { ok: false, kind: "network" };
+    });
+  }
+  function failureText(result, path) {
+    var where = "GET " + path;
+    if (result.kind === "http") return where + " returned HTTP " + result.status + ".";
+    if (result.kind === "parse") return where + " returned a body that is not valid JSON.";
+    if (result.kind === "empty") return where + " returned an empty body.";
+    return where + " could not be reached from this page (network or CORS failure).";
+  }
+
+  // ---------- models + pricing ----------
+  function pickArray(payload) {
+    if (!isObject(payload)) return null;
+    if (Array.isArray(payload.data)) return payload.data;
+    if (isObject(payload.catalog) && Array.isArray(payload.catalog.data)) return payload.catalog.data;
+    if (Array.isArray(payload.models)) return payload.models;
+    return null;
+  }
+  function pickPricing(payload) {
+    if (!isObject(payload)) return null;
+    if (isObject(payload.catalog) && isObject(payload.catalog.pricing)) return payload.catalog.pricing;
+    if (isObject(payload.pricing)) return payload.pricing;
+    var list = pickArray(payload);
+    if (list && isObject(list[0]) && isObject(list[0].pricing)) return list[0].pricing;
+    return null;
+  }
+
+  var PRICE_LABELS = {
+    currency: "Currency",
+    input_per_million: "Input — per million tokens",
+    output_per_million: "Output — per million tokens",
+    request_fee: "Completed-request fee",
+    max_authorized_usdc: "Client budget per request (not a charge)",
+    version: "Tariff version"
+  };
+  var PAYMENT_LABELS = {
+    protocol: "Payment protocol",
+    scheme: "Scheme",
+    network: "Network",
+    amount: "Amount (atomic units)",
+    asset: "Asset",
+    priceUSDC: "Listed price",
+    unit: "Billing unit",
+    restrictedTestnet: "Testnet only",
+    restrictedPayer: "Restricted to an allowlisted payer",
+    gatewayDepositRequired: "Deposit required",
+    responseRecoveryHours: "Response recovery window (hours)"
+  };
+  var LIMIT_LABELS = {
+    requestBytes: "Request bytes",
+    outputTokens: "Output tokens",
+    messages: "Messages",
+    streaming: "Streaming"
+  };
+  var NETWORKS = { "eip155:8453": "Base", "eip155:84532": "Base Sepolia", "eip155:137": "Polygon" };
+
+  function networkText(value) {
+    if (typeof value !== "string") return null;
+    return NETWORKS[value] ? NETWORKS[value] + " (" + value + ")" : value;
+  }
+  function valueNode(key, value) {
+    if (value === undefined || value === null || value === "") return el("span", { className: "kv-v", text: "—" });
+    if (key === "network") {
+      return el("span", { className: "kv-v", text: networkText(value) || String(value) });
+    }
+    if (typeof value === "boolean") {
+      return el("span", { className: "kv-v", text: value ? "yes" : "no", attrs: { "data-bool": String(value) } });
+    }
+    if (value === null) return el("span", { className: "kv-v", text: "—" });
+    if (isObject(value) || Array.isArray(value)) {
+      var chunks = Array.isArray(value) ? value : Object.keys(value).map(function (k) { return k + ": " + value[k]; });
+      return el("span", { className: "kv-v", text: chunks.map(function (c) { return typeof c === "object" ? JSON.stringify(c) : String(c); }).join(" · ") });
+    }
+    return el("span", { className: "kv-v mono", text: String(value) });
+  }
+  function kvRows(obj, labels) {
+    var wrap = el("div", { className: "kv" });
+    Object.keys(obj).forEach(function (key) {
+      var value = obj[key];
+      wrap.appendChild(el("div", { className: "kv-row" }, [
+        el("span", { className: "kv-k", text: labels[key] || humanize(key) }),
+        valueNode(key, value)
+      ]));
+    });
+    if (!wrap.childNodes.length) wrap.appendChild(el("p", { className: "skeleton-note", text: "No fields published for this entry." }));
+    return wrap;
+  }
+
+  function renderModels(payload) {
+    var listHost = document.getElementById("models-list");
+    var statusHost = document.getElementById("models-status");
+    var retryWrap = document.getElementById("models-retry-wrap");
+    clear(listHost);
+    retryWrap.hidden = true;
+
+    var entries = pickArray(payload);
+    if (!entries || !entries.length) {
+      setStatus(statusHost, "warn", "GET /v1/models answered, but the response contained no model entries. Nothing is shown rather than a made-up list.");
+      setReloadLabel("Retry loading models");
+      retryWrap.hidden = false;
+      return;
+    }
+    setStatus(statusHost, "ok", "Live from GET /v1/models on this origin: " + entries.length + " model entr" + (entries.length === 1 ? "y" : "ies") + ".");
+    setReloadLabel("Reload models");
+    retryWrap.hidden = false;
+
+    entries.forEach(function (entry) {
+      if (!isObject(entry)) return;
+      var id = typeof entry.id === "string" && entry.id ? entry.id : "(model without an id)";
+      var card = el("div", { className: "model-card" });
+      card.appendChild(el("div", { className: "model-head" }, [
+        el("span", { className: "model-id", text: id }),
+        el("button", { className: "copy", text: "Copy model id", attrs: { type: "button", "data-copy-value": id } })
+      ]));
+      if (entry.object !== undefined || entry.created !== undefined || entry.owned_by !== undefined) {
+        var meta = el("p", { className: "small-note" });
+        meta.textContent = ["object: " + entry.object, entry.created !== undefined ? "created: " + entry.created : null, entry.owned_by !== undefined ? "owned_by: " + entry.owned_by : null]
+          .filter(Boolean).join(" · ");
+        card.appendChild(meta);
+      }
+      if (isObject(entry.payment)) {
+        card.appendChild(el("h3", { text: "Payment" }));
+        card.appendChild(kvRows(entry.payment, PAYMENT_LABELS));
+      }
+      if (isObject(entry.limits)) {
+        card.appendChild(el("h3", { text: "Limits" }));
+        card.appendChild(kvRows(entry.limits, LIMIT_LABELS));
+      }
+      if (isObject(entry.pricing)) {
+        card.appendChild(el("h3", { text: "Tariff on this entry" }));
+        card.appendChild(kvRows(entry.pricing, PRICE_LABELS));
+      }
+      var extraKeys = Object.keys(entry).filter(function (k) {
+        return ["id", "object", "created", "owned_by", "payment", "limits", "pricing"].indexOf(k) === -1;
+      });
+      if (extraKeys.length) {
+        var extra = {};
+        extraKeys.forEach(function (k) { extra[k] = entry[k]; });
+        card.appendChild(el("h3", { text: "Other published fields" }));
+        card.appendChild(kvRows(extra, {}));
+      }
+      card.appendChild(el("span", { className: "copy-status", attrs: { role: "status", "aria-live": "polite" } }));
+      listHost.appendChild(card);
+    });
+  }
+
+  function renderPricing(payload) {
+    var host = document.getElementById("pricing-grid");
+    var source = document.getElementById("pricing-source");
+    clear(host);
+    var pricing = pickPricing(payload);
+
+    var cells = [
+      { k: "Input — per million tokens", v: "1", u: "USDC", hi: false },
+      { k: "Output — per million tokens", v: "3", u: "USDC", hi: false },
+      { k: "Completed-request fee", v: "0.002", u: "USDC", hi: false },
+      { k: "Client budget per request", v: "0.010000", u: "USDC budget — not the invoice amount", hi: true }
+    ];
+    var live = false;
+    var version = "beta-1";
+
+    if (isObject(pricing)) {
+      live = true;
+      version = typeof pricing.version === "string" ? pricing.version : version;
+      var currency = typeof pricing.currency === "string" ? pricing.currency : "USDC";
+      var fields = [
+        ["input_per_million", "Input — per million tokens", "USDC per million tokens"],
+        ["output_per_million", "Output — per million tokens", "USDC per million tokens"],
+        ["request_fee", "Completed-request fee", "USDC per completed request"],
+        ["max_authorized_usdc", "Client budget per request", "USDC budget — not the invoice amount"]
+      ];
+      cells = fields.filter(function (f) { return pricing[f[0]] !== undefined; }).map(function (f) {
+        return { k: f[1], v: String(pricing[f[0]]), u: f[2].replace("USDC", currency), hi: f[0] === "max_authorized_usdc" };
+      });
+      Object.keys(pricing).forEach(function (key) {
+        if (["input_per_million", "output_per_million", "request_fee", "max_authorized_usdc", "currency", "version"].indexOf(key) !== -1) return;
+        cells.push({ k: humanize(key), v: String(pricing[key]), u: "", hi: false });
+      });
+    }
+    if (!cells.length) cells = [{ k: "Tariff", v: "not published", u: "", hi: false }];
+
+    cells.forEach(function (cell) {
+      host.appendChild(el("div", { className: "price-cell" + (cell.hi ? " hi" : "") }, [
+        el("span", { className: "k", text: cell.k }),
+        el("span", { className: "v", text: cell.v }),
+        cell.u ? el("span", { className: "u", text: cell.u }) : null
+      ]));
+    });
+
+    if (live) {
+      setStatus(source, "ok", "These numbers are read live from the tariff in GET /v1/models (tariff version " + version + "). The strings are shown exactly as the endpoint publishes them.");
+    } else {
+      setStatus(source, "warn", "The live response did not include a tariff object, so the documented beta tariff is shown instead: 1 USDC per million input tokens, 3 USDC per million output tokens, plus a 0.002 USDC fee per completed request, capped at a 0.010000 USDC client budget per request (tariff version beta-1). Confirm it against GET /v1/models before paying.");
+    }
+  }
+
+  function setReloadLabel(text) {
+    var button = document.getElementById("models-retry");
+    if (button) button.textContent = text;
+  }
+  function loadModels() {
+    var statusHost = document.getElementById("models-status");
+    var retryWrap = document.getElementById("models-retry-wrap");
+    setStatus(statusHost, "", "Loading the model list from /v1/models…");
+    clear(document.getElementById("models-list"));
+    retryWrap.hidden = true;
+    fetchJson("/v1/models").then(function (result) {
+      if (!result.ok) {
+        setStatus(statusHost, "err", "Could not load the model list. " + failureText(result, "/v1/models") + " This page shows no substitute model list or invented prices when the endpoint is unavailable.");
+        setReloadLabel("Retry loading models");
+        retryWrap.hidden = false;
+        renderPricing(null);
+        return;
+      }
+      renderModels(result.data);
+      renderPricing(result.data);
+    }, function () {
+      setStatus(statusHost, "err", "Could not load the model list: the request failed before a response arrived.");
+      setReloadLabel("Retry loading models");
+      retryWrap.hidden = false;
+      renderPricing(null);
+    });
+  }
+
+  // ---------- proof ----------
+  var PROOF_LABELS = {
+    model: "Model",
+    input_tokens: "Input tokens",
+    output_tokens: "Output tokens",
+    billed_usdc: "Billed",
+    transaction: "Transaction",
+    network: "Network",
+    answer: "Answer"
+  };
+  function isTxHash(value) { return typeof value === "string" && /^0x[0-9a-fA-F]{64}$/.test(value); }
+
+  function renderProof(payload) {
+    var statusHost = document.getElementById("proof-status");
+    var listHost = document.getElementById("proof-list");
+    clear(listHost);
+    var results = isObject(payload) && Array.isArray(payload.results) ? payload.results : null;
+    if (!results || !results.length) {
+      setStatus(statusHost, "warn", "Live proof not yet published. /proof.json responded but contains no results, so no payment, token count or transaction is shown here.");
+      return;
+    }
+    var published = payload.published_at || payload.generated_at || payload.updated_at || payload.timestamp;
+    var text = "Published by the operator in /proof.json: " + results.length + " result" + (results.length === 1 ? "" : "s") + ".";
+    if (published) text += " Published at " + String(published) + ".";
+    if (typeof payload.total_usdc === "string") text += " Total paid: " + payload.total_usdc + " USDC.";
+    text += " Actual token usage, returned answers and transaction receipts below.";
+    setStatus(statusHost, "ok", text);
+
+    results.forEach(function (row, index) {
+      if (!isObject(row)) return;
+      var card = el("div", { className: "proof-card" });
+      card.appendChild(el("h3", { text: "Paid request " + (index + 1) + " — " + (typeof row.model === "string" ? row.model : "(model not published)") }));
+      var rows = Object.keys(row).filter(function (k) {
+        return k !== "answer" && k !== "request_id" && k !== "requestId"; // a private recovery UUID is never published
+      });
+      var table = el("div", { className: "kv" });
+      rows.forEach(function (key) {
+        var value = row[key];
+        var valueEl;
+        if (key === "network") {
+          valueEl = el("span", { className: "kv-v", text: String(value) });
+        } else if (key === "transaction" && isTxHash(value)) {
+          var net = typeof row.network === "string" ? row.network : "";
+          if (net === "eip155:8453") {
+            valueEl = el("span", { className: "kv-v" }, [el("a", { text: String(value), attrs: { href: "https://basescan.org/tx/" + value, rel: "noopener noreferrer", target: "_blank" } })]);
+          } else {
+            valueEl = el("span", { className: "kv-v mono", text: String(value) });
+          }
+        } else if (isObject(value) || Array.isArray(value)) {
+          valueEl = el("span", { className: "kv-v mono", text: JSON.stringify(value) });
+        } else {
+          valueEl = el("span", { className: "kv-v mono", text: String(value) });
+        }
+        table.appendChild(el("div", { className: "kv-row" }, [
+          el("span", { className: "kv-k", text: PROOF_LABELS[key] || humanize(key) }),
+          valueEl
+        ]));
+      });
+      card.appendChild(table);
+      if (typeof row.answer === "string" && row.answer) {
+        var pre = el("pre", { className: "proof-answer", text: row.answer });
+        card.appendChild(el("p", { className: "small-note", text: "Answer returned for this paid request:" }));
+        card.appendChild(pre);
+      }
+      listHost.appendChild(card);
+    });
+  }
+
+  function loadProof() {
+    var statusHost = document.getElementById("proof-status");
+    setStatus(statusHost, "", "Checking /proof.json…");
+    fetchJson("/proof.json").then(function (result) {
+      if (!result.ok) {
+        if (result.kind === "http" && result.status === 404) {
+          setStatus(statusHost, "warn", "Live proof not yet published. /proof.json returned HTTP 404 — there is no verified paid request to show yet, and this page will not display placeholder proof.");
+        } else {
+          setStatus(statusHost, "err", "Could not read /proof.json. " + failureText(result, "/proof.json") + " No proof data is shown.");
+        }
+        clear(document.getElementById("proof-list"));
+        return;
+      }
+      renderProof(result.data);
+    }, function () {
+      setStatus(statusHost, "err", "Could not read /proof.json: the request failed before a response arrived. No proof data is shown.");
+      clear(document.getElementById("proof-list"));
+    });
+  }
+
+  // ---------- wire up ----------
+  function boot() {
+    fillEndpoints();
+    loadModels();
+    loadProof();
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
+  else boot();
+})();
+</script>
+</body>
+</html>
