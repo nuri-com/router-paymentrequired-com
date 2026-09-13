@@ -8,6 +8,8 @@
 <meta name="color-scheme" content="light">
 <link rel="icon" href="data:,">
 <link rel="alternate" type="text/plain" href="/llms.txt" title="llms.txt">
+<link rel="service-desc" type="application/vnd.oai.openapi+json" href="/openapi.json">
+<link rel="service-doc" href="/docs">
 <style>
 *{box-sizing:border-box;font-size:inherit;color:inherit;overflow-wrap:anywhere}html{background:#fff;color:#000}body{margin:0 auto;max-width:76ch;padding:24px clamp(16px,4vw,40px);font:18px/1.6 system-ui,sans-serif}h1{font-size:28px}h2{font-size:23px}h1,h2,h3{line-height:1.25}p,pre,ul,ol,section,article{margin-block:1em}a,button{color:#000;text-decoration:underline}button,input,textarea,select{font:inherit}button{background:none;border:0;padding:0;cursor:pointer}a:focus-visible,button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid #000;outline-offset:3px}pre,code{white-space:pre-wrap;font-family:ui-monospace,monospace}pre{max-width:100%}.grid,.price-grid,.kv-row{display:block}.copy-status{font-size:18px}[hidden]{display:none!important}
 /* Existing metadata rows need explicit text separators. */
@@ -53,7 +55,7 @@ button{min-height:44px;text-align:left}
         <a class="btn btn-ghost" href="#models">Docs &amp; pricing</a>
       </div>
       <span class="copy-status" role="status" aria-live="polite"></span>
-      <p class="mt-note">No account, no email, no router API key, no prepaid balance, no subscription. An x402-aware client or a wallet-side bridge pays as it calls.</p>
+      <p class="mt-note">Direct-wallet mode: no router account, email, API key, prepaid balance or subscription. An x402-aware client pays as it calls. The separate fixed-price Circle Gateway mode requires Gateway balance.</p>
 
     </div>
 
@@ -82,6 +84,11 @@ button{min-height:44px;text-align:left}
 
     <section id="endpoints">
       <h2>Endpoints</h2>
+      <p><a href="/openapi.json">OpenAPI 3.1</a> · <a href="/docs">Agent API docs and examples</a></p>
+      <div class="ep">
+        <h3>Circle Gateway: fixed 0.010000 USDC</h3>
+        <p><code>POST /v1/gateway/chat/completions</code>. Choose either listed model; requested output limit 128 tokens. Real multi-network x402 through Circle Gateway. This optional mode requires funded Gateway balance on an accepted network. <a href="/docs#example">Request and payment example</a>.</p>
+      </div>
       <p class="section-lede">Served from this origin. Free endpoints never need a wallet; the paid endpoint uses the same settlement core as the MCP tool, so it is one charge, never two.</p>
 
       <div class="ep">
@@ -127,7 +134,8 @@ button{min-height:44px;text-align:left}
     </section>
 
     <section id="models">
-      <h2>Models &amp; pricing</h2>
+      <h2>Models &amp; direct-wallet pricing</h2>
+      <p>The following token tariff applies to direct-wallet HTTP/MCP. The separate Gateway endpoint costs a fixed 0.010000 USDC.</p>
       <p class="section-lede">Loaded live from <code>GET /v1/models</code> on this origin. Nothing on this page is a hard-coded model list or an invented number: if the endpoint is unreachable, the page says so.</p>
 
       <div class="status" id="models-status">Loading the model list…</div>
