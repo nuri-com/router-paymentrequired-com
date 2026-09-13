@@ -29,9 +29,12 @@
  *   token_hash   = hex(HMAC-SHA256(secret, token)) (api-key-hash.ts)
  *
  * Secret handling: the plaintext provider key is read from a file, stdin or an
- * environment variable, and is NEVER printed. Nothing derived from the raw key
- * or the gateway secret is written to stdout: the credential triplet goes only
- * into an operator-only SQL file created with mode 600.
+ * environment variable, and is NEVER printed. The full ciphertext and the full
+ * gateway secret are never printed either. Stdout carries only the runtime's own
+ * public-derived fields: the masked token (same value the gateway itself stores in
+ * token_masked, first 12 chars visible), the keyring key id, lengths and prefixes —
+ * the credential triplet itself goes only into an operator-only SQL file created
+ * with mode 600.
  *
  * Usage:
  *   # 1. find the row id + organization id (no secrets touched)

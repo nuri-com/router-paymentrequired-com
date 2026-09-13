@@ -31,7 +31,7 @@ The public router is deployed on `hermes-vps`, `46.225.27.102`, not served from 
 
 - Docker: `llmgateway` (private routing/admin stack), `llm-x402` (testnet), `llm-x402-mainnet` (Polygon mainnet canary), `llm-x402-direct` (Base direct-wallet PoC on loopback 8404).
 - System services: CLIProxyAPI subscription upstream on loopback 8317; Caddy HTTPS front end. Paid canaries bind loopback 8402/8403; raw upstream access is private.
-- Direct-wallet PoC: `https://x402-direct.46-225-27-102.sslip.io/v1/chat/completions` and `/mcp`. Legacy Polygon Gateway: `https://x402-mainnet.46-225-27-102.sslip.io/v1/chat/completions`.
+- Direct-wallet PoC: `https://402.paymentrequired.com/v1/chat/completions` and `/mcp`. Legacy Polygon Gateway: `https://x402-mainnet.46-225-27-102.sslip.io/v1/chat/completions`.
 - Local source/tests: `/Users/eminmahrt/Developer/llm-x402-router`. The Mac's separate original CLIProxyAPI/Codex setup still exists; it is not the public VPS routing process.
 
 ## Verified protocol references

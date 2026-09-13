@@ -89,7 +89,8 @@ refuses **before** stopping anything. That is the whole fail-closed contract of 
 
 What the script does, in order, stopping at the first problem:
 
-1. verify `direct-<sha>.tgz` (SHA-256 against the `.sha256` file when present);
+1. verify `direct-<sha>.tgz` against the **mandatory** `.sha256` sidecar (missing, empty or
+   mismatched sidecar refuses the deploy — the checksum is what binds the tarball to the SHA);
 2. extract to `/opt/llmgateway/x402-direct/releases/<sha>` and
    `docker build --build-arg BUILD_SHA=<sha> -t llm-x402-direct:<sha> <release>`;
    then assert the image label `org.opencontainers.image.revision` equals the SHA — otherwise the
@@ -98,7 +99,9 @@ What the script does, in order, stopping at the first problem:
    read-only and count rows in `generating`, `settling` or `settlement_unknown` in all five journal
    tables (`payments`, `postpriced_invoices`, `postpriced_nonces`, `gateway_chat`,
    `gateway_chat_nonces`). Any non-zero total refuses the cutover, because replacing the container
-   mid-payment strands a signed authorization without a settlement path;
+   mid-payment strands a signed authorization without a settlement path. Outstanding unpaid quotes
+   (`quoted`, unexpired) are counted and printed as `openQuotes` — reported, not blocked, because
+   they carry no money (see the endpoint-namespace runbook in §6);
 4. **database backup** through the SQLite online backup API
    (`sqlite3 -cmd ".timeout 5000" <state>/payments.sqlite ".backup '<target>'"`, falling back to
    python3 `sqlite3.Connection.backup` when the CLI is absent) to
@@ -106,13 +109,20 @@ What the script does, in order, stopping at the first problem:
    `PRAGMA integrity_check` **and** be a real copy: non-empty, with exactly the same number of
    `sqlite_master` objects as the live journal. `integrity_check` alone proves nothing — an empty
    database returns `ok`. Byte size, schema-object count and SHA-256 are printed as evidence;
-5. stop `llm-x402-direct` and rename it to `llm-x402-direct-rollback-<prev8>` — the rollback handle;
-   if that name already exists the script refuses instead of overwriting a previous rollback;
-6. `docker run` the new image with the exact flags in §4;
-7. assert `http://127.0.0.1:8404/healthz` reports `revision == <sha>` within 60 s;
-8. on any failure after step 5: stop and rename the new container to
-   `llm-x402-direct-failed-<sha8>`, rename the rollback handle back to `llm-x402-direct`, start it,
-   print the restored revision, and exit non-zero.
+5. **gate re-check + name guards** — the in-flight gate runs again immediately before the stop (a
+   payment could have entered `settling` during the backup), and the script refuses if
+   `llm-x402-direct-rollback-<prev8>` **or** `llm-x402-direct-failed-<sha8>` already exists;
+6. stop `llm-x402-direct` and rename it to `llm-x402-direct-rollback-<prev8>` — the rollback
+   handle. If the stop fails the script exits before anything was renamed;
+7. `docker run` the new image with the exact flags in §4;
+8. assert `http://127.0.0.1:8404/healthz` reports `revision == <sha>` within 60 s;
+9. **endpoint assertion** — an unpaid `POST /v1/chat/completions` must return HTTP 402 whose
+   decoded `payment-required` header publishes invoice URLs starting with the config `endpoint`.
+   This is the only step that proves the deployed *config* took effect (health proves only the
+   revision). It creates one unpaid `quoted` invoice, no money, 10-minute TTL;
+10. on any failure after step 6: stop and rename the new container to
+    `llm-x402-direct-failed-<sha8>`, rename the rollback handle back to `llm-x402-direct`, start it,
+    print the restored revision, and exit non-zero.
 
 Every step emits one JSON evidence line on stdout (`{"ts":…,"step":…,…}`), ending with `deployed`
 (`revision`, `previous`, `image`, `rollbackContainer`, `databaseBackup`, `health`) or
@@ -120,9 +130,9 @@ Every step emits one JSON evidence line on stdout (`{"ts":…,"step":…,…}`),
 `3` refused before anything changed.
 
 To keep the deploy script small and reviewable it starts **after** step 2: it expects the archive on
-the host. The archive→SHA binding is therefore: the operator names the file after the commit, the
-build stamps that SHA into the image label, and the health assertion proves the running container
-reports it.
+the host. The archive→SHA binding is: the operator archives exactly the commit, the mandatory
+`.sha256` sidecar proves the tarball was not swapped on the way, the build stamps the SHA into the
+image label, and the health assertion proves the running container reports it.
 
 ## 4. The exact runtime contract
 
@@ -181,7 +191,7 @@ Host inventory on `46.225.27.102`:
 | --- | --- | --- |
 | `402.paymentrequired.com` | **canonical** public service (landing, `/mcp`, `/v1`, `/proof.json`) | issue #8 |
 | `router.paymentrequired.com` | alias to the same service (same revision, TLS verified); prepared for the router product | issue #11 |
-| `x402-direct.46-225-27-102.sslip.io` | original hostname; still the namespace in published resource identifiers | first direct-wallet cutover |
+| `x402-direct.46-225-27-102.sslip.io` | original hostname; still served, but no longer the namespace in published resource identifiers | first direct-wallet cutover |
 | `subs.46-225-27-102.sslip.io` | CLIProxyAPI on 8317 | earlier, out of scope here |
 | canary hostnames | legacy 8402/8403 canaries | their own cutovers; do not touch |
 
@@ -228,9 +238,31 @@ DNS is Porkbun: `402.paymentrequired.com` A → `46.225.27.102` (record id `5840
 `router.paymentrequired.com` resolves to the same VPS.
 
 `402.` stays canonical: `router.` is an alias until a deliberate re-point is decided, so existing
-clients that hold the old endpoint see no silent swap. Changing the `endpoint` field inside
-`deployment-direct.json` (today still the sslip.io namespace) changes the published x402 resource
-identifier and is therefore its own deliberate review, never a side effect of a deploy.
+clients that hold the old endpoint see no silent swap of the host they call.
+
+### Endpoint namespace change (deliberate review record, PR #12)
+
+Changing the `endpoint` field inside `deployment-direct.json` changes the published x402 resource
+identifier and is its own deliberate review, never a side effect of a deploy. That review happened
+for the switch from the `x402-direct…sslip.io` namespace to `https://402.paymentrequired.com/v1/chat/completions`
+(independent exact-head review on PR #12, findings 3–6); the semantics that review established are
+the runbook for any future endpoint change:
+
+- **Fresh invoices** verify and settle exactly as before: the challenge URL is built from the
+  config `endpoint` (`postpriced.mjs`) and the settle gate compares against the same value, so a
+  config change moves both sides together.
+- **Outstanding unpaid quotes** (`state='quoted'`) issued under the old namespace become unpayable
+  at the URL gate (`postpriced.mjs` rejects a paid URL that does not start with the current
+  endpoint) — they carry no money and expire after 10 minutes. A caller holding the private
+  `Idempotency-Key` (MCP: `request_id`) re-requests and is re-challenged under the new namespace
+  with the same withheld answer. The deploy gate reports the count of open quotes before cutover
+  (`openQuotes` in the `journalGate` evidence) so a stranding is never silent.
+- **Settled historical invoices** keep their rows and are never re-settled. Recovery by private
+  `Idempotency-Key` keeps working across the namespace change; recovery by re-sending the original
+  payment only works while the invoice URL still matches the current endpoint. The 409 recovery
+  message in `postpriced.mjs` is only ever shown when the URL matched, so it stays truthful.
+- **No double charge is possible** in any of these paths: a rejected URL fails before
+  verify/settle, and a completed row short-circuits to the stored answer.
 
 ## 7. Rollback handles
 

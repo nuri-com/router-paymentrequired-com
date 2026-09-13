@@ -41,6 +41,7 @@ CONFIG_FILE=./deployment-direct.json
 CONTAINER_STATE_DB=/state/payments.sqlite
 JOURNAL_TABLES="payments postpriced_invoices postpriced_nonces gateway_chat gateway_chat_nonces"
 HEALTH_URL=http://127.0.0.1:8404/healthz
+CHALLENGE_URL=http://127.0.0.1:8404/v1/chat/completions
 HEALTH_TIMEOUT_S=60
 MIN_FREE_KB=131072 # 128 MiB of headroom for the database copy
 ARCHIVE_DEFAULT_DIR=/tmp
@@ -93,18 +94,20 @@ health_revision() {
 # --- step 1: verify the release archive -------------------------------------------------------
 verify_archive() {
   [ -f "$ARCHIVE" ] || return 1
-  ARCHIVE_SHA256=""
-  if [ -f "$ARCHIVE.sha256" ]; then
-    ARCHIVE_SHA256="$(awk '{print $1}' "$ARCHIVE.sha256" | head -1)"
-    local actual
-    if command -v sha256sum >/dev/null 2>&1; then actual="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
-    else actual="$(shasum -a 256 "$ARCHIVE" | awk '{print $1}')"; fi
-    [ "$ARCHIVE_SHA256" = "$actual" ] || {
-      emit archiveVerified "$(kv path "$(jstr "$ARCHIVE")")" "$(kv expected "$(jstr "$ARCHIVE_SHA256")")" "$(kv actual "$(jstr "$actual")")" "$(kv result '"mismatch"')"
-      die "archive checksum mismatch; refusing"
-    }
-  fi
-  emit archiveVerified "$(kv path "$(jstr "$ARCHIVE")")" "$(kv sha256 "$(jstr "${ARCHIVE_SHA256:-unverified}")")" "$(kv result '"ok"')"
+  # The checksum sidecar is MANDATORY: without it nothing binds the tarball to $SHA.
+  [ -f "$ARCHIVE.sha256" ] ||
+    die "archive checksum sidecar $ARCHIVE.sha256 is missing; refusing to deploy an unverified tarball"
+  ARCHIVE_SHA256="$(awk '{print $1}' "$ARCHIVE.sha256" | head -1)"
+  [ -n "$ARCHIVE_SHA256" ] ||
+    die "archive checksum sidecar $ARCHIVE.sha256 is empty; refusing"
+  local actual
+  if command -v sha256sum >/dev/null 2>&1; then actual="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
+  else actual="$(shasum -a 256 "$ARCHIVE" | awk '{print $1}')"; fi
+  [ "$ARCHIVE_SHA256" = "$actual" ] || {
+    emit archiveVerified "$(kv path "$(jstr "$ARCHIVE")")" "$(kv expected "$(jstr "$ARCHIVE_SHA256")")" "$(kv actual "$(jstr "$actual")")" "$(kv result '"mismatch"')"
+    die "archive checksum mismatch; refusing"
+  }
+  emit archiveVerified "$(kv path "$(jstr "$ARCHIVE")")" "$(kv sha256 "$(jstr "$ARCHIVE_SHA256")")" "$(kv result '"ok"')"
 }
 
 # --- step 2: extract + build with BUILD_SHA ---------------------------------------------------
@@ -141,6 +144,13 @@ for (const t of tables) {
   total += n;
   console.log('TABLE\t' + t + '\t' + (present ? 1 : 0) + '\t' + n);
 }
+// Report-only: outstanding (unexpired, unpaid) quotes. They carry no money, but a deploy
+// that changes the public endpoint strands their invoice URLs, so the evidence names them.
+let openQuotes = 0;
+if (has.get('postpriced_invoices')) {
+  openQuotes = Number(db.prepare("SELECT count(*) AS n FROM postpriced_invoices WHERE state='quoted' AND expires_at>?").get(Date.now()).n);
+}
+console.log('QUOTES\t' + openQuotes);
 console.log('TOTAL\t' + total);
 JS
 
@@ -166,9 +176,10 @@ journal_gate() {
     -e "X402_JOURNAL_TABLES=$(printf '%s' "$JOURNAL_TABLES" | tr ' ' ',')" \
     "$CONTAINER" node --input-type=module -e "$JOURNAL_JS")" ||
     die "in-flight gate could not read the payment journal in $CONTAINER; refusing"
-  local total tables_json="" tag name present n verdict="clear"
+  local total quotes tables_json="" tag name present n verdict="clear"
   total="$(printf '%s\n' "$out" | awk -F'\t' '$1=="TOTAL"{print $2}')"
   [ -n "$total" ] || die "in-flight gate returned no total; refusing"
+  quotes="$(printf '%s\n' "$out" | awk -F'\t' '$1=="QUOTES"{print $2}')"
   if [ "$total" != "0" ]; then verdict="blocked"; fi
   while IFS=$'\t' read -r tag name present n; do
     [ "$tag" = "TABLE" ] || continue
@@ -176,7 +187,7 @@ journal_gate() {
   done <<EOF
 $out
 EOF
-  emit journalGate "$(kv tables "[$tables_json]")" "$(kv inFlight "$total")" "$(kv result "$(jstr "$verdict")")"
+  emit journalGate "$(kv tables "[$tables_json]")" "$(kv inFlight "$total")" "$(kv openQuotes "${quotes:-0}")" "$(kv result "$(jstr "$verdict")")"
   [ "$total" = "0" ] ||
     die "$total payment(s) in generating/settling/settlement_unknown; cutover would strand them"
 }
@@ -256,15 +267,55 @@ abort_cutover() {
   exit 1
 }
 
+# --- post-health: the live 402 challenge must publish the config's resource URL ----------------
+# /healthz only proves the revision label; this probe proves the deployed config took effect.
+# One unpaid probe creates one `quoted` invoice (no money, 10-minute TTL) — recorded as such.
+assert_endpoint() {
+  local cfg="$RELEASES_DIR/$SHA/deployment-direct.json"
+  [ -f "$cfg" ] || abort_cutover "config $cfg missing from the extracted release"
+  local endpoint
+  endpoint="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["endpoint"])' "$cfg")" ||
+    abort_cutover "could not read endpoint from $cfg"
+  case "$endpoint" in
+    https://*/v1/chat/completions) ;;
+    *) abort_cutover "config endpoint '$endpoint' is not a canonical https inference URL" ;;
+  esac
+  local hdrs code
+  hdrs="$(curl -sS -m 60 -o /dev/null -D - -X POST "$CHALLENGE_URL" \
+    -H 'Content-Type: application/json' \
+    -d '{"model":"subs/gpt-6-astra","messages":[{"role":"user","content":"ping"}],"max_tokens":1}')" ||
+    abort_cutover "unpaid challenge probe failed"
+  code="$(printf '%s\n' "$hdrs" | head -1 | awk '{print $2}')"
+  [ "$code" = "402" ] || abort_cutover "unpaid probe returned HTTP ${code:-none}, expected 402"
+  local pr decoded
+  pr="$(printf '%s\n' "$hdrs" | awk 'tolower($0) ~ /^payment-required:/ { sub(/^[^:]*:[ ]*/, ""); sub(/\r$/, ""); print; exit }')"
+  [ -n "$pr" ] || abort_cutover "unpaid probe carried no payment-required header"
+  decoded="$(printf '%s' "$pr" | python3 -c 'import base64,sys;sys.stdout.write(base64.b64decode(sys.stdin.read().strip()).decode())')" ||
+    abort_cutover "payment-required header did not decode"
+  case "$decoded" in
+    *"$endpoint?invoice="*) ;;
+    *) abort_cutover "402 challenge does not publish $endpoint invoices" ;;
+  esac
+  emit endpointAsserted "$(kv endpoint "$(jstr "$endpoint")")" "$(kv challengeHttp 402)" "$(kv quotedInvoiceCreated true)" "$(kv result '"ok"')"
+}
+
 cutover() {
   local previous="$1"
   ROLLBACK_CONTAINER="$CONTAINER-rollback-$PREV8"
   if docker inspect "$ROLLBACK_CONTAINER" >/dev/null 2>&1; then
     die "rollback container $ROLLBACK_CONTAINER already exists; inspect and prune it first"
   fi
+  if docker inspect "$CONTAINER-failed-$SHA8" >/dev/null 2>&1; then
+    die "stale container $CONTAINER-failed-$SHA8 exists; the rollback path would be ambiguous, inspect and prune it first"
+  fi
 
+  # Re-run the in-flight gate immediately before the stop: a payment may have entered
+  # settling while the database backup ran (gate→stop TOCTOU).
+  journal_gate
+
+  docker stop "$CONTAINER" >/dev/null ||
+    die "docker stop $CONTAINER failed; nothing was renamed or replaced, the old container is still up"
   CUTOVER_STARTED=1
-  docker stop "$CONTAINER" >/dev/null || abort_cutover "docker stop $CONTAINER failed"
   emit containerStopped "$(kv container "$(jstr "$CONTAINER")")"
   docker rename "$CONTAINER" "$ROLLBACK_CONTAINER" >/dev/null ||
     { CUTOVER_STARTED=0; die "docker rename to $ROLLBACK_CONTAINER failed; the running container was not replaced"; }
@@ -301,6 +352,7 @@ cutover() {
     sleep 1
   done
   emit healthAsserted "$(kv url "$(jstr "$HEALTH_URL")")" "$(kv revision "$(jstr "$rev")")" "$(kv matchesSha true)"
+  assert_endpoint
   emit deployed "$(kv revision "$(jstr "$SHA")")" "$(kv previous "$(jstr "$previous")")" \
     "$(kv image "$(jstr "llm-x402-direct:$SHA")")" "$(kv rollbackContainer "$(jstr "$ROLLBACK_CONTAINER")")" \
     "$(kv databaseBackup "$(jstr "${DB_BACKUP:-none}")")" "$(kv health "$(jstr "$body")")"
@@ -320,7 +372,7 @@ dry_run() {
   for t in $JOURNAL_TABLES; do
     tables_json="${tables_json:+$tables_json,}$(jstr "$t")"
   done
-  local steps='["archive-verify","release-extract","docker-build(BUILD_SHA)","in-flight-gate(5-journal-tables)","sqlite3-online-backup","stop+rename-rollback-handle","docker-run(read-only,cap-drop-ALL,network-host)","health-assert(revision==SHA)","rollback-on-failure"]'
+  local steps='["archive-verify(mandatory .sha256 sidecar)","release-extract","docker-build(BUILD_SHA)","in-flight-gate(5-journal-tables + open-quotes report)","sqlite3-online-backup","in-flight-gate-recheck","stale-rollback-name-guard","stop+rename-rollback-handle","docker-run(read-only,cap-drop-ALL,network-host)","health-assert(revision==SHA)","endpoint-assert(402 challenge publishes config resource URL)","rollback-on-failure"]'
 
   emit plan "$(kv steps "$steps")" \
     "$(kv journalTables "[$tables_json]")" \
@@ -340,18 +392,20 @@ dry_run() {
 
   {
     echo "plan (nothing was changed, docker was never called):"
-    echo "  1. verify $ARCHIVE (and ${ARCHIVE}.sha256 when present)"
+    echo "  1. verify $ARCHIVE against the MANDATORY ${ARCHIVE}.sha256 sidecar (refuse if missing or mismatched)"
     echo "  2. extract to $RELEASES_DIR/$SHA and docker build --build-arg BUILD_SHA=$SHA -t llm-x402-direct:$SHA"
-    echo "  3. in-flight gate in $CONTAINER: $JOURNAL_TABLES must each have zero generating/settling/settlement_unknown"
+    echo "  3. in-flight gate in $CONTAINER: $JOURNAL_TABLES must each have zero generating/settling/settlement_unknown (open quotes are reported, not blocked)"
     echo "  4. sqlite3 backup API: $STATE_DB -> $STATE_DIR/before-$SHA8.sqlite (+ PRAGMA integrity_check)"
-    echo "  5. docker stop $CONTAINER; docker rename $CONTAINER $CONTAINER-rollback-$PREV8"
-    echo "  6. docker run -d --name $CONTAINER --restart unless-stopped --network host --read-only --cap-drop ALL \\"
+    echo "  5. re-run the in-flight gate; refuse stale $CONTAINER-failed-$SHA8 / $CONTAINER-rollback-$PREV8 names"
+    echo "  6. docker stop $CONTAINER; docker rename $CONTAINER $CONTAINER-rollback-$PREV8"
+    echo "  7. docker run -d --name $CONTAINER --restart unless-stopped --network host --read-only --cap-drop ALL \\"
     echo "       --security-opt no-new-privileges:true --pids-limit 128 --memory 384m --cpus 0.5 \\"
     echo "       --tmpfs /tmp:rw,noexec,nosuid,size=16m --env-file $RUNTIME_ENV -e CONFIG_FILE=$CONFIG_FILE \\"
     echo "       --mount type=bind,src=$STATE_DIR,dst=/state llm-x402-direct:$SHA"
-    echo "  7. assert $HEALTH_URL reports revision $SHA within ${HEALTH_TIMEOUT_S}s"
-    echo "  8. on any failure: stop+rename the new container, rename $CONTAINER-rollback-$PREV8 back, start it"
-    echo "  9. refuses unless the live container reports exactly $EXPECTED first"
+    echo "  8. assert $HEALTH_URL reports revision $SHA within ${HEALTH_TIMEOUT_S}s"
+    echo "  9. assert an unpaid POST $CHALLENGE_URL returns 402 whose invoice URL starts with the config endpoint (creates one unpaid quote, 10-minute TTL)"
+    echo " 10. on any failure: stop+rename the new container, rename $CONTAINER-rollback-$PREV8 back, start it"
+    echo " 11. refuses unless the live container reports exactly $EXPECTED first"
   } >&2
 }
 
