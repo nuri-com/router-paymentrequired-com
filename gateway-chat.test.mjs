@@ -250,7 +250,7 @@ test('mounts with defaults and rejects a bad configuration', () => {
   bad({ upstreamKey: '' }, /upstream key/);
   bad({ validateBody: undefined }, /request validator/);
   bad({ upstreamUrl: 'http://example.com/v1/chat/completions' }, /loopback/);
-  bad({ endpoint: 'http://402.paymentrequired.com/v1/gateway/chat/completions' }, /HTTPS/);
+  bad({ endpoint: 'http://router.paymentrequired.com/v1/gateway/chat/completions' }, /HTTPS/);
   bad({ modelIds: [] }, /modelIds/);
   bad({ facilitatorUrl: 'ftp://gateway-api.circle.com' }, /HTTP/);
   assert.throws(() => mountGatewayChat(undefined, { db }), /Express app/);

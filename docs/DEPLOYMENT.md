@@ -234,12 +234,12 @@ Caddy active config SHA-256
 `6d629f799e222e55ab4eca216b1d9fd64a7e28eea24dc21e2e6b37a28916769c`;
 `402.` rollback `/opt/llmgateway/x402-direct/backups/domain-402-issue8/Caddyfile.before`;
 `router.` rollback `/opt/llmgateway/x402-direct/backups/router-domain-issue11/Caddyfile.before`.
-DNS is Porkbun: `402.paymentrequired.com` A → `46.225.27.102` (record id `584012527`, TTL 600);
-`router.paymentrequired.com` resolves to the same VPS.
+DNS is Porkbun: `router.paymentrequired.com` A → `46.225.27.102` (TTL 600).
+A legacy `402.paymentrequired.com` A-record (id `584012527`) still resolves
+to the same VPS pending an explicit retirement decision — it is not part of
+the product surface and no copy may present it as a live address.
 
-`router.` is canonical since the deliberate re-point (user decision, this wave): `402.` stays as an alias
-of the same service, so existing clients on either hostname are not broken and no client's URL was
-silently swapped before the announcement.
+`router.` is the only public hostname. No client's URL is silently swapped.
 
 ### Endpoint namespace change (deliberate review record, PR #12)
 

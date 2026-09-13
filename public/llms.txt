@@ -4,7 +4,7 @@ Pay for model-selected text answers in USDC using x402. No router account or rou
 
 ## Platform
 
-This origin is the first live service of the paymentrequired.com MCP + x402 platform: one service per subdomain. The product name is router-paymentrequired-com; the repository is nuri-com/router-paymentrequired-com (renamed from llm-x402-router); further services and MCPs come later, each on its own subdomain and none of them live yet. router.paymentrequired.com is canonical; 402.paymentrequired.com stays as a live alias of the same service, same deployment and same invoice journal, so either hostname pays the same way and nothing is charged twice.
+This origin is the first live service of the paymentrequired.com MCP + x402 platform: one service per subdomain. The product name is router-paymentrequired-com; the repository is nuri-com/router-paymentrequired-com (renamed from llm-x402-router); further services and MCPs come later, each on its own subdomain and none of them live yet. router.paymentrequired.com is the only public hostname.
 
 ## When to use
 
@@ -23,7 +23,7 @@ Call for a short answer or a continued text conversation. Supply a supported mod
 - [Native MCP](https://router.paymentrequired.com/mcp): Streamable HTTP, free list_models/quote, usage-priced chat. Ordinary MCP registration does not sign payments; use a payment-aware wallet bridge.
 - [Direct-wallet paid proof](https://router.paymentrequired.com/proof.json): actual answers, token usage and receipts, not fixtures.
 
-Hostname alias to remember: 402.paymentrequired.com serves this same service; the two payment rails are separate and are never merged into one invoice.
+The two payment rails are separate and are never merged into one invoice.
 
 A paid result contains choices[0].message.content and a payment receipt. Preserve the exact body and private Idempotency-Key (HTTP) or request_id (MCP) across retries. Confirmed response recovery charges zero. Unknown/pending payment requires reconciliation, never automatic repayment. The Gateway transfer ID is not necessarily an on-chain transaction hash.
 

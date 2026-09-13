@@ -5,12 +5,8 @@ stays in your own wallet, and a request is paid once, for the tokens the
 model actually used.
 
 - Live service: <https://router.paymentrequired.com/>
-- Second hostname: <https://router.paymentrequired.com/>
 - Repo: `nuri-com/router-paymentrequired-com`
 - Product name: `router-paymentrequired-com`
-
-Both hostnames serve **one** service on one machine — they are not two
-deployments. See [Naming and hostnames](#naming-and-hostnames).
 
 ## What it is
 
@@ -117,13 +113,10 @@ x402 payment; changing a `base_url` alone does not add payment handling.
 - The platform is MCP + x402 under `paymentrequired.com`, one subdomain
   per service. `router.` is this service (x402 + LLM router), and later
   services/MCPs get their own subdomains.
-- `router.paymentrequired.com` is **canonical**. `402.paymentrequired.com`
-  was the first hostname, resolves to the same VPS and keeps serving the
-  same revision as an alias; it is not a second deployment. The canonical
-  re-point was a deliberate, announced change (issue #11).
-- Operators: both names terminate TLS in Caddy and forward to the one
-  app on `127.0.0.1:8404`. Rollback for the alias step and the verified
-  Caddy config hash are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+- `router.paymentrequired.com` is the only public hostname. One service,
+  one machine.
+- Operators: the name terminates TLS in Caddy and forwards to the one
+  app on `127.0.0.1:8404`. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## What is live and verified
 

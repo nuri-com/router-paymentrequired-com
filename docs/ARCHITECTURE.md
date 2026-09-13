@@ -28,7 +28,7 @@ flowchart TB
                         v
         +-----------------------------+
         |  Caddy                      |  router.paymentrequired.com canon.
-        |  TLS + one hostname -> 8404 |  402.paymentrequired.com   alias
+        |  TLS -> 127.0.0.1:8404      |  router.paymentrequired.com
         +-----------------------------+
                         |
                         |  plain HTTP, loopback only
