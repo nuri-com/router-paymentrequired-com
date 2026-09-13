@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>router-paymentrequired-com — One wallet. Any model. Paid per answer.</title>
-<meta name="description" content="The first service of the paymentrequired.com MCP + x402 platform: free model and price discovery over MCP and OpenAI-style HTTP, paid answers billed from your own wallet with x402 v2 on Base USDC, with no account. router.paymentrequired.com is canonical; 402.paymentrequired.com stays as an alias of the same service.">
+<meta name="description" content="MCP + x402 router: 130 models, paid per answer from your own wallet over MCP or OpenAI-style HTTP. No API key, no account. Canonical host: router.paymentrequired.com.">
 <meta name="color-scheme" content="light">
 <link rel="icon" href="data:,">
 <link rel="alternate" type="text/plain" href="/llms.txt" title="llms.txt">
@@ -12,7 +12,6 @@
 <link rel="service-doc" href="/docs">
 <style>
 *{box-sizing:border-box;font-size:inherit;color:inherit;overflow-wrap:anywhere}html{background:#fff;color:#000}body{margin:0 auto;max-width:76ch;padding:24px clamp(16px,4vw,40px);font:18px/1.6 system-ui,sans-serif}h1{font-size:28px}h2{font-size:23px}h1,h2,h3{line-height:1.25}p,pre,ul,ol,section,article{margin-block:1em}a,button{color:#000;text-decoration:underline}button,input,textarea,select{font:inherit}button{background:none;border:0;padding:0;cursor:pointer}a:focus-visible,button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid #000;outline-offset:3px}pre,code{white-space:pre-wrap;font-family:ui-monospace,monospace}pre{max-width:100%}.grid,.price-grid,.kv-row{display:block}.copy-status{font-size:18px}[hidden]{display:none!important}
-/* Existing metadata rows need explicit text separators. */
 header,footer,.hero{margin-block:2rem}
 nav a,.foot-links a{margin-right:.8em}
 .cta-row,.ep-head,.model-head{display:flex;flex-wrap:wrap;gap:.5rem 1rem;align-items:baseline}
@@ -25,6 +24,12 @@ nav a,.foot-links a{margin-right:.8em}
 button{min-height:44px;text-align:left}
 .foot-links{list-style:none;padding:0;display:flex;flex-wrap:wrap;gap:.5rem}
 
+/* flow diagram (pure text/CSS, no images) */
+.flow{display:flex;flex-wrap:wrap;gap:.35rem .6rem;align-items:stretch;margin-block:1.25rem}
+.flow .step{border:1.5px solid #000;padding:.45rem .7rem;font-weight:600}
+.flow .arr{align-self:center;font-family:ui-monospace,monospace;font-weight:700}
+@media (max-width:640px){.flow{flex-direction:column}.flow .arr{transform:rotate(90deg);align-self:flex-start;margin-left:.6rem}}
+.nobreak{white-space:nowrap}
 </style>
 </head>
 <body>
@@ -33,12 +38,11 @@ button{min-height:44px;text-align:left}
   <div class="bar">
     <div class="brand"><span>router-paymentrequired-com</span></div>
     <nav class="top" aria-label="Sections">
-      <a href="#how">How it works</a>
       <a href="#endpoints">Endpoints</a>
-      <a href="#models">Models &amp; pricing</a>
-      <a href="#wallet">Wallet</a>
+      <a href="#models">Models</a>
       <a href="#setup">Setup</a>
       <a href="#proof">Proof</a>
+      <a href="/docs">Docs</a>
     </nav>
   </div>
 </header>
@@ -47,192 +51,92 @@ button{min-height:44px;text-align:left}
   <div class="wrap">
 
     <div class="hero" id="platform">
-      <span class="eyebrow">Proof of concept · Wallet-paid AI</span>
       <h1>One wallet. Any model. Paid per answer.</h1>
-      <p class="lede">The combination of MCP and x402 is the product: native MCP plus OpenAI-style HTTP, paid per answer from your own wallet, with no account and no API key.</p>
-      <div class="ep" style="margin-top:18px">
+      <div class="ep" style="margin-top:0">
         <div class="ep-head">
           <div class="ep-title"><h3 style="margin:0">MCP address for agents — no API key needed</h3></div>
           <button class="copy" type="button" data-copy="#ep-mcp-top">Copy MCP address</button>
         </div>
         <code class="url-row" id="ep-mcp-top" tabindex="0">https://router.paymentrequired.com/mcp</code>
         <span class="copy-status" role="status" aria-live="polite"></span>
-        <p class="small-note">Paste this one address into your agent's MCP servers. Models and prices are free to read; your agent pays per answer from its own wallet. <strong>No API key, no account, no signup.</strong></p>
+        <p class="small-note">Paste this one address into your agent's MCP servers. <strong>No API key, no account, no signup.</strong> Models and prices are free to read; your agent pays per answer from its own wallet.</p>
       </div>
-      <div class="cta-row">
-        <button class="btn btn-primary" type="button" data-copy="#ep-mcp">Copy MCP endpoint</button>
-        <a class="btn btn-ghost" href="#models">Docs &amp; pricing</a>
-      </div>
-      <span class="copy-status" role="status" aria-live="polite"></span>
-      <p class="mt-note">This is the first service of the paymentrequired.com platform: one service per subdomain. <strong>router.paymentrequired.com</strong> is canonical; <strong>402.paymentrequired.com</strong> stays as an alias of the same service — the same deployment and the same invoice journal, not a second service and not a second charge. Later services and MCPs get their own subdomains.</p>
-      <p class="mt-note">Name: <strong>router-paymentrequired-com</strong> is the product. The repository is still called <strong>llm-x402-router</strong> while the rename is in progress.</p>
-      <p class="mt-note">Direct-wallet mode: no router account, email, API key, prepaid balance or subscription. An x402-aware client pays as it calls. The separate fixed-price Circle Gateway mode requires Gateway balance.</p>
-
+      <p>130 models. MCP and OpenAI-style HTTP. Pay per answer in USDC (x402) or sats (L402/MPP).</p>
     </div>
 
-    <section id="how">
-      <h2>How it works</h2>
-      <p class="section-lede">Four steps, no registration anywhere in them. Discovery is free; only a completed answer is billed, once.</p>
-      <div class="grid cols-4">
-        <div class="card">
-          <p class="num">1 · Discover</p>
-          <p><code>GET /v1/models</code> returns the priced models, the tariffs, and the request limits. Free, no payment header. Free over MCP too: <code>list_models</code> and <code>quote</code>.</p>
-        </div>
-        <div class="card">
-          <p class="num">2 · Ask</p>
-          <p>The router prepares your answer privately and measures its actual input and output tokens. On the direct-wallet rail your agent then receives an exact x402 invoice for those tokens, not an estimated token bill. The fixed-price Gateway rail instead issues its one fixed invoice.</p>
-        </div>
-        <div class="card">
-          <p class="num">3 · Pay the invoice</p>
-          <p>Your wallet checks the invoice against its budget, signs that exact amount, and repeats the same HTTP request or MCP call with the payment. Nothing is charged before this step.</p>
-        </div>
-        <div class="card">
-          <p class="num">4 · Get the answer</p>
-          <p>The prepared answer and the payment receipt are released together, with one settlement per answer.</p>
-        </div>
+    <section id="how" aria-label="How it works">
+      <div class="flow" role="list">
+        <span class="step" role="listitem">Your agent asks</span>
+        <span class="arr" aria-hidden="true">→</span>
+        <span class="step" role="listitem">Answer prepared privately</span>
+        <span class="arr" aria-hidden="true">→</span>
+        <span class="step" role="listitem">Exact invoice (402)</span>
+        <span class="arr" aria-hidden="true">→</span>
+        <span class="step" role="listitem">Wallet pays</span>
+        <span class="arr" aria-hidden="true">→</span>
+        <span class="step" role="listitem">Answer + receipt</span>
       </div>
-      <div class="kv" id="rails">
-        <div class="kv-row"><span class="kv-k">Direct-wallet rail</span><span class="kv-v">Steps 1–4 above. Usage-priced on Base: input and output tokens plus the small completed-request fee, invoiced at the real token count and signed by your wallet. No deposit, no Gateway balance, no account.</span></div>
-        <div class="kv-row"><span class="kv-k">Circle Gateway rail (fixed price)</span><span class="kv-v">A separate endpoint instead of steps 2–3 above: <code>POST /v1/gateway/chat/completions</code> costs exactly 0.010000 USDC per successful bounded answer, paid through Circle Gateway from a funded Gateway balance. Fixed price, so no token invoice. The two rails never mix in one request.</span></div>
-      </div>
+      <p>Discovery is free. Only a completed answer is billed, once. Replays with your private recovery key cost nothing.</p>
     </section>
 
     <section id="endpoints">
       <h2>Endpoints</h2>
-      <p><a href="/openapi.json">OpenAPI 3.1</a> · <a href="/docs">Agent API docs and examples</a></p>
-      <div class="ep">
-        <h3>Circle Gateway: fixed 0.010000 USDC</h3>
-        <p><code>POST /v1/gateway/chat/completions</code>. Choose either listed model; requested output limit 128 tokens. Real multi-network x402 through Circle Gateway. This optional mode requires funded Gateway balance on an accepted network. <a href="/docs#example">Request and payment example</a>.</p>
-      </div>
-      <p class="section-lede">Served from this origin. Free endpoints never need a wallet; the paid endpoint uses the same settlement core as the MCP tool, so it is one charge, never two.</p>
 
       <div class="ep">
         <div class="ep-head">
-          <div class="ep-title"><span class="pill paid">Paid</span><h3 style="margin:0">POST /v1/chat/completions</h3></div>
-          <button class="copy" type="button" data-copy="#ep-http">Copy endpoint</button>
-        </div>
-        <code class="url-row" id="ep-http" tabindex="0">/v1/chat/completions</code>
-        <span class="copy-status" role="status" aria-live="polite"></span>
-        <p class="small-note">OpenAI-style request body, text only: <code>model</code>, <code>messages</code> (roles <code>system</code>, <code>user</code>, <code>assistant</code>), optional <code>max_tokens</code>; buffered JSON, not live streaming. No tools, no images, no <code>n</code>, no other OpenAI options. An unsigned call prepares the answer privately and returns its actual-token x402 invoice (HTTP 402). Your wallet is not charged until payment; the provider bears the unpaid generation work.</p>
-      </div>
-
-      <div class="ep">
-        <div class="ep-head">
-          <div class="ep-title"><span class="pill paid">Paid</span><h3 style="margin:0">POST /mcp</h3></div>
-          <button class="copy" type="button" data-copy="#ep-mcp">Copy MCP endpoint</button>
-        </div>
-        <code class="url-row" id="ep-mcp" tabindex="0">/mcp</code>
-        <span class="copy-status" role="status" aria-live="polite"></span>
-        <p class="small-note">Native paid MCP (streamable HTTP, stateless, JSON responses, POST only). Tools: <code>list_models</code> (free), <code>quote</code> (free), <code>chat</code> (paid). Payment travels inside the tool call as <code>params._meta["x402/payment"]</code>; registering this server costs nothing and pays nothing.</p>
-      </div>
-
-      <div class="ep">
-        <div class="ep-head">
-          <div class="ep-title"><span class="pill free">Free</span><h3 style="margin:0">GET /v1/models</h3></div>
+          <div class="ep-title"><h3 style="margin:0">Free: models &amp; prices</h3></div>
           <button class="copy" type="button" data-copy="#ep-models">Copy URL</button>
         </div>
         <code class="url-row" id="ep-models" tabindex="0">/v1/models</code>
         <span class="copy-status" role="status" aria-live="polite"></span>
-        <p class="small-note">The available models with their payment requirements, tariffs and limits. <code>GET /healthz</code> returns the service status and network. Both are free.</p>
       </div>
 
-      <h3 style="margin-top:26px">Base URL</h3>
       <div class="ep">
         <div class="ep-head">
-          <div class="ep-title"><h3 style="margin:0">Canonical origin: router.paymentrequired.com</h3></div>
-          <button class="copy" type="button" data-copy="#ep-origin">Copy base URL</button>
+          <div class="ep-title"><h3 style="margin:0">Paid: chat (HTTP)</h3></div>
+          <button class="copy" type="button" data-copy="#ep-http">Copy endpoint</button>
         </div>
-        <code class="url-row" id="ep-origin" tabindex="0">https://router.paymentrequired.com</code>
+        <code class="url-row" id="ep-http" tabindex="0">/v1/chat/completions</code>
         <span class="copy-status" role="status" aria-live="polite"></span>
-        <p class="small-note">Use the same origin for the paid and free paths. The public host is reachable over HTTPS only. This hostname stays canonical.</p>
+        <p class="small-note">Unpaid call returns HTTP 402 with the exact invoice (x402 USDC, and a Lightning BOLT11 via L402/MPP). Pay, repeat the call, get the answer + receipt.</p>
       </div>
+
       <div class="ep">
         <div class="ep-head">
-          <div class="ep-title"><h3 style="margin:0">Alias origin: 402.paymentrequired.com</h3></div>
-          <button class="copy" type="button" data-copy="#ep-router">Copy alias URL</button>
+          <div class="ep-title"><h3 style="margin:0">Paid: MCP</h3></div>
+          <button class="copy" type="button" data-copy="#ep-mcp">Copy MCP endpoint</button>
         </div>
-        <code class="url-row" id="ep-router" tabindex="0">https://402.paymentrequired.com</code>
+        <code class="url-row" id="ep-mcp" tabindex="0">/mcp</code>
         <span class="copy-status" role="status" aria-live="polite"></span>
-        <p class="small-note">The same service under a second hostname: one deployment, one invoice journal, one charge. <code>/mcp</code>, <code>/v1/models</code>, <code>/v1/chat/completions</code> and <code>/v1/gateway/chat/completions</code> answer on both hostnames, and a request paid on either one is the same paid request. <code>402.</code> is an alias, never a second deployment.</p>
+        <p class="small-note">Tools: <code>list_models</code> and <code>quote</code> are free; <code>chat</code> is the paid one.</p>
       </div>
+
+      <div class="ep">
+        <div class="ep-head">
+          <div class="ep-title"><h3 style="margin:0">Paid: fixed price (Circle Gateway)</h3></div>
+        </div>
+        <code class="url-row" tabindex="0">POST /v1/gateway/chat/completions — exactly 0.010000 USDC per answer</code>
+        <p class="small-note">For Circle Gateway wallets; needs Gateway balance. The direct rails above need no balance anywhere.</p>
+      </div>
+
+      <p>Canonical origin: <code class="url-row" id="ep-origin" tabindex="0">https://router.paymentrequired.com</code></p>
     </section>
 
     <section id="models">
-      <h2>Models &amp; direct-wallet pricing</h2>
-      <p>The following token tariff applies to direct-wallet HTTP/MCP. The separate Gateway endpoint costs a fixed 0.010000 USDC.</p>
-      <p class="section-lede">Loaded live from <code>GET /v1/models</code> on this origin. Nothing on this page is a hard-coded model list or an invented number: if the endpoint is unreachable, the page says so.</p>
-
+      <h2>Models &amp; pricing</h2>
       <div class="status" id="models-status">Loading the model list…</div>
       <div id="models-list"></div>
       <p class="inline-list" id="models-retry-wrap" hidden>
         <button class="btn btn-ghost" type="button" id="models-retry">Retry loading models</button>
       </p>
-
-      <h3 style="margin-top:30px">The tariff, in plain English</h3>
-      <div class="price-grid" id="pricing-grid"></div>
-      <div class="status" id="pricing-source"></div>
-
-      <div class="grid cols-2" style="margin-top:20px">
-        <div class="card white">
-          <h3>Client budget vs. actual charge</h3>
-          <p>The client budget is <strong>not</strong> the charge. The answer is prepared first, its actual token cost is calculated, and your wallet signs only that exact invoice amount. A bill above the budget is refused, not charged.</p>
-        </div>
-        <div class="card white">
-          <h3>When you are not billed</h3>
-          <p>If the upstream fails, the answer is empty or malformed, or the request is rejected before settlement, there is no settlement and no charge. A repeated request with the same private recovery key returns the already-paid answer with a charge of zero instead of a second settlement.</p>
-        </div>
-      </div>
-    </section>
-
-    <section id="wallet">
-      <h2>What your wallet needs</h2>
-      <p class="section-lede">Payment comes from your wallet, not from a router balance. There is nothing to top up inside this service.</p>
-      <div class="grid cols-2">
-        <div class="card">
-          <h3>USDC on Base</h3>
-          <p>A Base mainnet USDC balance in the wallet you call with (<code>eip155:8453</code>, USDC <code>0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913</code>). No Gateway deposit, no router credit, no prepaid balance.</p>
-        </div>
-        <div class="card">
-          <h3>One x402 authorization per request</h3>
-          <p>Your client signs a single x402 v2 <code>exact</code> USDC authorization after receiving the invoice. This EIP-3009 path needs no token allowance, router deposit or Gateway top-up.</p>
-        </div>
-        <div class="card">
-          <h3>An x402-aware client</h3>
-          <p>Use a client with x402 v2 <code>exact</code> EIP-3009 support on Base, or an MCP wallet bridge. The invoice amount is calculated from actual usage before signing; exact payment does not mean a flat per-call price.</p>
-        </div>
-        <div class="card">
-          <h3>Keep the recovery key private</h3>
-          <p>Pass a private random UUIDv4 as <code>request_id</code> (MCP) or <code>Idempotency-Key</code> (HTTP) to retry for free and recover the same answer. On-chain payment signatures are public calldata, so that key — not the signature — proves the recovery. It is a per-request capability, not an account or a router API key, and it is never shown on this page.</p>
-        </div>
-      </div>
-      <div class="status warn" style="margin-top:16px"><strong>Registering an MCP server does not pay anything.</strong> MCP initialization, tool discovery and the free tools are free. A charge can only happen inside the paid <code>chat</code> tool call, when your wallet signs for it.</div>
+      <div id="pricing-grid" class="price-grid"></div>
+      <p class="small-note" id="pricing-source"></p>
     </section>
 
     <section id="setup">
       <h2>Setup</h2>
-      <p class="section-lede">Choose HTTP or MCP. Model and price discovery are free; chat uses x402 payment.</p>
 
-      <h3>1 · Read the models and prices (free)</h3>
-      <pre id="snip-models" tabindex="0">curl -sS https://router.paymentrequired.com/v1/models</pre>
-      <div class="snip-actions">
-        <button class="copy" type="button" data-copy="#snip-models">Copy command</button>
-        <span class="copy-status" role="status" aria-live="polite"></span>
-      </div>
-      <p class="small-note">The response carries the priced models with their payment requirements and limits, plus the tariff when the catalog publishes one.</p>
-
-      <h3 style="margin-top:26px">2 · Call the paid endpoint</h3>
-      <pre id="snip-chat" tabindex="0">curl -sS https://router.paymentrequired.com/v1/chat/completions \
-  -H 'Content-Type: application/json' \
-  -H 'Idempotency-Key: &lt;private-random-uuidv4&gt;' \
-  -H 'PAYMENT-SIGNATURE: &lt;x402-payment-payload&gt;' \
-  -d '{"model":"&lt;model-id-from-/v1/models&gt;","messages":[{"role":"user","content":"Say hello."}],"max_tokens":64}'</pre>
-      <div class="snip-actions">
-        <button class="copy" type="button" data-copy="#snip-chat">Copy command</button>
-        <span class="copy-status" role="status" aria-live="polite"></span>
-      </div>
-      <p class="small-note">Run it once with no <code>PAYMENT-SIGNATURE</code> header: the 402 response is free and contains the exact x402 requirement to sign. Your client then fills the header and repeats the call. The answer arrives with the model's usage counts and a payment receipt.</p>
-
-      <h3 style="margin-top:26px">3 · Point an MCP client at the paid tools</h3>
+      <h3>MCP config for your agent</h3>
       <pre id="snip-mcp" tabindex="0">{
   "mcpServers": {
     "llm-wallet-router": {
@@ -245,19 +149,27 @@ button{min-height:44px;text-align:left}
         <button class="copy" type="button" data-copy="#snip-mcp">Copy MCP config</button>
         <span class="copy-status" role="status" aria-live="polite"></span>
       </div>
-      <p class="small-note">A plain MCP client can discover and quote for free, but paying needs payment handling on the wallet side. The sample is a real endpoint; the paid <code>chat</code> tool is the only thing that can be charged.</p>
 
-      <h3 style="margin-top:26px">Request flow in one line</h3>
-      <pre id="snip-flow" tabindex="0">model request → answer prepared privately → actual-token invoice → exact wallet payment → answer + receipt</pre>
+      <h3>Plain HTTP</h3>
+      <pre id="snip-models" tabindex="0">curl -sS https://router.paymentrequired.com/v1/models</pre>
       <div class="snip-actions">
-        <button class="copy" type="button" data-copy="#snip-flow">Copy flow</button>
+        <button class="copy" type="button" data-copy="#snip-models">Copy free command</button>
         <span class="copy-status" role="status" aria-live="polite"></span>
       </div>
+      <pre id="snip-chat" tabindex="0">curl -sS https://router.paymentrequired.com/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: &lt;private-random-uuidv4&gt;' \
+  -H 'PAYMENT-SIGNATURE: &lt;x402-payment-payload&gt;' \
+  -d '{"model":"&lt;model-id-from-/v1/models&gt;","messages":[{"role":"user","content":"Say hello."}],"max_tokens":64}'</pre>
+      <div class="snip-actions">
+        <button class="copy" type="button" data-copy="#snip-chat">Copy paid command</button>
+        <span class="copy-status" role="status" aria-live="polite"></span>
+      </div>
+      <p class="small-note">First run without the payment header: the 402 is free and contains the invoice to sign. Your <code>Idempotency-Key</code> (MCP: <code>request_id</code>) is your private recovery key — keep it secret.</p>
     </section>
 
     <section id="proof">
-      <h2>Live payment proof</h2>
-      <p class="section-lede">Actual model answers, token counts and Base payment receipts from <a href="/proof.json">/proof.json</a>.</p>
+      <h2>Proof</h2>
       <div class="status" id="proof-status">Checking <code>/proof.json</code>…</div>
       <div id="proof-list"></div>
     </section>
@@ -267,22 +179,13 @@ button{min-height:44px;text-align:left}
 
 <footer class="site">
   <div class="wrap">
-    <ul class="foot-links">
-      <li><a href="#endpoints">Endpoints</a></li>
-      <li><a href="#models">Models &amp; pricing</a></li>
-      <li><a href="#setup">Setup</a></li>
-      <li><a href="/llms.txt">llms.txt</a></li>
-      <li><a href="/v1/models">/v1/models</a></li>
-      <li><a href="/healthz">/healthz</a></li>
-      <li><a href="/proof.json">/proof.json</a></li>
-      <li><a href="/text-only-proof.json">Text-only draft: x402 receipt</a></li>
-    </ul>
-    <p class="fine">router-paymentrequired-com (the repository is still named llm-x402-router) — the first service on paymentrequired.com: a small, capped beta payment router. This page describes the intended contract and marks anything that is not live yet; it shows no partner logos, no customer counts and no unverified payment claims. No account is created by using it, and this service is not affiliated with any other company. Other services and MCPs under paymentrequired.com are not live yet and are not described here as if they were.</p>
+    <p><a href="/docs">Docs</a> · <a href="/openapi.json">OpenAPI 3.1</a> · <a href="/llms.txt">Agent guide</a> · <a href="https://github.com/nuri-com/llm-x402-router">GitHub</a> · <a href="mailto:support@nuri.com">support@nuri.com</a></p>
+    <p class="small-note">Canonical: router.paymentrequired.com. What you see is what runs: honest failures, no invented numbers.</p>
   </div>
 </footer>
 
 <noscript>
-  <div class="wrap"><div class="status warn">JavaScript is off: the endpoint list, setup commands and pricing explanation are all on this page, but the live model list and <code>/proof.json</code> cannot be loaded.</div></div>
+  <div class="wrap"><div class="status warn">JavaScript is off: the endpoint list and setup commands are all on this page, but the live model list and <code>/proof.json</code> cannot be loaded.</div></div>
 </noscript>
 
 <script>
@@ -319,12 +222,9 @@ button{min-height:44px;text-align:left}
 
   // Endpoints are absolute on the published host; local or file:// previews keep
   // the published host so a copied endpoint is always the real one.
+  // The canonical host is fixed on purpose: even when this page is served on the
+  // 402. alias, every copyable URL must be router.paymentrequired.com.
   function base() {
-    var o = location.origin;
-    if ((location.protocol === "http:" || location.protocol === "https:") &&
-        location.hostname && location.hostname !== "localhost" && location.hostname !== "127.0.0.1") {
-      return o.replace(/\/+$/, "");
-    }
     return PUBLISHED_ORIGIN;
   }
   function absolute(path) { return base() + path; }
@@ -771,5 +671,6 @@ button{min-height:44px;text-align:left}
   else boot();
 })();
 </script>
+
 </body>
 </html>
