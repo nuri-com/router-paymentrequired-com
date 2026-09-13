@@ -34,4 +34,4 @@ The exact EIP-3009 path requires no token allowance or Gateway deposit. An earli
 
 Payment code `4116d99f49675e5fe8994a18c4215e959edf3deb`: three related turns (MCP, HTTP, MCP), two selected models, **1,674 input + 335 output tokens**, costs **0.002592 + 0.002906 + 0.003181 = 0.008679 USDC**. Each exact invoice equals the buyer's on-chain USDC debit and seller's credit. Three confirmed replays cost zero. Buyer transaction gas: 0 ETH; facilitator transactions paid the gas.
 
-Machine-readable public answers, token counts and transaction hashes: `public/proof.json`. Private signing/recovery evidence is excluded from Git and the Docker image. Local fixture suite: 100/100, distinct from this live proof. Legacy Polygon Gateway/testnet deployments remain isolated and unchanged.
+Machine-readable public answers, token counts and transaction hashes: `public/proof.json`. Private signing/recovery evidence is excluded from Git and the Docker image. Local fixture suite: 156/156 at this revision, distinct from this live proof. Legacy Polygon Gateway/testnet deployments remain isolated and unchanged.

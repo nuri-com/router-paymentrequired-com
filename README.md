@@ -7,7 +7,7 @@ model actually used.
 - Live service: <https://402.paymentrequired.com/>
 - Second hostname: <https://router.paymentrequired.com/>
 - Repo today: `nuri-com/llm-x402-router` (transitional name)
-- Product name: `402-llm-router-paymentrequired`
+- Product name: `router-paymentrequired-com`
 
 Both hostnames serve **one** service on one machine — they are not two
 deployments. See [Naming and hostnames](#naming-and-hostnames).
@@ -84,7 +84,7 @@ x402 payment; changing a `base_url` alone does not add payment handling.
 ## Naming and hostnames
 
 - The repo name `llm-x402-router` is a working name. The product and the
-  repository going forward is **`402-llm-router-paymentrequired`**.
+  repository going forward is **`router-paymentrequired-com`**.
 - The platform is MCP + x402 under `paymentrequired.com`, one subdomain
   per service. `402.` is this service (x402 + LLM), `router.` is the
   aggregation/router product, and later services/MCPs get their own.

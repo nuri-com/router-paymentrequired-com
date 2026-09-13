@@ -188,7 +188,7 @@ is the journal plus the on-chain records.
 ## Naming and hostnames
 
 The repo name `llm-x402-router` is transitional. The product and repo
-name going forward is **`402-llm-router-paymentrequired`**, because the
+name going forward is **`router-paymentrequired-com`**, because the
 platform is MCP + x402 under `paymentrequired.com` with one subdomain
 per service: `402.` = this x402 + LLM service (canonical today),
 `router.` = the aggregation/router product, later services/MCPs get

@@ -1,10 +1,10 @@
-# 402-llm-router-paymentrequired
+# router-paymentrequired-com
 
 Pay for model-selected text answers in USDC using x402. No router account or router API key. Text-only, bounded JSON responses; not full OpenAI feature parity.
 
 ## Platform
 
-This origin is the first live service of the paymentrequired.com MCP + x402 platform: one service per subdomain. The product name is 402-llm-router-paymentrequired; the repository is still named llm-x402-router during the rename; further services and MCPs come later, each on its own subdomain and none of them live yet. 402.paymentrequired.com is canonical; router.paymentrequired.com is a live alias of the same service, same deployment and same invoice journal, so either hostname pays the same way and nothing is charged twice.
+This origin is the first live service of the paymentrequired.com MCP + x402 platform: one service per subdomain. The product name is router-paymentrequired-com; the repository is still named llm-x402-router during the rename; further services and MCPs come later, each on its own subdomain and none of them live yet. 402.paymentrequired.com is canonical; router.paymentrequired.com is a live alias of the same service, same deployment and same invoice journal, so either hostname pays the same way and nothing is charged twice.
 
 ## When to use
 
