@@ -6,7 +6,7 @@ model actually used.
 
 - Live service: <https://router.paymentrequired.com/>
 - Second hostname: <https://router.paymentrequired.com/>
-- Repo today: `nuri-com/llm-x402-router` (transitional name)
+- Repo: `nuri-com/router-paymentrequired-com`
 - Product name: `router-paymentrequired-com`
 
 Both hostnames serve **one** service on one machine — they are not two
@@ -29,6 +29,17 @@ their own subdomains.
 Pick one rail per request. They never both charge, and the same service
 origin serves both live rails.
 
+```mermaid
+flowchart LR
+    A[Agent + wallet] -->|POST model + messages| B[Router :8404]
+    B -->|private completion| C[llmgateway :4001]
+    C -->|subs + DevPass keys| D[Models]
+    B -->|meter actual tokens| E[exact invoice]
+    E -->|402: x402 + L402| A
+    A -->|sign USDC / pay sats| B
+    B -->|answer + receipt| A
+```
+
 **Rail A — direct wallet, actual tokens.**
 Base mainnet USDC (`eip155:8453`, USDC
 `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`). The answer is prepared
@@ -48,14 +59,15 @@ publishes for Gateway-batched USDC (the live 402 challenge lists them;
 the service hard-codes no network list). Same text limits, requested
 `max_tokens` 1–128, default 64.
 
-**Rail C — L402 over Lightning, in rollout.**
+**Rail C — L402 over Lightning, live.**
 The same metered answer as rail A, priced in sats. The same `402`
-carries a BOLT11 invoice next to the x402 requirement
-(`WWW-Authenticate: L402 macaroon="…", invoice="…"`), and the invoice's
-preimage — presented as `Authorization: L402 <token>:<preimage>` — is
-the whole payment proof. No node call, no account, no waiting. It is
-implemented and fixture-tested end to end, but it currently runs against
-a stub issuer: no Lightning node is connected and no sats have moved.
+carries a real BOLT11 invoice next to the x402 requirement
+(`WWW-Authenticate: L402 macaroon="…", invoice="…"`, plus an MPP
+`Payment` challenge for `cash pay`-style clients), issued by our own
+Spark wallet; the invoice's preimage — presented as
+`Authorization: L402 <token>:<preimage>` — is the whole payment proof.
+Live paid proof: 4 sats, answer released, replay free
+([/l402-proof.json](https://router.paymentrequired.com/l402-proof.json)).
 
 Full contract, recovery rules and failure semantics:
 [docs/PAYMENTS.md](docs/PAYMENTS.md).
@@ -100,7 +112,7 @@ x402 payment; changing a `base_url` alone does not add payment handling.
 
 ## Naming and hostnames
 
-- The repo name `llm-x402-router` is a working name. The product and the
+- The repo used to be `llm-x402-router`. The product and the
   repository going forward is **`router-paymentrequired-com`**.
 - The platform is MCP + x402 under `paymentrequired.com`, one subdomain
   per service. `router.` is this service (x402 + LLM router), and later
@@ -209,9 +221,9 @@ remotely; no wallet private key is extracted or stored here.
   `deployment-direct.json` — pinned payment policies per deployment.
 
 References: issue
-[#11](https://github.com/nuri-com/llm-x402-router/issues/11),
+[#11](https://github.com/nuri-com/router-paymentrequired-com/issues/11),
 predecessor issue
-[#5](https://github.com/nuri-com/llm-x402-router/issues/5),
+[#5](https://github.com/nuri-com/router-paymentrequired-com/issues/5),
 coordination board
 [#53](https://github.com/nuri-com/emino-swarm-board/issues/53). Support:
 <support@nuri.com>. This is a bounded technical proof of concept, not a

@@ -12,7 +12,7 @@ code enforces it (`postpriced.mjs`, `l402.mjs`, `gateway-chat.mjs`,
 wave. Where a number is an authorization limit rather than a price, it
 says so.
 
-Naming: the repo is `nuri-com/llm-x402-router` today and the product
+Naming: the repo is `nuri-com/router-paymentrequired-com` and the product
 name is `router-paymentrequired-com` (platform: MCP + x402 under
 `paymentrequired.com`, one subdomain per service). Machine and hostname
 detail: [ARCHITECTURE.md](ARCHITECTURE.md).

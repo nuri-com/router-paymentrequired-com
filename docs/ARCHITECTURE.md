@@ -7,6 +7,20 @@ file name). Nothing here is from memory.
 
 ## The whole thing on one page
 
+```mermaid
+flowchart TB
+    Agent[Agent + own wallet] -->|HTTPS| Caddy[Caddy TLS]
+    Caddy -->|loopback :8404| Router[llm-x402-direct]
+    Router --> Journal[(SQLite journal)]
+    Router --> LLM[llmgateway :4001]
+    LLM --> CLI[CLIProxyAPI :8317]
+    LLM --> Keys[subs + DevPass + direct keys]
+    Router -->|verify + settle| PayAI[PayAI facilitator]
+    Router -->|BOLT11| Spark[Spark issuer wallet]
+    classDef money stroke-dasharray:5 5
+    class PayAI,Spark money
+```
+
 ```text
             your agent, with its own wallet
                         |
@@ -187,7 +201,7 @@ is the journal plus the on-chain records.
 
 ## Naming and hostnames
 
-The repo name `llm-x402-router` is transitional. The product and repo
+The repo used to be `llm-x402-router`. The product and repo
 name going forward is **`router-paymentrequired-com`**, because the
 platform is MCP + x402 under `paymentrequired.com` with one subdomain
 per service: `router.` = this x402 + LLM router service (canonical),
