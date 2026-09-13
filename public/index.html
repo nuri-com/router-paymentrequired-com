@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>LLM Wallet Router — Bring a wallet. Get an answer.</title>
-<meta name="description" content="A paid LLM router with no account: free model and price discovery over HTTP and MCP, paid chat billed from your own wallet with x402 v2 on Base USDC.">
+<title>402-llm-router-paymentrequired — One wallet. Any model. Paid per answer.</title>
+<meta name="description" content="The first service of the paymentrequired.com MCP + x402 platform: free model and price discovery over MCP and OpenAI-style HTTP, paid answers billed from your own wallet with x402 v2 on Base USDC, with no account. 402.paymentrequired.com is canonical; router.paymentrequired.com is an alias of the same service.">
 <meta name="color-scheme" content="light">
 <link rel="icon" href="data:,">
 <link rel="alternate" type="text/plain" href="/llms.txt" title="llms.txt">
@@ -31,7 +31,7 @@ button{min-height:44px;text-align:left}
 
 <header class="site">
   <div class="bar">
-    <div class="brand"><span>LLM Wallet Router</span></div>
+    <div class="brand"><span>402-llm-router-paymentrequired</span></div>
     <nav class="top" aria-label="Sections">
       <a href="#how">How it works</a>
       <a href="#endpoints">Endpoints</a>
@@ -46,15 +46,17 @@ button{min-height:44px;text-align:left}
 <main>
   <div class="wrap">
 
-    <div class="hero">
+    <div class="hero" id="platform">
       <span class="eyebrow">Proof of concept · Wallet-paid AI</span>
-      <h1>Bring a wallet. Get an answer.</h1>
-      <p class="lede">A paid LLM router with no signup. Your funds stay in your own wallet; each request is authorized by your wallet and billed for the tokens actually used.</p>
+      <h1>One wallet. Any model. Paid per answer.</h1>
+      <p class="lede">The combination of MCP and x402 is the product: native MCP plus OpenAI-style HTTP, paid per answer from your own wallet, with no account and no API key.</p>
       <div class="cta-row">
         <button class="btn btn-primary" type="button" data-copy="#ep-mcp">Copy MCP endpoint</button>
         <a class="btn btn-ghost" href="#models">Docs &amp; pricing</a>
       </div>
       <span class="copy-status" role="status" aria-live="polite"></span>
+      <p class="mt-note">This is the first service of the paymentrequired.com platform: one service per subdomain. <strong>402.paymentrequired.com</strong> is canonical; <strong>router.paymentrequired.com</strong> is an alias of the same service — the same deployment and the same invoice journal, not a second service and not a second charge. Later services and MCPs get their own subdomains.</p>
+      <p class="mt-note">Name: <strong>402-llm-router-paymentrequired</strong> is the product. The repository is still called <strong>llm-x402-router</strong> while the rename is in progress.</p>
       <p class="mt-note">Direct-wallet mode: no router account, email, API key, prepaid balance or subscription. An x402-aware client pays as it calls. The separate fixed-price Circle Gateway mode requires Gateway balance.</p>
 
     </div>
@@ -65,20 +67,24 @@ button{min-height:44px;text-align:left}
       <div class="grid cols-4">
         <div class="card">
           <p class="num">1 · Discover</p>
-          <p><code>GET /v1/models</code> returns the priced models, the tariffs, and the request limits. Free, no payment header.</p>
+          <p><code>GET /v1/models</code> returns the priced models, the tariffs, and the request limits. Free, no payment header. Free over MCP too: <code>list_models</code> and <code>quote</code>.</p>
         </div>
         <div class="card">
           <p class="num">2 · Ask</p>
-          <p>The router prepares your answer privately and measures its actual input and output tokens. Your agent receives an exact x402 invoice, not an estimated token bill.</p>
+          <p>The router prepares your answer privately and measures its actual input and output tokens. On the direct-wallet rail your agent then receives an exact x402 invoice for those tokens, not an estimated token bill. The fixed-price Gateway rail instead issues its one fixed invoice.</p>
         </div>
         <div class="card">
           <p class="num">3 · Pay the invoice</p>
-          <p>Your wallet checks the exact invoice against its budget, signs that amount, and repeats the same HTTP request or MCP call with the payment.</p>
+          <p>Your wallet checks the invoice against its budget, signs that exact amount, and repeats the same HTTP request or MCP call with the payment. Nothing is charged before this step.</p>
         </div>
         <div class="card">
           <p class="num">4 · Get the answer</p>
-          <p>Your wallet pays that exact invoice within its spending limit. The prepared answer and payment receipt are then released, with one settlement per answer.</p>
+          <p>The prepared answer and the payment receipt are released together, with one settlement per answer.</p>
         </div>
+      </div>
+      <div class="kv" id="rails">
+        <div class="kv-row"><span class="kv-k">Direct-wallet rail</span><span class="kv-v">Steps 1–4 above. Usage-priced on Base: input and output tokens plus the small completed-request fee, invoiced at the real token count and signed by your wallet. No deposit, no Gateway balance, no account.</span></div>
+        <div class="kv-row"><span class="kv-k">Circle Gateway rail (fixed price)</span><span class="kv-v">A separate endpoint instead of steps 2–3 above: <code>POST /v1/gateway/chat/completions</code> costs exactly 0.010000 USDC per successful bounded answer, paid through Circle Gateway from a funded Gateway balance. Fixed price, so no token invoice. The two rails never mix in one request.</span></div>
       </div>
     </section>
 
@@ -124,12 +130,21 @@ button{min-height:44px;text-align:left}
       <h3 style="margin-top:26px">Base URL</h3>
       <div class="ep">
         <div class="ep-head">
-          <div class="ep-title"><h3 style="margin:0">This service origin</h3></div>
+          <div class="ep-title"><h3 style="margin:0">Canonical origin: 402.paymentrequired.com</h3></div>
           <button class="copy" type="button" data-copy="#ep-origin">Copy base URL</button>
         </div>
-        <code class="url-row" id="ep-origin" tabindex="0">/</code>
+        <code class="url-row" id="ep-origin" tabindex="0">https://402.paymentrequired.com</code>
         <span class="copy-status" role="status" aria-live="polite"></span>
-        <p class="small-note">Use the same origin for the paid and free paths. The public host is reachable over HTTPS only.</p>
+        <p class="small-note">Use the same origin for the paid and free paths. The public host is reachable over HTTPS only. This hostname stays canonical.</p>
+      </div>
+      <div class="ep">
+        <div class="ep-head">
+          <div class="ep-title"><h3 style="margin:0">Alias origin: router.paymentrequired.com</h3></div>
+          <button class="copy" type="button" data-copy="#ep-router">Copy alias URL</button>
+        </div>
+        <code class="url-row" id="ep-router" tabindex="0">https://router.paymentrequired.com</code>
+        <span class="copy-status" role="status" aria-live="polite"></span>
+        <p class="small-note">The same service under a second hostname: one deployment, one invoice journal, one charge. <code>/mcp</code>, <code>/v1/models</code>, <code>/v1/chat/completions</code> and <code>/v1/gateway/chat/completions</code> answer on both hostnames, and a request paid on either one is the same paid request. <code>router.</code> is an alias, never a second deployment.</p>
       </div>
     </section>
 
@@ -253,7 +268,7 @@ button{min-height:44px;text-align:left}
       <li><a href="/proof.json">/proof.json</a></li>
       <li><a href="/text-only-proof.json">Text-only draft: x402 receipt</a></li>
     </ul>
-    <p class="fine">LLM Wallet Router — a small, capped beta payment router. This page describes the intended contract and marks anything that is not live yet; it shows no partner logos, no customer counts and no unverified payment claims. No account is created by using it, and this service is not affiliated with any other company.</p>
+    <p class="fine">402-llm-router-paymentrequired (the repository is still named llm-x402-router) — the first service on paymentrequired.com: a small, capped beta payment router. This page describes the intended contract and marks anything that is not live yet; it shows no partner logos, no customer counts and no unverified payment claims. No account is created by using it, and this service is not affiliated with any other company. Other services and MCPs under paymentrequired.com are not live yet and are not described here as if they were.</p>
   </div>
 </footer>
 
