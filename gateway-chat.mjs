@@ -303,6 +303,11 @@ export function mountGatewayChat(app, {
     },
   });
 
+  const restoreReceipt = (ctx, row) => {
+    ctx.receipt = row.receipt;
+    ctx.transaction = row.receipt ? JSON.parse(row.receipt).transaction : null;
+  };
+
   const sendAnswer = (res, ctx, storedRaw, replay) => {
     res.statusCode = 200;
     res.setHeader('Content-Type', 'application/json');
@@ -312,6 +317,7 @@ export function mountGatewayChat(app, {
     res.setHeader('X-Gateway-Amount-Atomic', GATEWAY_AMOUNT_ATOMIC);
     res.setHeader('X-Charged-USDC', replay ? '0' : '0.01');
     res.setHeader('X-Idempotent-Replay', String(!!replay));
+    if (ctx.receipt) res.setHeader('PAYMENT-RESPONSE', Buffer.from(ctx.receipt).toString('base64'));
     if (ctx.idempotencyKey) res.setHeader('X-Idempotency-Key', ctx.idempotencyKey);
     res.end(JSON.stringify(answerOf(ctx, storedRaw, replay)));
   };
@@ -376,8 +382,23 @@ export function mountGatewayChat(app, {
 
       // Atomically claim the on-chain authorization. A lost race means this exact
       // nonce was already handled: never settle it a second time.
-      const claimed = Number(sql.claimNonce.run(ctx.nonce, nullish(ctx.logicalKey), ctx.requestId, ctx.bodyHash, ctx.payer, ctx.network, ctx.asset).changes) === 1;
-      if (!claimed) {
+      const claimed = (() => {
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          const inserted = Number(sql.claimNonce.run(ctx.nonce, nullish(ctx.logicalKey), ctx.requestId, ctx.bodyHash, ctx.payer, ctx.network, ctx.asset).changes) === 1;
+          if (inserted && ctx.logicalKey && !sql.claimKey.run(ctx.logicalKey, ctx.nonce, ctx.requestId, ctx.bodyHash, ctx.payer, ctx.network, ctx.asset).changes) {
+            db.exec('ROLLBACK');
+            return 'key_conflict';
+          }
+          db.exec('COMMIT');
+          return inserted ? 'new' : 'existing';
+        } catch (error) { db.exec('ROLLBACK'); throw error; }
+      })();
+      if (claimed === 'key_conflict') {
+        ctx.fail(409, 'request_in_flight', { message: 'An identical request is already in flight for this Idempotency-Key; do not pay again' });
+        return undefined;
+      }
+      if (claimed === 'existing') {
         const row = sql.byNonce.get(ctx.nonce);
         // A previously REJECTED settlement reused its already-generated answer: it
         // is settled again, never regenerated and never billed twice.
@@ -396,6 +417,7 @@ export function mountGatewayChat(app, {
           ctx.network = row.network ?? ctx.network;
           ctx.asset = row.asset ?? ctx.asset;
           ctx.payer = row.payer ?? ctx.payer;
+          restoreReceipt(ctx, row);
           ctx.override = { status: 200, storedRaw: row.response, done: false };
           ctx.ready = false;
           return { abort: true, reason: 'replayed_paid_answer' };
@@ -403,15 +425,6 @@ export function mountGatewayChat(app, {
         ctx.ready = false;
         ctx.fail(409, 'authorization_already_used', { message: 'This payment authorization was already handled; no second settlement was submitted' });
         return { abort: true, reason: 'authorization_already_used' };
-      }
-
-      if (ctx.logicalKey) {
-        const keyClaimed = Number(sql.claimKey.run(ctx.logicalKey, ctx.nonce, ctx.requestId, ctx.bodyHash, ctx.payer, ctx.network, ctx.asset).changes) === 1;
-        if (!keyClaimed) {
-          ctx.ready = false;
-          ctx.fail(409, 'request_in_flight', { message: 'An identical request is already in flight for this Idempotency-Key; do not pay again' });
-          return { abort: true, reason: 'request_in_flight' };
-        }
       }
 
       // PAID WORK, still before any settlement side effect.
@@ -437,8 +450,11 @@ export function mountGatewayChat(app, {
   // is what makes a swallowed afterVerify error harmless: it cannot charge.
   middleware.onBeforeSettle(() => {
     const ctx = store();
-    if (!ctx) return undefined;
-    if (ctx.ready && !ctx.override) return undefined;
+    if (!ctx) return { abort: true, reason: 'missing_request_context' };
+    if (ctx.ready && !ctx.override) {
+      try { writeRows(ctx, 'settlement_unknown'); return undefined; }
+      catch { ctx.fail(503, 'settlement_unknown', { message: 'Pre-settlement state could not be persisted; no settlement submitted' }); }
+    }
     return { abort: true, reason: ctx.reason ?? 'not_ready' };
   });
 
@@ -450,7 +466,7 @@ export function mountGatewayChat(app, {
       ctx.receipt = JSON.stringify(receipt);
       const payer = receipt.payer ?? ctx.payer;
       if (receipt.success !== true) {
-        const unknown = receipt.errorReason === 'settlement_pending' || typeof receipt.transaction === 'string';
+        const unknown = receipt.success !== false || receipt.errorReason === 'settlement_pending' || Boolean(receipt.transaction);
         // The generated answer is kept in both cases: a definitive rejection may be
         // re-settled later, and it must never be regenerated or billed twice.
         writeRows(ctx, unknown ? 'settlement_unknown' : 'payment_rejected');
@@ -459,7 +475,7 @@ export function mountGatewayChat(app, {
         }
         return undefined;
       }
-      if (typeof receipt.transaction !== 'string' || !receipt.transaction || !isAddress(payer ?? '') || !(receipt.network ?? ctx.network)) {
+      if (typeof receipt.transaction !== 'string' || !receipt.transaction || !sameAddress(payer, ctx.payer) || (receipt.network !== undefined && receipt.network !== ctx.network) || (receipt.amount !== undefined && receipt.amount !== GATEWAY_AMOUNT_ATOMIC)) {
         // Malformed receipt: keep everything, release nothing.
         writeRows(ctx, 'settlement_unknown');
         ctx.fail(503, 'settlement_unknown', { message: 'Malformed settlement receipt; the paid answer and the full receipt are retained for reconciliation; do not pay again' });
@@ -538,6 +554,7 @@ export function mountGatewayChat(app, {
             ctx.network = row.network;
             ctx.asset = row.asset;
             ctx.payer = row.payer;
+            restoreReceipt(ctx, row);
             return sendAnswer(res, ctx, row.response, true);
           }
           if (row.state === 'unpaid_error') {
@@ -552,6 +569,9 @@ export function mountGatewayChat(app, {
         const nonce = `${accepted.network}:${String(authorization.from).toLowerCase()}:${String(authorization.nonce).toLowerCase()}`;
         const row = sql.byNonce.get(nonce);
         if (row) {
+          if (row.state === 'payment_rejected' && (row.request_hash !== bodyHash || (row.logical_key && row.logical_key !== idempotencyKey))) {
+            return send(res, failure(400, 'idempotency_key_reused', { message: 'This authorization is bound to the original request and private key' }), row.request_id);
+          }
           if (row.state === 'completed' && row.response && row.response_expires > Date.now()) {
             if (idempotencyKey && row.logical_key === idempotencyKey) {
               const ctx = contextFor(paymentHeader);
@@ -560,6 +580,7 @@ export function mountGatewayChat(app, {
               ctx.network = row.network;
               ctx.asset = row.asset;
               ctx.payer = row.payer;
+              restoreReceipt(ctx, row);
               return sendAnswer(res, ctx, row.response, true);
             }
             // A payment signature is public calldata: it alone never releases a

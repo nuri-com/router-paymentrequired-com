@@ -247,7 +247,48 @@
                     "x402": {
                       "type": "object",
                       "description": "Router invoice/receipt metadata for this fixed-price response. Recovered replies indicate zero new charge.",
-                      "additionalProperties": true
+                      "additionalProperties": true,
+                      "properties": {
+                        "protocol": {
+                          "type": "string",
+                          "description": "Payment protocol, x402-v2."
+                        },
+                        "scheme": {
+                          "type": "string",
+                          "description": "Payment scheme, exact."
+                        },
+                        "price": {
+                          "type": "string",
+                          "description": "Fixed per-answer price, 0.010000 USDC."
+                        },
+                        "amount_atomic": {
+                          "type": "string",
+                          "description": "Fixed invoice amount in six-decimal USDC units, 10000."
+                        },
+                        "network": {
+                          "type": "string",
+                          "description": "CAIP-2 network selected from the real Gateway challenge."
+                        },
+                        "asset": {
+                          "type": "string",
+                          "description": "USDC token contract for the selected network."
+                        },
+                        "charged_usdc": {
+                          "type": "string",
+                          "description": "New charge for this response: 0.01 initially, 0 for recovery."
+                        },
+                        "transaction": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "Circle settlement transfer identifier; not necessarily an on-chain transaction hash."
+                        },
+                        "replayed": {
+                          "type": "boolean",
+                          "description": "Whether this response was recovered from an already paid result."
+                        }
+                      }
                     }
                   },
                   "additionalProperties": true
@@ -292,7 +333,7 @@
                       "type": "string",
                       "description": "Additional payment failure reason when supplied."
                     },
-                    "request_id": {
+                    "requestId": {
                       "type": "string",
                       "description": "Server request identifier for support and reconciliation when available."
                     }
@@ -318,33 +359,7 @@
                       "type": "string",
                       "description": "Additional payment failure reason when supplied."
                     },
-                    "request_id": {
-                      "type": "string",
-                      "description": "Server request identifier for support and reconciliation when available."
-                    }
-                  },
-                  "additionalProperties": true
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Generation capacity reached; retry only as instructed and without blindly paying again.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "description": "Structured request/payment/provider failure. An ambiguous payment must be reconciled before another payment is authorized.",
-                  "properties": {
-                    "error": {
-                      "type": "string",
-                      "description": "Human-readable error or error code explaining the failure."
-                    },
-                    "reason": {
-                      "type": "string",
-                      "description": "Additional payment failure reason when supplied."
-                    },
-                    "request_id": {
+                    "requestId": {
                       "type": "string",
                       "description": "Server request identifier for support and reconciliation when available."
                     }
@@ -370,7 +385,7 @@
                       "type": "string",
                       "description": "Additional payment failure reason when supplied."
                     },
-                    "request_id": {
+                    "requestId": {
                       "type": "string",
                       "description": "Server request identifier for support and reconciliation when available."
                     }
@@ -396,7 +411,7 @@
                       "type": "string",
                       "description": "Additional payment failure reason when supplied."
                     },
-                    "request_id": {
+                    "requestId": {
                       "type": "string",
                       "description": "Server request identifier for support and reconciliation when available."
                     }

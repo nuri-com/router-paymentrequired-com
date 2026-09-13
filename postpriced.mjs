@@ -27,6 +27,7 @@ import { fileURLToPath } from 'node:url';
 import { getAddress, isAddress } from 'viem';
 import { MAX_AUTHORIZED_ATOMIC, RATES, TARIFF, billUsage, formatAtomic, readUsage, withInvoice } from './metering.mjs';
 import { mountMcp } from './mcp.mjs';
+import { mountGatewayChat } from './gateway-chat.mjs';
 
 export const POSTPRICED_MODE = 'exact-after-answer';
 export const PAYAI_FACILITATOR = 'https://facilitator.payai.network';
@@ -277,6 +278,14 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   app.use(express.json({ limit: '20kb', strict: true }));
   app.get('/healthz', (_req, res) => res.json({ status: 'ok', revision, network: BASE_NETWORK, mode: POSTPRICED_MODE }));
   app.get('/v1/models', (_req, res) => res.json(models));
+  app.use((_req, res, next) => {
+    res.set('Link', '<https://402.paymentrequired.com/openapi.json>; rel="service-desc"; type="application/vnd.oai.openapi+json", <https://402.paymentrequired.com/docs>; rel="service-doc"');
+    next();
+  });
+  const publicRoot = fileURLToPath(new URL('./public/', import.meta.url));
+  app.get(['/openapi.json', '/.well-known/openapi.json'], (_req, res) => res.sendFile('openapi.json', { root: publicRoot }));
+  app.get(['/docs', '/docs/'], (_req, res) => res.sendFile('docs.html', { root: publicRoot }));
+  mountGatewayChat(app, { db, sellerAddress, upstreamKey, upstreamUrl: upstream.href, modelIds: pricedModels, validateBody });
   app.post(PATH, async (req, res) => {
     const result = await executePaid({ body: req.body, paymentHeader: req.get('PAYMENT-SIGNATURE'), idempotencyKey: req.get('Idempotency-Key') });
     res.status(result.status).set(result.headers).send(result.body);

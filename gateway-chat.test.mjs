@@ -621,6 +621,7 @@ test('concurrent requests with one private key settle exactly once', async (t) =
   assert.equal(state.settle.length, 1, 'only one settlement for a single Idempotency-Key');
   assert.equal(state.upstream, 1, 'only one inference for a single Idempotency-Key');
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM gateway_chat').get().n, 1);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM gateway_chat_nonces').get().n, 1, 'lost logical-key race leaves no orphan nonce');
 });
 
 test('provider fan-out is capped at two concurrent upstream calls', async (t) => {
@@ -657,6 +658,45 @@ test('the paid answer survives a process restart through the journal', async (t)
   assert.equal(replay.body.choices[0].message.content, fresh.body.choices[0].message.content);
   assert.equal(second.state.settle.length, 0, 'a restart must not re-charge');
   assert.equal(second.state.upstream, 0);
+});
+
+
+test('cached Gateway recovery retains the exact original payment receipt', async t => {
+  const {base,state}=await harness(t);
+  const accepted=requirementFor(decodeChallenge(await call(base,BODY)), 'eip155:137');
+  const key=uuid();
+  const paid=await call(base,BODY,{'PAYMENT-SIGNATURE':buildPayment({accepted}),'Idempotency-Key':key});
+  const replay=await call(base,BODY,{'Idempotency-Key':key});
+  assert.equal(replay.body.x402.transaction,paid.body.x402.transaction);
+  assert.equal(replay.headers.get('payment-response'),paid.headers.get('payment-response'));
+  assert.equal(replay.headers.get('x-charged-usdc'),'0');
+  assert.equal(state.settle.length,1);
+});
+test('empty settlement result stays unknown, never a definitive rejection', async t => {
+  const {base,state,db}=await harness(t,{settleResult:{}});
+  const accepted=requirementFor(decodeChallenge(await call(base,BODY)),'eip155:137');
+  const headers={'PAYMENT-SIGNATURE':buildPayment({accepted})};
+  assert.equal((await call(base,BODY,headers)).status,503);
+  assert.equal(db.prepare('SELECT state FROM gateway_chat_nonces').get().state,'settlement_unknown');
+  assert.equal((await call(base,BODY,headers)).status,409);
+  assert.equal(state.settle.length,1);
+});
+test('receipt payer, network and amount mismatches never release an answer', async t => {
+  for(const change of [{payer:OTHER_PAYER},{network:'eip155:8453'},{amount:'9999'}]){
+    const {base,db}=await harness(t,{settleResult:{success:true,transaction:TX,payer:PAYER,network:'eip155:137',...change}});
+    const accepted=requirementFor(decodeChallenge(await call(base,BODY)),'eip155:137');
+    const r=await call(base,BODY,{'PAYMENT-SIGNATURE':buildPayment({accepted})});
+    assert.equal(r.status,503);
+    assert.equal(db.prepare('SELECT state FROM gateway_chat_nonces').get().state,'settlement_unknown');
+  }
+});
+test('rejected authorization cannot be rebound to a different request body', async t => {
+  const {base,state}=await harness(t,{settleResults:[{success:false,errorReason:'insufficient_funds'},{success:true,transaction:TX,network:'eip155:137',payer:PAYER}]});
+  const accepted=requirementFor(decodeChallenge(await call(base,BODY)),'eip155:137');
+  const headers={'PAYMENT-SIGNATURE':buildPayment({accepted})};
+  assert.equal((await call(base,BODY,headers)).status,402);
+  const r=await call(base,{...BODY,messages:[{role:'user',content:'different'}]},headers);
+  assert.equal(r.status,400);assert.equal(state.settle.length,1);
 });
 
 test('the route leaves the router\'s existing journal untouched', async (t) => {

@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { once } from 'node:events';
+import { createApp } from './server.mjs';
 const read = name => readFileSync(new URL(name, import.meta.url), 'utf8');
 const spec = JSON.parse(read('./public/openapi.json'));
 const config = JSON.parse(read('./deployment-direct.json'));
@@ -53,4 +55,20 @@ test('all declared paid operations have typed request schemas and honest protoco
       assert.ok(response.content['application/json'].schema.type);
     }
   }
+});
+
+
+test('deployed app wiring serves OpenAPI aliases and docs without payment', async t => {
+  const core = await createApp({paymentMode:'exact-after-answer',network:'eip155:8453',sellerAddress:config.sellerAddress,endpoint:config.endpoint,modelIds:config.modelIds,upstreamKey:'unfunded-fixture-key',dbPath:':memory:',facilitator:{getSupported:async()=>({kinds:[{x402Version:2,scheme:'exact',network:'eip155:8453'}]}),verify:async()=>{throw Error('unexpected verification')},settle:async()=>{throw Error('unexpected settlement')}}});
+  const server=core.app.listen(0,'127.0.0.1');await once(server,'listening');
+  t.after(async()=>{await new Promise(r=>server.close(r));core.db.close()});
+  const origin=`http://127.0.0.1:${server.address().port}`;
+  for(const path of ['/openapi.json','/.well-known/openapi.json']){
+    const response=await fetch(origin+path);assert.equal(response.status,200);
+    assert.match(response.headers.get('content-type'),/json/);
+    assert.deepEqual(await response.json(),spec);
+    assert.match(response.headers.get('link'),/service-desc/);
+  }
+  const docs=await fetch(origin+'/docs');assert.equal(docs.status,200);assert.match(await docs.text(),/API documentation/);
+  assert.equal(core.db.prepare('SELECT count(*) AS n FROM gateway_chat_nonces').get().n,0);
 });
