@@ -87,8 +87,11 @@ probe_health() {
     -e "const r=await fetch('$HEALTH_URL');process.stdout.write(await r.text())" 2>/dev/null
 }
 health_revision() {
+  # `|| true` is load-bearing: under `set -euo pipefail` a no-match grep (empty health body
+  # while the container is still starting) would otherwise kill the whole script silently
+  # mid-cutover — the empty revision must just read as "not yet".
   printf '%s' "$1" | grep -o '"revision"[[:space:]]*:[[:space:]]*"[0-9a-f]*"' |
-    sed -e 's/.*"\([0-9a-f]*\)"$/\1/'
+    sed -e 's/.*"\([0-9a-f]*\)"$/\1/' || true
 }
 
 # --- step 1: verify the release archive -------------------------------------------------------
