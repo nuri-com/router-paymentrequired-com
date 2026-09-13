@@ -4,7 +4,7 @@ A paid text LLM router with no signup and no router account. Your money
 stays in your own wallet, and a request is paid once, for the tokens the
 model actually used.
 
-- Live service: <https://402.paymentrequired.com/>
+- Live service: <https://router.paymentrequired.com/>
 - Second hostname: <https://router.paymentrequired.com/>
 - Repo today: `nuri-com/llm-x402-router` (transitional name)
 - Product name: `router-paymentrequired-com`
@@ -19,9 +19,10 @@ agent's own wallet pays for that answer in USDC. Nothing is signed up
 for, there is no router API key and no prepaid router balance.
 
 The bigger plan is an MCP + x402 platform under `paymentrequired.com`,
-where every service gets its own subdomain. `402.` is this x402 + LLM
-service and stays canonical. `router.` is reserved for the later
-aggregation/router product; today it is only an alias of this service.
+where every service gets its own subdomain. `router.` is the canonical
+hostname of this x402 + LLM router service. `402.` was the first hostname
+and stays as an alias of the same service. Later services and MCPs get
+their own subdomains.
 
 ## Two payment rails
 
@@ -86,12 +87,12 @@ x402 payment; changing a `base_url` alone does not add payment handling.
 - The repo name `llm-x402-router` is a working name. The product and the
   repository going forward is **`router-paymentrequired-com`**.
 - The platform is MCP + x402 under `paymentrequired.com`, one subdomain
-  per service. `402.` is this service (x402 + LLM), `router.` is the
-  aggregation/router product, and later services/MCPs get their own.
-- `402.paymentrequired.com` is **canonical**. `router.paymentrequired.com`
-  resolves to the same VPS and serves the same revision as an alias; it
-  is not a second deployment. Nothing is silently re-pointed: a swap of
-  canonical hostname would be a deliberate, announced change.
+  per service. `router.` is this service (x402 + LLM router), and later
+  services/MCPs get their own subdomains.
+- `router.paymentrequired.com` is **canonical**. `402.paymentrequired.com`
+  was the first hostname, resolves to the same VPS and keeps serving the
+  same revision as an alias; it is not a second deployment. The canonical
+  re-point was a deliberate, announced change (issue #11).
 - Operators: both names terminate TLS in Caddy and forward to the one
   app on `127.0.0.1:8404`. Rollback for the alias step and the verified
   Caddy config hash are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).

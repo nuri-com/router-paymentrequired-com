@@ -218,7 +218,7 @@ const requirementFor = (challenge, network) => {
 test('exports the fixed-price multi-network Gateway contract', async (t) => {
   const { contract, state } = await harness(t);
   assert.equal(GATEWAY_PATH, '/v1/gateway/chat/completions');
-  assert.equal(GATEWAY_ENDPOINT, 'https://402.paymentrequired.com/v1/gateway/chat/completions');
+  assert.equal(GATEWAY_ENDPOINT, 'https://router.paymentrequired.com/v1/gateway/chat/completions');
   assert.equal(GATEWAY_FACILITATOR, 'https://gateway-api.circle.com');
   assert.equal(GATEWAY_PRICE_USDC, '0.010000');
   assert.equal(GATEWAY_AMOUNT_ATOMIC, '10000');

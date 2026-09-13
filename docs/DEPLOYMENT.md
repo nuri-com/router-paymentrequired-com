@@ -1,6 +1,6 @@
 # Deployment — `llm-x402-direct`
 
-How the live service at `https://402.paymentrequired.com/` is built and cut over, and how it is
+How the live service at `https://router.paymentrequired.com/` is built and cut over, and how it is
 rolled back. Machine: `ubuntu-4gb-nbg1-1` (Hetzner, `46.225.27.102`).
 
 Operator rules for this repo: agents do not deploy. A deploy is a human (or a packet owner with an
@@ -171,9 +171,9 @@ docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revisi
 docker ps --filter name=llm-x402 --format '{{.Names}}\t{{.Image}}\t{{.Status}}'
 
 # from outside: the public hostnames and the free surfaces
-curl -s -o /dev/null -w '%{http_code}\n' https://402.paymentrequired.com/
-curl -s https://402.paymentrequired.com/healthz
-curl -s https://402.paymentrequired.com/v1/models
+curl -s -o /dev/null -w '%{http_code}\n' https://router.paymentrequired.com/
+curl -s https://router.paymentrequired.com/healthz
+curl -s https://router.paymentrequired.com/v1/models
 ```
 
 Expected: `{"status":"ok","revision":"<sha>",…}` and HTTPS 200 on root, `/healthz`, `/v1/models`,
@@ -189,7 +189,7 @@ Host inventory on `46.225.27.102`:
 
 | Hostname | Role | Managed by |
 | --- | --- | --- |
-| `402.paymentrequired.com` | **canonical** public service (landing, `/mcp`, `/v1`, `/proof.json`) | issue #8 |
+| `router.paymentrequired.com` | **canonical** public service (landing, `/mcp`, `/v1`, `/proof.json`) | issue #11 re-point |
 | `router.paymentrequired.com` | alias to the same service (same revision, TLS verified); prepared for the router product | issue #11 |
 | `x402-direct.46-225-27-102.sslip.io` | original hostname; still served, but no longer the namespace in published resource identifiers | first direct-wallet cutover |
 | `subs.46-225-27-102.sslip.io` | CLIProxyAPI on 8317 | earlier, out of scope here |
@@ -237,14 +237,15 @@ Caddy active config SHA-256
 DNS is Porkbun: `402.paymentrequired.com` A → `46.225.27.102` (record id `584012527`, TTL 600);
 `router.paymentrequired.com` resolves to the same VPS.
 
-`402.` stays canonical: `router.` is an alias until a deliberate re-point is decided, so existing
-clients that hold the old endpoint see no silent swap of the host they call.
+`router.` is canonical since the deliberate re-point (user decision, this wave): `402.` stays as an alias
+of the same service, so existing clients on either hostname are not broken and no client's URL was
+silently swapped before the announcement.
 
 ### Endpoint namespace change (deliberate review record, PR #12)
 
 Changing the `endpoint` field inside `deployment-direct.json` changes the published x402 resource
 identifier and is its own deliberate review, never a side effect of a deploy. That review happened
-for the switch from the `x402-direct…sslip.io` namespace to `https://402.paymentrequired.com/v1/chat/completions`
+for the switch from the `x402-direct…sslip.io` namespace to `https://router.paymentrequired.com/v1/chat/completions`
 (independent exact-head review on PR #12, findings 3–6); the semantics that review established are
 the runbook for any future endpoint change:
 

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>router-paymentrequired-com — One wallet. Any model. Paid per answer.</title>
-<meta name="description" content="The first service of the paymentrequired.com MCP + x402 platform: free model and price discovery over MCP and OpenAI-style HTTP, paid answers billed from your own wallet with x402 v2 on Base USDC, with no account. 402.paymentrequired.com is canonical; router.paymentrequired.com is an alias of the same service.">
+<meta name="description" content="The first service of the paymentrequired.com MCP + x402 platform: free model and price discovery over MCP and OpenAI-style HTTP, paid answers billed from your own wallet with x402 v2 on Base USDC, with no account. router.paymentrequired.com is canonical; 402.paymentrequired.com stays as an alias of the same service.">
 <meta name="color-scheme" content="light">
 <link rel="icon" href="data:,">
 <link rel="alternate" type="text/plain" href="/llms.txt" title="llms.txt">
@@ -55,7 +55,7 @@ button{min-height:44px;text-align:left}
         <a class="btn btn-ghost" href="#models">Docs &amp; pricing</a>
       </div>
       <span class="copy-status" role="status" aria-live="polite"></span>
-      <p class="mt-note">This is the first service of the paymentrequired.com platform: one service per subdomain. <strong>402.paymentrequired.com</strong> is canonical; <strong>router.paymentrequired.com</strong> is an alias of the same service — the same deployment and the same invoice journal, not a second service and not a second charge. Later services and MCPs get their own subdomains.</p>
+      <p class="mt-note">This is the first service of the paymentrequired.com platform: one service per subdomain. <strong>router.paymentrequired.com</strong> is canonical; <strong>402.paymentrequired.com</strong> stays as an alias of the same service — the same deployment and the same invoice journal, not a second service and not a second charge. Later services and MCPs get their own subdomains.</p>
       <p class="mt-note">Name: <strong>router-paymentrequired-com</strong> is the product. The repository is still called <strong>llm-x402-router</strong> while the rename is in progress.</p>
       <p class="mt-note">Direct-wallet mode: no router account, email, API key, prepaid balance or subscription. An x402-aware client pays as it calls. The separate fixed-price Circle Gateway mode requires Gateway balance.</p>
 
@@ -130,21 +130,21 @@ button{min-height:44px;text-align:left}
       <h3 style="margin-top:26px">Base URL</h3>
       <div class="ep">
         <div class="ep-head">
-          <div class="ep-title"><h3 style="margin:0">Canonical origin: 402.paymentrequired.com</h3></div>
+          <div class="ep-title"><h3 style="margin:0">Canonical origin: router.paymentrequired.com</h3></div>
           <button class="copy" type="button" data-copy="#ep-origin">Copy base URL</button>
         </div>
-        <code class="url-row" id="ep-origin" tabindex="0">https://402.paymentrequired.com</code>
+        <code class="url-row" id="ep-origin" tabindex="0">https://router.paymentrequired.com</code>
         <span class="copy-status" role="status" aria-live="polite"></span>
         <p class="small-note">Use the same origin for the paid and free paths. The public host is reachable over HTTPS only. This hostname stays canonical.</p>
       </div>
       <div class="ep">
         <div class="ep-head">
-          <div class="ep-title"><h3 style="margin:0">Alias origin: router.paymentrequired.com</h3></div>
+          <div class="ep-title"><h3 style="margin:0">Alias origin: 402.paymentrequired.com</h3></div>
           <button class="copy" type="button" data-copy="#ep-router">Copy alias URL</button>
         </div>
-        <code class="url-row" id="ep-router" tabindex="0">https://router.paymentrequired.com</code>
+        <code class="url-row" id="ep-router" tabindex="0">https://402.paymentrequired.com</code>
         <span class="copy-status" role="status" aria-live="polite"></span>
-        <p class="small-note">The same service under a second hostname: one deployment, one invoice journal, one charge. <code>/mcp</code>, <code>/v1/models</code>, <code>/v1/chat/completions</code> and <code>/v1/gateway/chat/completions</code> answer on both hostnames, and a request paid on either one is the same paid request. <code>router.</code> is an alias, never a second deployment.</p>
+        <p class="small-note">The same service under a second hostname: one deployment, one invoice journal, one charge. <code>/mcp</code>, <code>/v1/models</code>, <code>/v1/chat/completions</code> and <code>/v1/gateway/chat/completions</code> answer on both hostnames, and a request paid on either one is the same paid request. <code>402.</code> is an alias, never a second deployment.</p>
       </div>
     </section>
 
@@ -204,7 +204,7 @@ button{min-height:44px;text-align:left}
       <p class="section-lede">Choose HTTP or MCP. Model and price discovery are free; chat uses x402 payment.</p>
 
       <h3>1 · Read the models and prices (free)</h3>
-      <pre id="snip-models" tabindex="0">curl -sS https://402.paymentrequired.com/v1/models</pre>
+      <pre id="snip-models" tabindex="0">curl -sS https://router.paymentrequired.com/v1/models</pre>
       <div class="snip-actions">
         <button class="copy" type="button" data-copy="#snip-models">Copy command</button>
         <span class="copy-status" role="status" aria-live="polite"></span>
@@ -212,7 +212,7 @@ button{min-height:44px;text-align:left}
       <p class="small-note">The response carries the priced models with their payment requirements and limits, plus the tariff when the catalog publishes one.</p>
 
       <h3 style="margin-top:26px">2 · Call the paid endpoint</h3>
-      <pre id="snip-chat" tabindex="0">curl -sS https://402.paymentrequired.com/v1/chat/completions \
+      <pre id="snip-chat" tabindex="0">curl -sS https://router.paymentrequired.com/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: &lt;private-random-uuidv4&gt;' \
   -H 'PAYMENT-SIGNATURE: &lt;x402-payment-payload&gt;' \
@@ -228,7 +228,7 @@ button{min-height:44px;text-align:left}
   "mcpServers": {
     "llm-wallet-router": {
       "type": "http",
-      "url": "https://402.paymentrequired.com/mcp"
+      "url": "https://router.paymentrequired.com/mcp"
     }
   }
 }</pre>
@@ -280,7 +280,7 @@ button{min-height:44px;text-align:left}
 (function () {
   "use strict";
 
-  var PUBLISHED_ORIGIN = "https://402.paymentrequired.com";
+  var PUBLISHED_ORIGIN = "https://router.paymentrequired.com";
 
   // ---------- helpers ----------
   function el(tag, opts, children) {

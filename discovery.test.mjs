@@ -14,7 +14,7 @@ function described(schema, path = 'request') {
 }
 test('OpenAPI declares the real Gateway route with complete described input and exact USDC price', () => {
   assert.equal(spec.openapi, '3.1.0');
-  assert.equal(spec.servers[0].url, 'https://402.paymentrequired.com');
+  assert.equal(spec.servers[0].url, 'https://router.paymentrequired.com');
   assert.deepEqual(route['x-payment-info'], { price: { mode: 'fixed', currency: 'USDC', amount: '0.010000' }, protocols: [{ x402: {} }] });
   const content = route.requestBody.content['application/json'];
   described(content.schema);
@@ -32,13 +32,13 @@ test('OpenAPI declares the real Gateway route with complete described input and 
 test('agent guidance, human contact and linked text docs are present and concise', () => {
   assert.ok(spec.info['x-guidance'].length > 100 && Buffer.byteLength(spec.info['x-guidance']) < 1000);
   assert.equal(spec.info.contact.email, 'support@nuri.com');
-  assert.equal(spec.externalDocs.url, 'https://402.paymentrequired.com/docs');
+  assert.equal(spec.externalDocs.url, 'https://router.paymentrequired.com/docs');
   const docs = read('./public/docs.html');
   assert.ok(docs.includes('/v1/gateway/chat/completions') && docs.includes('0.010000 USDC'));
   assert.ok(docs.includes('funded Circle Gateway balance') && docs.includes('Idempotency-Key'));
   assert.ok(docs.includes('support@nuri.com'));
   assert.ok(read('./public/index.html').includes('href="/openapi.json"'));
-  assert.ok(read('./public/llms.txt').includes('[OpenAPI 3.1](https://402.paymentrequired.com/openapi.json)'));
+  assert.ok(read('./public/llms.txt').includes('[OpenAPI 3.1](https://router.paymentrequired.com/openapi.json)'));
 });
 test('all declared paid operations have typed request schemas and honest protocol metadata', () => {
   const operations = Object.values(spec.paths).flatMap(path => Object.values(path)).filter(op => op['x-payment-info']);

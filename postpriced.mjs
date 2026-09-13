@@ -279,7 +279,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   app.get('/healthz', (_req, res) => res.json({ status: 'ok', revision, network: BASE_NETWORK, mode: POSTPRICED_MODE }));
   app.get('/v1/models', (_req, res) => res.json(models));
   app.use((_req, res, next) => {
-    res.set('Link', '<https://402.paymentrequired.com/openapi.json>; rel="service-desc"; type="application/vnd.oai.openapi+json", <https://402.paymentrequired.com/docs>; rel="service-doc"');
+    res.set('Link', '<https://router.paymentrequired.com/openapi.json>; rel="service-desc"; type="application/vnd.oai.openapi+json", <https://router.paymentrequired.com/docs>; rel="service-doc"');
     next();
   });
   const publicRoot = fileURLToPath(new URL('./public/', import.meta.url));

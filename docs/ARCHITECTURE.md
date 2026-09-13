@@ -13,8 +13,8 @@ file name). Nothing here is from memory.
                         |  HTTPS  (TLS ends here)
                         v
         +-----------------------------+
-        |  Caddy                      |  402.paymentrequired.com   canon.
-        |  TLS + one hostname -> 8404 |  router.paymentrequired.com alias
+        |  Caddy                      |  router.paymentrequired.com canon.
+        |  TLS + one hostname -> 8404 |  402.paymentrequired.com   alias
         +-----------------------------+
                         |
                         |  plain HTTP, loopback only
@@ -190,13 +190,13 @@ is the journal plus the on-chain records.
 The repo name `llm-x402-router` is transitional. The product and repo
 name going forward is **`router-paymentrequired-com`**, because the
 platform is MCP + x402 under `paymentrequired.com` with one subdomain
-per service: `402.` = this x402 + LLM service (canonical today),
-`router.` = the aggregation/router product, later services/MCPs get
+per service: `router.` = this x402 + LLM router service (canonical),
+`402.` = its first hostname, kept as an alias; later services/MCPs get
 their own.
 
 Both names serve the **same** service: same VPS, same revision
-`5b9045d`, one container, one database. `402.paymentrequired.com` stays
-canonical until a deliberate re-point — no client's URL is swapped
+`5495e30`, one container, one database. `router.paymentrequired.com` is canonical since the deliberate
+re-point; `402.` stays as an alias — no client's URL is swapped
 silently.
 
 Operators (*live*): the active Caddy config has SHA-256

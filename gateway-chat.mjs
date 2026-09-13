@@ -34,7 +34,7 @@ import { isAddress } from 'viem';
 import { BatchFacilitatorClient, createGatewayMiddleware } from '@circle-fin/x402-batching/server';
 
 export const GATEWAY_PATH = '/v1/gateway/chat/completions';
-export const GATEWAY_ENDPOINT = 'https://402.paymentrequired.com/v1/gateway/chat/completions';
+export const GATEWAY_ENDPOINT = 'https://router.paymentrequired.com/v1/gateway/chat/completions';
 export const GATEWAY_FACILITATOR = 'https://gateway-api.circle.com';
 export const GATEWAY_PRICE = '$0.01';
 export const GATEWAY_PRICE_USDC = '0.010000';

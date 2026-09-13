@@ -4,3 +4,4 @@ node_modules/
 .state/
 proofs/
 *.tgz
+.worktrees/

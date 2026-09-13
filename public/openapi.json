@@ -12,12 +12,12 @@
   },
   "servers": [
     {
-      "url": "https://402.paymentrequired.com",
+      "url": "https://router.paymentrequired.com",
       "description": "Live HTTPS API origin."
     }
   ],
   "externalDocs": {
-    "url": "https://402.paymentrequired.com/docs",
+    "url": "https://router.paymentrequired.com/docs",
     "description": "Request examples, Gateway funding requirements, direct-wallet alternative, payment and recovery behavior."
   },
   "security": [],

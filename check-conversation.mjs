@@ -11,7 +11,7 @@ import { ExactEvmScheme } from '@x402/evm/exact/client';
 import { createPublicClient, http, parseAbi, parseEventLogs, formatUnits, getAddress } from 'viem';
 import { createCircleSigner, BASE_USDC, SELLER } from './circle-signer.mjs';
 
-const ORIGIN = 'https://402.paymentrequired.com';
+const ORIGIN = 'https://router.paymentrequired.com';
 const WALLET = '0x6f3aeb141dada22a3f84263fe66b60c019355be2';
 const MODEL_BUDGET = 30000n; // 0.03 USDC plus separately measured setup gas, within the 0.05 total target.
 const PAY = process.argv.includes('--pay');
