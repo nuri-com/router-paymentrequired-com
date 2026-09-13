@@ -50,6 +50,15 @@ button{min-height:44px;text-align:left}
       <span class="eyebrow">Proof of concept · Wallet-paid AI</span>
       <h1>One wallet. Any model. Paid per answer.</h1>
       <p class="lede">The combination of MCP and x402 is the product: native MCP plus OpenAI-style HTTP, paid per answer from your own wallet, with no account and no API key.</p>
+      <div class="ep" style="margin-top:18px">
+        <div class="ep-head">
+          <div class="ep-title"><h3 style="margin:0">MCP address for agents — no API key needed</h3></div>
+          <button class="copy" type="button" data-copy="#ep-mcp-top">Copy MCP address</button>
+        </div>
+        <code class="url-row" id="ep-mcp-top" tabindex="0">https://router.paymentrequired.com/mcp</code>
+        <span class="copy-status" role="status" aria-live="polite"></span>
+        <p class="small-note">Paste this one address into your agent's MCP servers. Models and prices are free to read; your agent pays per answer from its own wallet. <strong>No API key, no account, no signup.</strong></p>
+      </div>
       <div class="cta-row">
         <button class="btn btn-primary" type="button" data-copy="#ep-mcp">Copy MCP endpoint</button>
         <a class="btn btn-ghost" href="#models">Docs &amp; pricing</a>
