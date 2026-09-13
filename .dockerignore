@@ -8,6 +8,7 @@
 !postpriced.mjs
 !gateway-chat.mjs
 !l402.mjs
+!l402-issuer-spark.mjs
 !deployment*.json
 !public/
 !public/**

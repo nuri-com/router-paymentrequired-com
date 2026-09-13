@@ -137,5 +137,7 @@
     "llmgateway-devpass/glm-5v-turbo",
     "llmgateway-devpass/Qwen3.8-27B"
   ],
-  "task": "https://github.com/nuri-com/llm-x402-router/issues/5"
+  "task": "https://github.com/nuri-com/llm-x402-router/issues/5",
+  "l402IssuerModule": "./l402-issuer-spark.mjs",
+  "l402MinSats": 1
 }
