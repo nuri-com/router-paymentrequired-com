@@ -59,12 +59,13 @@ export function validateBody(body, modelIds = [MODEL]) {
   return { model: body.model, messages: body.messages.map(({ role, content }) => ({ role, content })), max_tokens, stream: body.stream ?? false };
 }
 
-export async function createApp({ sellerAddress, testPayer, endpoint, upstreamKey, upstreamUrl = 'http://127.0.0.1:4001/v1/chat/completions', dbPath = '.state/payments.sqlite', network: requestedNetwork = NETWORK, facilitatorUrl, facilitator, revision = 'development', modelIds, paymentMode }) {
+export async function createApp({ sellerAddress, testPayer, endpoint, upstreamKey, upstreamUrl = 'http://127.0.0.1:4001/v1/chat/completions', dbPath = '.state/payments.sqlite', network: requestedNetwork = NETWORK, facilitatorUrl, facilitator, revision = 'development', modelIds, paymentMode, l402 }) {
   // Explicit response-first mode: the answer is generated and metered first, then
   // billed as an exact x402 invoice for the ACTUAL amount (PayAI facilitator). The
   // legacy exact canaries and the upto metered policy are untouched and defaulted.
+  // `l402` (optional) adds the Lightning rail on top of that same answer.
   if (paymentMode === POSTPRICED_MODE) {
-    return createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath, modelIds, network: requestedNetwork, facilitatorUrl, facilitator, revision, validateBody, normalizeModelIds });
+    return createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath, modelIds, network: requestedNetwork, facilitatorUrl, facilitator, revision, l402, validateBody, normalizeModelIds });
   }
   const policy = NETWORK_POLICIES[requestedNetwork];
   if (!policy || (facilitatorUrl !== undefined && facilitatorUrl !== policy.facilitatorUrl)) throw new Error('Unsupported or mismatched payment-network policy');
@@ -407,8 +408,20 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (!policy || config.facilitatorUrl !== policy.facilitatorUrl || !priceOk) throw new Error('Payment policy mismatch');
     port = policy.port;
   }
-  const { app } = await createApp({ ...config, upstreamKey: process.env.UPSTREAM_KEY, dbPath: process.env.DB_PATH || '.state/payments.sqlite', revision: process.env.BUILD_SHA || 'development' });
-  const server = app.listen(port, '127.0.0.1', () => console.log(JSON.stringify({ listening: `127.0.0.1:${port}`, network: config.network, paymentMode: config.paymentMode ?? 'legacy-exact-or-upto' })));
+  // The Lightning rail is enabled only when the deployment names an issuer module:
+  // the module must export createIssuer() (and priceProvider()), and nothing about
+  // the x402 rail changes when it is absent. Deliberately not defaulted to the PoC
+  // constant — a stale hard-coded BTC price must never ship by accident.
+  let l402;
+  if (config.l402IssuerModule) {
+    const mod = await import(new URL(config.l402IssuerModule, import.meta.url).href);
+    if (typeof mod.createIssuer !== 'function' || typeof mod.priceProvider !== 'function') throw new Error('The L402 issuer module must export createIssuer() and priceProvider()');
+    l402 = { issuer: await mod.createIssuer({ revision: process.env.BUILD_SHA || 'development' }), priceProvider: mod.priceProvider, minSats: config.l402MinSats, issuerTimeoutMs: config.l402IssuerTimeoutMs };
+  } else if (config.paymentMode === POSTPRICED_MODE) {
+    console.log(JSON.stringify({ l402: 'disabled (no l402IssuerModule configured)' }));
+  }
+  const { app } = await createApp({ ...config, l402, upstreamKey: process.env.UPSTREAM_KEY, dbPath: process.env.DB_PATH || '.state/payments.sqlite', revision: process.env.BUILD_SHA || 'development' });
+  const server = app.listen(port, '127.0.0.1', () => console.log(JSON.stringify({ listening: `127.0.0.1:${port}`, network: config.network, paymentMode: config.paymentMode ?? 'legacy-exact-or-upto', rails: l402 ? ['x402', 'l402'] : ['x402'] })));
   server.requestTimeout = 200000;
   server.headersTimeout = 10000;
 }

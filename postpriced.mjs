@@ -26,6 +26,7 @@ import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getAddress, isAddress } from 'viem';
 import { MAX_AUTHORIZED_ATOMIC, RATES, TARIFF, billUsage, formatAtomic, readUsage, withInvoice } from './metering.mjs';
+import { createL402Rail } from './l402.mjs';
 import { mountMcp } from './mcp.mjs';
 import { mountGatewayChat } from './gateway-chat.mjs';
 
@@ -47,8 +48,12 @@ const limits = { requestBytes: 16384, outputTokens: 512, messages: 16, streaming
 /**
  * Builds the exact-after-answer core. `validateBody`/`normalizeModelIds` are the
  * shared server.mjs validators passed in by createApp (no import cycle).
+ *
+ * `l402` (optional) = `{ issuer, priceProvider, minSats?, invoiceTtlMs? }` turns on
+ * the Lightning rail in addition to x402. Omitted, everything below behaves exactly
+ * as before.
  */
-export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath = '.state/postpriced.sqlite', modelIds, network, facilitatorUrl = PAYAI_FACILITATOR, facilitator, revision = 'development', validateBody, normalizeModelIds }) {
+export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath = '.state/postpriced.sqlite', modelIds, network, facilitatorUrl = PAYAI_FACILITATOR, facilitator, revision = 'development', l402, validateBody, normalizeModelIds }) {
   if (facilitatorUrl !== PAYAI_FACILITATOR || (network !== undefined && network !== BASE_NETWORK)) throw new Error('Unsupported or mismatched payment-network policy');
   if (!isAddress(sellerAddress) || !upstreamKey || typeof validateBody !== 'function' || typeof normalizeModelIds !== 'function') throw new Error('Seller, private upstream key and shared validators required');
   const publicUrl = new URL(endpoint);
@@ -75,14 +80,20 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     return { scheme: 'exact', network: BASE_NETWORK, amount: priced.amount, asset: priced.asset, payTo: sellerAddress, maxTimeoutSeconds: 600, extra: { ...priced.extra, assetTransferMethod: 'eip3009' } };
   };
   const invoiceUrl = (base, token) => `${base}?invoice=${token}`;
-  const challenge = async (base, model, atomic, token, error = 'payment_required') => {
+  // One 402, both challenges. `l402Challenge` is the Lightning rail's challenge for
+  // the SAME withheld answer and is only present when that rail is enabled; the x402
+  // challenge is byte-for-byte what it was before.
+  const challenge = async (base, model, atomic, token, error = 'payment_required', l402Challenge = null) => {
     const paymentRequired = {
       x402Version: 2,
       resource: { url: invoiceUrl(base, token), description: `mainnet Base LLM; exact ${formatAtomic(atomic)} USDC invoice for the answer already generated and metered from the provider's reported usage (${TARIFF.input_per_million}/M input + ${TARIFF.output_per_million}/M output + ${TARIFF.request_fee} request fee); direct USDC via x402 exact (EIP-3009); no Gateway deposit; keep this private invoice URL for the paid retry`, mimeType: 'application/json' },
       accepts: [await requirementsFor(atomic)],
       model, pricing: { ...TARIFF }, max_cost_usdc: TARIFF.max_authorized_usdc, flow: 'prepare_answer_then_exact_invoice',
     };
-    return { status: 402, headers: { 'PAYMENT-REQUIRED': encodePaymentRequiredHeader(paymentRequired) }, body: { error, ...(model ? { model } : {}) } };
+    return { status: 402, headers: {
+      'PAYMENT-REQUIRED': encodePaymentRequiredHeader(paymentRequired),
+      ...(l402Challenge ? { 'WWW-Authenticate': l402Challenge.header } : {}),
+    }, body: { error, ...(model ? { model } : {}), ...(l402Challenge ? { l402: l402Challenge.body } : {}) } };
   };
   // Non-payable metadata: the exact invoice can only be minted after an answer exists.
   const estimateQuote = (model = pricedModels[0]) => ({
@@ -92,12 +103,6 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     note: 'Non-payable estimate: the exact amount is the metered usage of the answer generated for this request; the payable 402/invoice is returned only after the answer exists.',
   });
   const getPaymentRequired = (url = endpoint, model = pricedModels[0]) => ({ ...estimateQuote(model), x402Version: 2, resource: { url, description: 'non-payable estimate; the exact invoice is returned after the answer is generated and metered', mimeType: 'application/json' }, accepts: [] });
-  const models = { object: 'list', pricing: { ...TARIFF }, data: pricedModels.map(id => ({ id, object: 'model', payment: {
-    protocol: 'x402-v2', scheme: 'exact', network: BASE_NETWORK, asset: BASE_USDC, assetTransferMethod: 'eip3009',
-    facilitator: facilitatorUrl, payTo: sellerAddress, billing: 'actual_tokens_exact_after_answer', unit: 'actual_tokens_and_request',
-    gatewayDepositRequired: false, restrictedPayer: false, restrictedTestnet: false, priceUSDC: TARIFF.request_fee,
-    responseRecoveryHours: 24, pricing: { ...TARIFF },
-  }, limits })) };
   if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(dbPath);
   db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
@@ -115,6 +120,31 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   const setNonce = db.prepare('UPDATE postpriced_nonces SET state=?, receipt=? WHERE nonce=?');
   const prune = () => db.prepare("DELETE FROM postpriced_invoices WHERE state='quoted' AND expires_at<?").run(Date.now());
   let generating = 0;
+
+  // Third rail, in rollout: L402 over Lightning. It shares this journal database
+  // and the SAME withheld answer, and it is only built when an issuer is injected,
+  // so a deployment without one keeps serving exactly the x402 response it did
+  // before. The rail never touches the x402 settlement path below.
+  const rail = l402 ? createL402Rail({
+    db, issuer: l402.issuer, priceProvider: l402.priceProvider,
+    minSats: l402.minSats, invoiceTtlMs: l402.invoiceTtlMs ?? QUOTE_TTL_MS, issuerTimeoutMs: l402.issuerTimeoutMs,
+    endpoint, mcpEndpoint, modelIds: pricedModels, revision,
+  }) : null;
+
+  const models = { object: 'list', pricing: { ...TARIFF }, data: pricedModels.map(id => ({ id, object: 'model', payment: {
+    protocol: 'x402-v2', scheme: 'exact', network: BASE_NETWORK, asset: BASE_USDC, assetTransferMethod: 'eip3009',
+    facilitator: facilitatorUrl, payTo: sellerAddress, billing: 'actual_tokens_exact_after_answer', unit: 'actual_tokens_and_request',
+    gatewayDepositRequired: false, restrictedPayer: false, restrictedTestnet: false, priceUSDC: TARIFF.request_fee,
+    responseRecoveryHours: 24, pricing: { ...TARIFF },
+    // Third rail, in rollout: the same withheld answer can also be paid in sats.
+    ...(rail ? { l402: {
+      protocol: 'L402', scheme: 'bolt11', unit: 'sats', settleMode: rail.settleMode, minSats: rail.minSats,
+      billing: 'actual_tokens_exact_after_answer', inRollout: true, pricing: rail.pricing,
+      challenge: 'WWW-Authenticate: L402 macaroon="<token>", invoice="<bolt11>"',
+      authorization: 'Authorization: L402 <token>:<preimage>',
+      note: 'The preimage of the issued BOLT11 is the payment proof; no node RPC and no router account are involved.',
+    } } : {}),
+  }, limits })) };
 
   const failure = (status, error, requestId, headers = {}) => ({ status, headers, body: { error, ...(requestId ? { requestId } : {}) } });
   const invoiceOf = (row, replay) => ({
@@ -150,7 +180,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
       const existing = byKey.get(keyHash, requestHash);
       if (existing) {
         if (existing.state === 'completed' && existing.receipt) return success(existing, true);
-        if (existing.state === 'quoted' && existing.expires_at > Date.now()) return challenge(base, existing.model, existing.atomic, existing.token);
+        if (existing.state === 'quoted' && existing.expires_at > Date.now()) return challenge(base, existing.model, existing.atomic, existing.token, 'payment_required', rail?.challengeFor(existing.token) ?? null);
         if (existing.state === 'settlement_unknown') return failure(503, 'Settlement outcome unknown for this Idempotency-Key; do not pay again', existing.request_id);
         return failure(409, 'This Idempotency-Key already produced an answer; reuse its private invoice URL or wait for it to expire', existing.request_id);
       }
@@ -173,7 +203,11 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
       if (atomic > CEILING) return failure(502, `Reported usage bills ${formatAtomic(atomic)} USDC, above the ${TARIFF.max_authorized_usdc} USDC ceiling; nothing was charged`, requestId);
       const token = randomBytes(24).toString('hex');
       insertInvoice.run(token, hash(token), requestId, requestHash, keyHash, body.model, JSON.stringify(completion), JSON.stringify(usage), atomic.toString(), 'quoted', Date.now() + QUOTE_TTL_MS);
-      return challenge(base, body.model, atomic.toString(), token);
+      // Same answer, second rail: issue the L402 invoice for the bytes we just
+      // metered. A rail that cannot issue (no issuer, no price, issuer down) simply
+      // leaves the x402 challenge in place instead of failing the prepared answer.
+      const l402Challenge = rail ? await rail.issueFor({ base, model: body.model, atomic: atomic.toString(), usage, completion, requestId, requestHash, keyHash, x402Token: token }) : null;
+      return challenge(base, body.model, atomic.toString(), token, 'payment_required', l402Challenge);
     } finally { generating--; }
   }
 
@@ -258,7 +292,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     return success(byToken.get(tokenHash), false);
   }
 
-  async function executePaid({ body: input, paymentHeader, resourceUrl = endpoint, idempotencyKey }) {
+  async function executePaid({ body: input, paymentHeader, l402Header, resourceUrl = endpoint, idempotencyKey }) {
     let body;
     try {
       body = validateBody(input, pricedModels);
@@ -267,6 +301,15 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     } catch (error) { return failure(400, error.message); }
     const requestHash = hash(JSON.stringify(body));
     const keyHash = idempotencyKey ? hash(idempotencyKey) : null;
+    // Rail negotiation is by header presence and nothing else. An `Authorization`
+    // that merely claims L402 is answered by the L402 rail (including its
+    // rejections); any other Authorization is ignored, so a stray Bearer token
+    // still gets the ordinary challenge instead of a rejected payment.
+    if (typeof l402Header === 'string' && /^L402(?:\s|$)/i.test(l402Header.trim())) {
+      if (!rail) return failure(400, 'The L402 rail is not enabled on this deployment');
+      if (l402Header.length > 4096) return failure(402, 'invalid_l402');
+      return rail.settlePaid(l402Header, requestHash, keyHash);
+    }
     return paymentHeader ? settlePaid(paymentHeader, requestHash, keyHash) : prepareUnpaid(body, requestHash, resourceUrl, keyHash);
   }
 
@@ -276,7 +319,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   app.set('strict routing', true);
   app.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
   app.use(express.json({ limit: '20kb', strict: true }));
-  app.get('/healthz', (_req, res) => res.json({ status: 'ok', revision, network: BASE_NETWORK, mode: POSTPRICED_MODE }));
+  app.get('/healthz', (_req, res) => res.json({ status: 'ok', revision, network: BASE_NETWORK, mode: POSTPRICED_MODE, rails: rail ? ['x402', 'l402'] : ['x402'] }));
   app.get('/v1/models', (_req, res) => res.json(models));
   app.use((_req, res, next) => {
     res.set('Link', '<https://router.paymentrequired.com/openapi.json>; rel="service-desc"; type="application/vnd.oai.openapi+json", <https://router.paymentrequired.com/docs>; rel="service-doc"');
@@ -287,10 +330,10 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   app.get(['/docs', '/docs/'], (_req, res) => res.sendFile('docs.html', { root: publicRoot }));
   mountGatewayChat(app, { db, sellerAddress, upstreamKey, upstreamUrl: upstream.href, modelIds: pricedModels, validateBody });
   app.post(PATH, async (req, res) => {
-    const result = await executePaid({ body: req.body, paymentHeader: req.get('PAYMENT-SIGNATURE'), idempotencyKey: req.get('Idempotency-Key') });
+    const result = await executePaid({ body: req.body, paymentHeader: req.get('PAYMENT-SIGNATURE'), l402Header: req.get('Authorization'), idempotencyKey: req.get('Idempotency-Key') });
     res.status(result.status).set(result.headers).send(result.body);
   });
-  const core = { app, db, executePaid, getPaymentRequired, estimateQuote, models, mcpEndpoint, modelIds: pricedModels, pricing: { ...TARIFF }, limits, paymentMode: POSTPRICED_MODE, network: BASE_NETWORK, asset: BASE_USDC, facilitatorUrl };
+  const core = { app, db, executePaid, getPaymentRequired, estimateQuote, models, mcpEndpoint, modelIds: pricedModels, pricing: { ...TARIFF }, limits, paymentMode: POSTPRICED_MODE, network: BASE_NETWORK, asset: BASE_USDC, facilitatorUrl, l402: rail };
   mountMcp(app, core);
   app.use(express.static(fileURLToPath(new URL('./public', import.meta.url)), { dotfiles: 'deny', index: 'index.html', maxAge: 0 }));
   app.use((_req, res) => res.status(404).json({ error: 'Not found' }));

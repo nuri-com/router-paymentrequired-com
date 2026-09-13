@@ -1,7 +1,10 @@
-# Payments: the honest two-rail contract
+# Payments: the honest rail contract
 
-One service, two ways to pay, one charge per answer. This is the payment
-contract as the code enforces it (`postpriced.mjs`, `gateway-chat.mjs`,
+One service, three ways to pay, one charge per answer. Rails A and B are
+live. Rail C (L402 over Lightning) is wired end to end and fully covered by
+the fixture suite, but it runs against a **stub issuer**: no Lightning node
+is connected and no sats have moved. This is the payment contract as the
+code enforces it (`postpriced.mjs`, `l402.mjs`, `gateway-chat.mjs`,
 `metering.mjs`, `mcp.mjs`) plus the live facts already verified for this
 wave. Where a number is an authorization limit rather than a price, it
 says so.
@@ -20,8 +23,12 @@ detail: [ARCHITECTURE.md](ARCHITECTURE.md).
 - **Rail B, Circle Gateway.** A flat **0.010000 USDC** per completed
   answer, multi-network, from a funded Circle Gateway balance. Fixed
   price, no token counting.
-- Neither rail ever charges twice for the same answer, and neither rail
-  needs a router account.
+- **Rail C, L402 over Lightning (in rollout).** The same metered answer,
+  paid in sats. The `402` carries a BOLT11 invoice next to the x402
+  requirement, and the invoice's preimage is the payment proof — no node
+  call, no account, no waiting.
+- No rail ever charges twice for the same answer, and no rail needs a
+  router account.
 
 ## Rail A — direct wallet, actual tokens
 
@@ -180,7 +187,147 @@ seller level, and the rail has fixture coverage, but paid per-network
 runs have not all been executed. Only transaction-backed runs are
 published as proof.
 
-## One answer, one charge — the rules both rails share
+## Rail C — L402 (Lightning), in rollout
+
+| Item | Value |
+| --- | --- |
+| Path | `POST /v1/chat/completions`, and the paid MCP `chat` tool |
+| Network | Lightning — whatever the configured issuer serves |
+| Unit | sats |
+| Challenge | `WWW-Authenticate: L402 macaroon="<48 hex>", invoice="<bolt11>"` |
+| Paid | `Authorization: L402 <48 hex macaroon>:<64 hex preimage>` |
+| MCP paid field | `params._meta["l402/authorization"]` = `"<macaroon>:<preimage>"` |
+| Price source | an injected `priceProvider`, never a baked-in rate |
+| Status | implemented and fixture-tested; **stub issuer, no node, no sats moved** |
+
+### What one paid answer looks like
+
+1. The caller sends the bounded text request with no payment at all. The
+   answer is written against private loopback inference and the token usage
+   the provider reported is metered — the same generation, the same tariff
+   and the same withheld answer as rail A.
+2. The metered atomic-USDC amount is converted to sats (below) and a BOLT11
+   invoice is requested from the injected issuer for exactly that amount.
+3. The single `402` carries **both** challenges: the x402 `PAYMENT-REQUIRED`
+   header and `WWW-Authenticate: L402 ...`, with the same invoice repeated in
+   the body as `l402: { macaroon, invoice, payment_hash, amount_sats, ... }`.
+   Pick either rail; the answer stays withheld either way.
+4. The payer pays the invoice with any Lightning wallet and learns the
+   preimage. They repeat the identical request with
+   `Authorization: L402 <macaroon>:<preimage>`.
+5. The service checks `sha256(preimage)` against the `payment_hash` of the
+   invoice it issued and that the macaroon selects an open quote in the
+   journal. **Possession of the preimage is the payment proof**: no node RPC,
+   no polling, no invoice-status lookup in the hot path.
+6. The answer is released with its L402 receipt. Presenting the same proof
+   again returns the same answer with `X-Charged-Sats: 0`.
+
+### Sats conversion, honestly
+
+The metered amount is USDC, and it stays atomic USDC in the journal. Only the
+conversion to sats is rail C's own step:
+
+```text
+sats = ceil( atomic_usdc * 1e8 / round(usd_per_btc * 1e6) )
+```
+
+It is integer arithmetic and always rounds **up**, so rounding can never put
+the invoice below the metered value. The price comes from a `priceProvider`
+injected as a plain async function, so a cached HTTP oracle or a signed price
+feed has the same shape to the rail as the PoC constant. The ticker of record
+is stored on every row and every receipt as `usd_per_btc` + `price_source`,
+so a mispriced invoice stays identifiable afterwards.
+
+The PoC ships one hard-coded constant (100,000 USD/BTC, source
+`static-poc-constant-not-a-market-price`) so the whole state machine can be
+tested offline with zero network calls. It is **not a market price**, and it
+must be replaced before any real deployment: `server.mjs` refuses to enable
+rail C unless the issuer module also exports a real `priceProvider`, so the
+constant cannot reach a deployment by accident.
+
+`minSats` (default 1) is the smallest invoice a deployment will issue — raise
+it to match a corridor minimum, and say so, because the metered amount can
+then sit below the invoice amount. No overpay-credit scheme is implemented:
+overpayment is simply not modelled.
+
+### State machine
+
+The same four states as rail A, in two new tables (`l402_invoices`,
+`l402_preimages`) in the same SQLite journal. No x402 row is rewritten except
+through the one cross-rail rule below.
+
+| State | Where | Meaning | What the next attempt does |
+| --- | --- | --- | --- |
+| `quoted` | `l402_invoices` | answer withheld, invoice issued, payable | releases the answer |
+| `settlement_unknown` | `l402_invoices` | quote claimed; completion not yet written | `503`, never auto-resettled |
+| `settling` | `l402_preimages` | a preimage is claimed, completion not written | `409`, never a second charge |
+| `completed` | both | answer released, receipt stored | replay, `X-Charged-Sats: 0` |
+
+Rail A writes its "a settlement may have happened" marker into the invoice row
+itself, and rail C does the same: a claimed Lightning quote becomes
+`settlement_unknown` until the receipt is stored, so a crash mid-release can
+never be mistaken for an unpaid invoice.
+
+The preimage row is the single-use claim: quote and preimage are claimed in
+one `BEGIN IMMEDIATE` transaction with the expiry rechecked, and the
+`settlement_unknown` marker is written before anything that could outlive the
+process. Identical preimages racing each other therefore settle once, and a
+rejected proof consumes nothing.
+
+Rail C failures: `400` when the rail is not enabled on the deployment,
+`402 invalid_l402` (unknown macaroon, malformed header, oversized proof),
+`402 invalid_preimage`, `402 invoice_not_settled`, `409` for expired / already
+delivered / already pending, `429` for the caps, `503` for an unknown outcome.
+A `402` that is not the plain challenge carries no new payment requirement, so
+repeating it cannot settle anything.
+
+### Issuer interface — the swap-in point
+
+Rail C owns no keys, no node connection and no money. Everything
+Lightning-specific sits behind one injected object:
+
+```js
+const issuer = {
+  settleMode: 'hold' | 'direct',
+  async createInvoice({ amountSats, memo }) {
+    return { bolt11, paymentHash, expiresAt };
+  },
+  async checkInvoice?(paymentHash) {                 // optional; off in the PoC
+    return { settled: true } | { settled: false, errorReason };
+  },
+};
+```
+
+- `bolt11` must be a well-formed invoice string for `amountSats`,
+  `paymentHash` is 64 hex characters, `expiresAt` is epoch milliseconds.
+- `settleMode` is carried verbatim into every invoice and receipt. `hold`
+  means the receive side holds the value until it is claimed; `direct` means
+  it settles on payment.
+- `checkInvoice` is optional and **unused by the PoC**: with it absent,
+  release is pure preimage verification with zero issuer calls in the hot
+  path. An issuer that genuinely needs server-side confirmation can expose it
+  and the rail will confirm before releasing — a throw there becomes
+  `settlement_unknown` (never retried), a definite "not settled" becomes
+  `402 invoice_not_settled`.
+- The rail trusts the issuer's returned `paymentHash`. The precise contract is
+  `sha256(bytes-from-hex(preimage)) === paymentHash`; a stricter issuer should
+  re-derive that hash from its own BOLT11 rather than trust the caller.
+- Both `createInvoice` and `priceProvider` are bounded by `issuerTimeoutMs`
+  (default 15 s). A timeout is treated exactly like an unavailable issuer, so a
+  hung node can never hold one of the two generation slots open.
+
+`l402-issuer-stub.mjs` implements exactly this interface for the tests: fake
+BOLT11 strings, deterministic preimages and a genuinely matching `sha256`
+payment hash, so the tests exercise real hashing rather than a shortcut. The
+real receive side (our Arkade wallet) drops in behind the same object with no
+change to `l402.mjs`.
+
+A deployment enables rail C by naming an issuer module in its config
+(`l402IssuerModule`) that exports `createIssuer()` and a real
+`priceProvider()`. With no module configured the service serves exactly the
+x402 response it served before, and `/healthz` reports `rails: ["x402"]`.
+
+## One answer, one charge — the rules the rails share
 
 - The paid answer, its exact amount and its receipt are stored before
   release, so a retry can return the same thing without a second
@@ -191,9 +338,15 @@ published as proof.
   settlement can succeed while delivery fails. What you get instead is a
   retained answer plus the exact on-chain receipt, which makes manual
   reconciliation possible rather than blind re-payment.
-- Both rails live in the same app and share the SQLite journal, so a
-  buyer who discovers a model through the free catalog cannot be charged
-  twice by mixing interfaces: only one settlement path exists.
+- Rail A and rail C share the journal and the withheld answer of one unpaid
+  call, so a buyer who cannot decide which rail to use still cannot buy the
+  same answer twice: whichever rail settles first retires the other rail's
+  invoice for that answer, and the second rail answers `409` instead of
+  charging. Rail B is a separate endpoint with its own middleware and its own
+  settlement path.
+- Both rails in the shared journal live in the same app, so a buyer who
+  discovers a model through the free catalog sees the identical answer and the
+  identical amount on either rail.
 
 ## Provider economics: cost private, tariff public
 
@@ -244,6 +397,9 @@ not free:
 - Rail A: at most 2 concurrent generations, at most 8 outstanding unpaid
   invoices (in-flight reservations included), unpaid invoices expire
   after 10 minutes.
+- Rail C: exactly the same generation and the same caps, because it is the
+  same response — one unpaid call produces one answer and one invoice per
+  rail, so 8 outstanding invoices means at most 8 withheld answers.
 - Rail B: at most 2 concurrent upstream calls with an 8-deep queue, and
   no alternative paid fallback provider.
 - Rail B does no model work at all before the payment is verified.
@@ -274,8 +430,10 @@ One further paid turn in `public/text-only-proof.json`:
 `subs/gpt-6-astra`, 634 in + 581 out, `0.004377` USDC, tx
 `0xdd4d9898e25ac6cb739d46b6033a76ae42faccf2db39674f7596580724858384`.
 
-Local fixture suite: 129/129 (`npm test`). Fixtures and live payments
-are separate things and are never mixed in a claim.
+Local fixture suite: 156 → **179/179** (`npm test`), of which 23 are the rail
+C state-machine tests. Fixtures and live payments are separate things and are
+never mixed in a claim. No rail C payment is published as proof: none has
+happened.
 
 ## Not built yet
 
@@ -285,8 +443,11 @@ are separate things and are never mixed in a claim.
   option coverage.
 - `upto` / Permit2 authorization-before-generation stays retired and
   regression-tested only.
-- L402 / Lightning is a later milestone with its own invoices and
-  payment proofs, not a third rail today.
+- Rail C / L402 has **no live payment proof**: it is implemented and tested
+  against the stub issuer only. No Lightning node is connected, no sats have
+  moved, our Arkade wallet's receive corridor is not wired in yet, and the
+  price feed is still a labelled PoC constant. It is a third rail in rollout,
+  not a third rail being sold.
 - No router account, no prepaid balance and no custody are planned or
   implemented.
 

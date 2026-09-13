@@ -42,6 +42,15 @@ const paymentRequiredSchema = z.object({
   resource: z.object({ url: z.string().url() }).passthrough(),
   accepts: z.array(acceptSchema).min(1),
 }).passthrough();
+// The L402 (Lightning) challenge travels in the same 402 as the x402 one when the
+// rail is enabled: an opaque 48-hex macaroon token plus a BOLT11 invoice for the
+// metered answer. Paying it and retrying with the preimage is the whole protocol.
+const l402Schema = z.object({
+  protocol: z.string().optional(), scheme: z.string().optional(), unit: z.string().optional(),
+  macaroon: z.string().optional(), invoice: z.string().optional(), payment_hash: z.string().optional(),
+  amount_sats: z.number().int().optional(), amount_usdc: z.string().optional(), settle_mode: z.string().optional(),
+}).passthrough();
+
 // The free `quote` tool may return either a payable PaymentRequired (legacy) or a
 // non-payable estimate (exact-after-answer, which has no `accepts` until the answer
 // exists). One generic object schema admits both; every field is optional.
@@ -53,6 +62,7 @@ const quoteOutputSchema = z.object({
   pricing: z.object({}).passthrough().optional(),
   max_cost_usdc: z.string().optional(),
   flow: z.string().optional(),
+  l402: l402Schema.optional(),
 }).passthrough();
 
 // A tool that can return structuredContent MUST declare an outputSchema that
@@ -67,6 +77,7 @@ const paidOutputSchema = z.object({
   x402Version: paymentRequiredSchema.shape.x402Version.optional(),
   resource: paymentRequiredSchema.shape.resource.optional(),
   accepts: paymentRequiredSchema.shape.accepts.optional(),
+  l402: l402Schema.optional(),
 }).passthrough();
 
 const modelListSchema = z.object({
@@ -103,6 +114,9 @@ export function createMcpServer(core) {
   try { new URL(core.mcpEndpoint); } catch { throw new Error('createMcpServer requires an absolute core.mcpEndpoint'); }
   const resourceUrl = createToolResourceUrl(PAID_TOOL, core.mcpEndpoint);
 
+  const l402Text = core.l402
+    ? ' The same isError quote also carries an L402 (Lightning) challenge for the identical answer: pay the BOLT11 invoice, then repeat the identical call with _meta["l402/authorization"] = "<macaroon>:<preimage>" (the "L402 " prefix is optional here).'
+    : '';
   const chatInputSchema = z.object({
     model: modelSchema.optional(),
     messages: z.array(z.object({
@@ -138,7 +152,7 @@ export function createMcpServer(core) {
 
   server.registerTool(PAID_TOOL, {
     title: 'Paid chat completion',
-    description: `Paid: ${priceText} for the selected model (default ${priced.id}). Text-only messages (${limits.messages} max), ${limits.outputTokens} output tokens max, ${limits.requestBytes} input bytes max, no streaming. Call with no _meta["x402/payment"] to receive the PaymentRequired quote as an isError result; repeat the identical call with _meta["x402/payment"] = PaymentPayload. Pass request_id to make retries idempotent: the same request_id returns the same answer and receipt with X-Charged-USDC 0 and no second settlement.`,
+    description: `Paid: ${priceText} for the selected model (default ${priced.id}). Text-only messages (${limits.messages} max), ${limits.outputTokens} output tokens max, ${limits.requestBytes} input bytes max, no streaming. Call with no _meta["x402/payment"] to receive the PaymentRequired quote as an isError result; repeat the identical call with _meta["x402/payment"] = PaymentPayload.${l402Text} Pass request_id to make retries idempotent: the same request_id returns the same answer and receipt with X-Charged-USDC 0 and no second settlement.`,
     inputSchema: chatInputSchema,
     outputSchema: paidOutputSchema,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -148,14 +162,22 @@ export function createMcpServer(core) {
     const bytes = Buffer.byteLength(JSON.stringify(body));
     if (bytes > limits.requestBytes) return errorResult(`Request is ${bytes} bytes; the priced limit is ${limits.requestBytes} bytes. No payment was settled.`);
     const payment = extractPaymentFromMeta(extra);
+    // The Lightning proof rides in its own _meta key: `L402 <token>:<preimage>`, or
+    // the bare `<token>:<preimage>` (normalized to the header form the core speaks).
+    const rawL402 = extra?._meta?.['l402/authorization'];
+    const l402Header = typeof rawL402 === 'string' && rawL402.trim().length
+      ? (/^L402(?:\s|$)/i.test(rawL402.trim()) ? rawL402.trim() : `L402 ${rawL402.trim()}`)
+      : undefined;
     // Always delegate to the shared core. With no payment it returns the native
-    // PaymentRequired; in the exact-after-answer mode that call also prepares the
-    // bounded answer and quotes the ACTUAL metered amount, so the retry below must
-    // carry the private invoice URL the challenge returned. With a payment it goes
+    // PaymentRequired (plus the L402 challenge when that rail is enabled); in the
+    // exact-after-answer mode that call also prepares the bounded answer and quotes
+    // the ACTUAL metered amount, so the retry below must carry the private invoice
+    // URL or the L402 macaroon the challenge returned. With a payment it goes
     // through the one settlement path and can never settle twice.
     const result = await core.executePaid({
       body,
       paymentHeader: payment ? encodePaymentSignatureHeader(payment) : undefined,
+      l402Header,
       resourceUrl,
       idempotencyKey: args.request_id,
     });
@@ -203,10 +225,14 @@ function toToolResult(result) {
   if (status === 200) return settledResult(headers, body);
   if (status === 402 && headers['PAYMENT-REQUIRED']) {
     const decoded = decodePaymentRequiredHeader(headers['PAYMENT-REQUIRED']);
-    const error = typeof body === 'object' && body !== null ? body.error : undefined;
+    const record = typeof body === 'object' && body !== null ? body : {};
+    // The L402 (Lightning) challenge is part of the SAME 402 and describes the SAME
+    // withheld answer, so it is attached next to the x402 requirement rather than
+    // being a second payment protocol to negotiate.
+    const challenge = record.l402 ? { ...decoded, l402: record.l402 } : decoded;
     // The plain "pay me" challenge is returned verbatim (legacy zero-signature shape
     // unchanged); an informative reason is only attached when there is one.
-    return paymentRequiredResult(error && error !== 'payment_required' ? { ...decoded, error } : decoded);
+    return paymentRequiredResult(record.error && record.error !== 'payment_required' ? { ...challenge, error: record.error } : challenge);
   }
   // Every other failure is reported as an informative tool error with no new
   // payment requirement, so an x402 client cannot settle by retrying it.
@@ -232,9 +258,17 @@ function settledResult(headers, body) {
   // charged for THIS call (0 for a cached/idempotent replay, never a second charge)
   // and the request id that recovers it. The itemised invoice stays in
   // structuredContent, where a replay keeps the original usage and amount.
-  if (headers['X-Charged-USDC'] !== undefined || headers['X-Request-ID'] !== undefined) {
+  if (headers['X-Charged-USDC'] !== undefined || (headers['X-Request-ID'] !== undefined && headers['X-Charged-Sats'] === undefined)) {
     toolResult._meta = { ...(toolResult._meta ?? {}), 'x402/billing': {
       chargedUSDC: headers['X-Charged-USDC'] ?? null,
+      requestId: headers['X-Request-ID'] ?? null,
+    } };
+  }
+  // The Lightning variant of the same billing note: sats charged for THIS call
+  // (0 for a paid replay), never a second invoice.
+  if (headers['X-Charged-Sats'] !== undefined) {
+    toolResult._meta = { ...(toolResult._meta ?? {}), 'l402/billing': {
+      chargedSats: headers['X-Charged-Sats'],
       requestId: headers['X-Request-ID'] ?? null,
     } };
   }

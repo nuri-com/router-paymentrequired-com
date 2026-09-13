@@ -24,10 +24,10 @@ hostname of this x402 + LLM router service. `402.` was the first hostname
 and stays as an alias of the same service. Later services and MCPs get
 their own subdomains.
 
-## Two payment rails
+## Payment rails
 
 Pick one rail per request. They never both charge, and the same service
-origin serves both.
+origin serves both live rails.
 
 **Rail A — direct wallet, actual tokens.**
 Base mainnet USDC (`eip155:8453`, USDC
@@ -47,6 +47,15 @@ needs a funded Gateway balance on a network that Circle actually
 publishes for Gateway-batched USDC (the live 402 challenge lists them;
 the service hard-codes no network list). Same text limits, requested
 `max_tokens` 1–128, default 64.
+
+**Rail C — L402 over Lightning, in rollout.**
+The same metered answer as rail A, priced in sats. The same `402`
+carries a BOLT11 invoice next to the x402 requirement
+(`WWW-Authenticate: L402 macaroon="…", invoice="…"`), and the invoice's
+preimage — presented as `Authorization: L402 <token>:<preimage>` — is
+the whole payment proof. No node call, no account, no waiting. It is
+implemented and fixture-tested end to end, but it currently runs against
+a stub issuer: no Lightning node is connected and no sats have moved.
 
 Full contract, recovery rules and failure semantics:
 [docs/PAYMENTS.md](docs/PAYMENTS.md).
@@ -72,11 +81,18 @@ Paid:
 
 - `POST /v1/chat/completions` — rail A over HTTP. Sign the returned
   exact invoice (HTTP `402` carries it in `PAYMENT-REQUIRED`) and repeat
-  the identical call with `PAYMENT-SIGNATURE`.
+  the identical call with `PAYMENT-SIGNATURE`. Where rail C is enabled,
+  the same `402` also carries a BOLT11 invoice in `WWW-Authenticate`
+  (`L402 macaroon="…", invoice="…"`); pay it with any Lightning wallet
+  and repeat the identical call with `Authorization: L402
+  <token>:<preimage>` instead. Either way the answer is the same one.
 - `POST /mcp` — native Streamable HTTP MCP, JSON responses, POST only.
   Tools: `list_models` (free), `quote` (free, non-payable estimate),
   `chat` (paid). Payment travels inside the tool call as
-  `params._meta["x402/payment"]`. Registering the server pays nothing.
+  `params._meta["x402/payment"]`, or over Lightning as
+  `params._meta["l402/authorization"] = "<token>:<preimage>"`. Calling an
+  unpaid `chat` returns both challenges when rail C is enabled.
+  Registering the server pays nothing.
 - `POST /v1/gateway/chat/completions` — rail B, fixed 0.010000 USDC.
 
 An ordinary OpenAI or MCP client still needs something that can sign an
@@ -110,8 +126,9 @@ x402 payment; changing a `base_url` alone does not add payment handling.
   `4116d99f49675e5fe8994a18c4215e959edf3deb`.
 - One further paid turn, `public/text-only-proof.json`: 0.004377 USDC,
   634 input + 581 output tokens.
-- Test suite: **129/129** (`npm test`), fixture-only — no wallet, no
-  money, no real inference. Verified on this branch's base, Node 22.22.3.
+- Test suite: **179/179** (`npm test`), fixture-only — no wallet, no
+  money, no real inference, no Lightning node. Verified on this branch's
+  base, Node 22.22.3. 23 of those tests are the L402 rail's state machine.
 
 ## Honest limits
 
@@ -128,6 +145,10 @@ x402 payment; changing a `base_url` alone does not add payment handling.
 - Rail B is verified as a seller product and by fixture tests; paid
   per-network runs are not all executed, and only transaction-backed runs
   are published as payment proof.
+- Rail C (L402) is implemented and fixture-tested, but against a **stub
+  issuer**: no Lightning node, no sats, no live payment proof, and its
+  USDC→sats price is a labelled PoC constant until a real price feed is
+  wired in. It is in rollout, not on sale.
 - Legacy canaries are preserved but isolated: `llm-x402` (Base Sepolia
   Gateway, loopback 8402) and `llm-x402-mainnet` (payer-restricted
   Polygon Gateway, loopback 8403) still exist and are not part of this
