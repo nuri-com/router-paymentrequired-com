@@ -6,185 +6,30 @@
 <title>LLM Wallet Router — Bring a wallet. Get an answer.</title>
 <meta name="description" content="A paid LLM router with no account: free model and price discovery over HTTP and MCP, paid chat billed from your own wallet with x402 v2 on Base USDC.">
 <meta name="color-scheme" content="light">
-<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="data:,">
 <link rel="alternate" type="text/plain" href="/llms.txt" title="llms.txt">
 <style>
-  :root {
-    --bg: #ffffff;
-    --panel: #f6f9ff;
-    --panel-2: #f2f5fa;
-    --ink: #0d1b2a;
-    --muted: #3f5069;
-    --line: #d9e2ef;
-    --line-strong: #b9c8de;
-    --accent: #1d4ed8;
-    --accent-bg: #eaf1ff;
-    --accent-line: #bfd3ff;
-    --ok-ink: #0b6b45;
-    --ok-bg: #e8f7ef;
-    --ok-line: #b4e2c9;
-    --warn-ink: #7d4a00;
-    --warn-bg: #fff6e5;
-    --warn-line: #f0d59a;
-    --err-ink: #9c2020;
-    --err-bg: #fdeeee;
-    --err-line: #f2c4c4;
-    --radius: 14px;
-    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
-  }
-  * { box-sizing: border-box; }
-  html { font-size: 18px; }
-  body {
-    margin: 0;
-    background: var(--bg);
-    color: var(--ink);
-    font: 18px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-    -webkit-text-size-adjust: 100%;
-  }
-  .wrap { width: 100%; max-width: 1040px; margin: 0 auto; padding: 0 20px; }
-  .wrap > * { min-width: 0; }
+*{box-sizing:border-box;font-size:inherit;color:inherit;overflow-wrap:anywhere}html{background:#fff;color:#000}body{margin:0 auto;max-width:76ch;padding:24px clamp(16px,4vw,40px);font:18px/1.6 system-ui,sans-serif}h1{font-size:28px}h2{font-size:23px}h1,h2,h3{line-height:1.25}p,pre,ul,ol,section,article{margin-block:1em}a,button{color:#000;text-decoration:underline}button,input,textarea,select{font:inherit}button{background:none;border:0;padding:0;cursor:pointer}a:focus-visible,button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid #000;outline-offset:3px}pre,code{white-space:pre-wrap;font-family:ui-monospace,monospace}pre{max-width:100%}.grid,.price-grid,.kv-row{display:block}.copy-status{font-size:18px}[hidden]{display:none!important}
+/* Existing metadata rows need explicit text separators. */
+header,footer,.hero{margin-block:2rem}
+nav a,.foot-links a{margin-right:.8em}
+.cta-row,.ep-head,.model-head{display:flex;flex-wrap:wrap;gap:.5rem 1rem;align-items:baseline}
+.card,.ep,.model-card,.proof-card{margin-block:1.5rem}
+.kv-k::after,.price-cell .k::after{content:": "}
+.price-cell .u::before{content:" "}
+.kv-k,.model-id,.price-cell .v{font-weight:600}
+.copy-status{display:block;white-space:pre-wrap}
+.url-row{display:block;margin-block:.5rem}
+button{min-height:44px;text-align:left}
+.foot-links{list-style:none;padding:0;display:flex;flex-wrap:wrap;gap:.5rem}
 
-  /* ---------- header ---------- */
-  header.site {
-    border-bottom: 1px solid var(--line);
-    background: var(--bg);
-    position: sticky; top: 0; z-index: 20;
-  }
-  .bar { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 14px 20px; max-width: 1040px; margin: 0 auto; flex-wrap: wrap; }
-  .brand { display: flex; align-items: center; gap: 11px; font-weight: 700; letter-spacing: -0.01em; font-size: 18px; }
-  .brand .mark {
-    width: 32px; height: 32px; border-radius: 9px; flex: 0 0 auto;
-    background: linear-gradient(180deg, #ffffff 0%, var(--accent-bg) 100%);
-    border: 1px solid var(--accent-line);
-    display: grid; place-items: center; color: var(--accent); font-size: 18px; font-weight: 700;
-  }
-  nav.top { display: flex; flex-wrap: wrap; gap: 4px 6px; }
-  nav.top a { font-size: 17px; color: var(--muted); text-decoration: none; padding: 6px 10px; border-radius: 999px; }
-  nav.top a:hover, nav.top a:focus-visible { background: var(--panel-2); color: var(--ink); }
-
-  /* ---------- hero ---------- */
-  .hero { padding: 56px 0 34px; }
-  .eyebrow { display: inline-block; font-size: 17px; font-weight: 600; color: var(--accent); background: var(--accent-bg); border: 1px solid var(--accent-line); border-radius: 999px; padding: 5px 14px; margin: 0 0 20px; }
-  h1 { font-size: clamp(2.1rem, 6.2vw, 3.5rem); line-height: 1.08; letter-spacing: -0.03em; margin: 0 0 16px; font-weight: 800; }
-  .lede { font-size: 1.17rem; line-height: 1.6; color: var(--muted); max-width: 44ch; margin: 0 0 26px; }
-  .cta-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
-  .btn {
-    font: inherit; font-size: 1.02rem; font-weight: 650; cursor: pointer; text-decoration: none;
-    border-radius: 999px; padding: 13px 24px; border: 1px solid transparent; display: inline-flex; align-items: center; gap: 9px;
-    line-height: 1.2;
-  }
-  .btn-primary { background: var(--accent); color: #fff; border-color: var(--accent); }
-  .btn-primary:hover { background: #1740b6; }
-  .btn-ghost { background: #fff; color: var(--ink); border-color: var(--line-strong); }
-  .btn-ghost:hover { background: var(--panel-2); }
-  .btn:focus-visible, .copy:focus-visible { outline: 3px solid #9dbaff; outline-offset: 2px; }
-  .mt-note { margin: 18px 0 0; font-size: 17px; color: var(--muted); max-width: 60ch; }
-  .badges { display: flex; flex-wrap: wrap; gap: 9px; margin: 22px 0 0; }
-  .badge { font-size: 17px; font-weight: 600; border-radius: 999px; padding: 5px 13px; border: 1px solid var(--line); background: var(--panel-2); color: var(--muted); }
-  .badge.ok { background: var(--ok-bg); border-color: var(--ok-line); color: var(--ok-ink); }
-  .badge.warn { background: var(--warn-bg); border-color: var(--warn-line); color: var(--warn-ink); }
-  .badge.info { background: var(--accent-bg); border-color: var(--accent-line); color: var(--accent); }
-
-  /* ---------- sections ---------- */
-  section { padding: 44px 0; border-top: 1px solid var(--line); }
-  section:first-of-type { border-top: 0; }
-  h2 { font-size: 1.62rem; line-height: 1.2; letter-spacing: -0.02em; margin: 0 0 10px; font-weight: 750; }
-  h3 { font-size: 1.12rem; margin: 0 0 8px; font-weight: 700; letter-spacing: -0.01em; }
-  p { margin: 0 0 14px; }
-  p.section-lede { color: var(--muted); max-width: 66ch; font-size: 1.02rem; }
-  ul.plain { margin: 0 0 14px; padding-left: 22px; }
-  ul.plain li { margin: 0 0 8px; }
-  a { color: var(--accent); }
-  a:hover { text-decoration-thickness: 2px; }
-
-  .grid { display: grid; gap: 14px; }
-  .grid.cols-2 { grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
-  .grid.cols-4 { grid-template-columns: repeat(auto-fit, minmax(228px, 1fr)); }
-  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px 18px 16px; min-width: 0; }
-  .card.white { background: #fff; }
-  .card .num { font-size: 17px; font-weight: 700; color: var(--accent); margin: 0 0 6px; }
-  .card p { margin: 0; color: var(--muted); font-size: 17px; }
-
-  /* ---------- endpoints / copy ---------- */
-  .ep { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; margin: 0 0 14px; }
-  .ep-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; justify-content: space-between; }
-  .ep-title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
-  .pill { font-size: 17px; font-weight: 700; border-radius: 999px; padding: 3px 11px; border: 1px solid var(--line); background: var(--panel-2); color: var(--muted); }
-  .pill.free { background: var(--ok-bg); border-color: var(--ok-line); color: var(--ok-ink); }
-  .pill.paid { background: var(--warn-bg); border-color: var(--warn-line); color: var(--warn-ink); }
-  .copy { font: inherit; font-size: 17px; font-weight: 600; cursor: pointer; border-radius: 999px; padding: 8px 16px; border: 1px solid var(--accent-line); background: var(--accent-bg); color: var(--accent); }
-  .copy:hover { background: #dde9ff; }
-  .copy-status { display: block; font-size: 17px; color: var(--ok-ink); margin: 8px 0 0; min-height: 0; }
-  .copy-status.bad { color: var(--err-ink); }
-  code, pre, .mono { font-family: var(--mono); font-size: 17px; }
-  /* Inline code in prose wraps at spaces and only breaks inside a token when that
-     token cannot fit a line by itself. Long URLs, hashes and model ids may break
-     anywhere so nothing can overflow the viewport. */
-  code { background: var(--panel-2); border: 1px solid var(--line); border-radius: 7px; padding: 2px 7px; overflow-wrap: break-word; word-break: normal; }
-  code.url-row, pre, pre code, .model-id, .kv-v { overflow-wrap: anywhere; word-break: break-word; }
-  pre {
-    background: var(--panel-2); border: 1px solid var(--line); border-radius: 12px;
-    padding: 13px 15px; margin: 10px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; line-height: 1.5;
-    color: var(--ink);
-  }
-  pre code { background: none; border: 0; padding: 0; }
-  .url-row { display: block; margin: 10px 0 0; }
-  .small-note { font-size: 17px; color: var(--muted); margin: 10px 0 0; }
-
-  /* ---------- status boxes ---------- */
-  .status { border-radius: 12px; padding: 13px 15px; font-size: 17px; margin: 12px 0 0; border: 1px solid var(--line); background: var(--panel-2); color: var(--muted); }
-  .status.ok { background: var(--ok-bg); border-color: var(--ok-line); color: var(--ok-ink); }
-  .status.warn { background: var(--warn-bg); border-color: var(--warn-line); color: var(--warn-ink); }
-  .status.err { background: var(--err-bg); border-color: var(--err-line); color: var(--err-ink); }
-  .status strong { font-weight: 700; }
-
-  /* ---------- data lists ---------- */
-  .kv { margin: 12px 0 0; display: grid; gap: 8px; }
-  .kv-row { display: grid; grid-template-columns: minmax(150px, 240px) minmax(0, 1fr); gap: 4px 14px; align-items: baseline; border-top: 1px dashed var(--line); padding-top: 8px; }
-  .kv-row:first-child { border-top: 0; padding-top: 0; }
-  .kv-k { font-size: 17px; color: var(--muted); font-weight: 600; }
-  .kv-v { font-size: 17px; overflow-wrap: anywhere; word-break: break-word; }
-  .model-card { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; margin: 0 0 14px; }
-  .model-head { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
-  .model-id { font-family: var(--mono); font-size: 17px; font-weight: 650; overflow-wrap: anywhere; word-break: break-word; }
-  .price-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(215px, 1fr)); margin: 14px 0 0; }
-  .price-cell { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; min-width: 0; }
-  .price-cell .k { font-size: 17px; color: var(--muted); font-weight: 600; display: block; margin: 0 0 5px; }
-  .price-cell .v { font-size: 1.22rem; font-weight: 750; letter-spacing: -0.01em; display: block; overflow-wrap: anywhere; }
-  .price-cell .u { font-size: 17px; color: var(--muted); display: block; margin-top: 3px; }
-  .price-cell.hi { border-color: var(--accent-line); background: var(--accent-bg); }
-  .proof-card { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; margin: 0 0 14px; }
-  .proof-answer { margin-top: 12px; }
-
-  .skeleton-note { font-size: 17px; color: var(--muted); }
-  dl.defs { margin: 0; }
-  .inline-list { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; }
-  .inline-list li { font-size: 17px; }
-  .snip-actions { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; margin: 12px 0 0; }
-  .snip-actions .copy-status { margin: 0; }
-
-  /* ---------- footer ---------- */
-  footer.site { border-top: 1px solid var(--line); padding: 34px 0 48px; margin-top: 10px; background: var(--panel); }
-  footer.site p, footer.site li, footer.site a { font-size: 17px; }
-  footer.site .foot-links { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 0 0 14px; padding: 0; list-style: none; }
-  footer.site .fine { color: var(--muted); max-width: 74ch; }
-
-  @media (max-width: 640px) {
-    .hero { padding: 38px 0 26px; }
-    .bar { padding: 12px 20px; }
-    .kv-row { grid-template-columns: minmax(0, 1fr); gap: 2px; }
-    .kv-k { font-size: 17px; }
-  }
-  @media (max-width: 380px) {
-    .btn { padding: 12px 18px; }
-  }
 </style>
 </head>
 <body>
 
 <header class="site">
   <div class="bar">
-    <div class="brand"><span class="mark" aria-hidden="true">◈</span><span>LLM Wallet Router</span></div>
+    <div class="brand"><span>LLM Wallet Router</span></div>
     <nav class="top" aria-label="Sections">
       <a href="#how">How it works</a>
       <a href="#endpoints">Endpoints</a>
@@ -209,11 +54,7 @@
       </div>
       <span class="copy-status" role="status" aria-live="polite"></span>
       <p class="mt-note">No account, no email, no router API key, no prepaid balance, no subscription. An x402-aware client or a wallet-side bridge pays as it calls.</p>
-      <div class="badges">
-        <span class="badge ok">Free: model list &amp; price quote</span>
-        <span class="badge info">Paid: one settlement per completed answer</span>
-        <span class="badge warn">Capped beta — live payment proof not published yet</span>
-      </div>
+
     </div>
 
     <section id="how">
@@ -250,7 +91,7 @@
         </div>
         <code class="url-row" id="ep-http" tabindex="0">/v1/chat/completions</code>
         <span class="copy-status" role="status" aria-live="polite"></span>
-        <p class="small-note">OpenAI-style request body, text only: <code>model</code>, <code>messages</code> (roles <code>system</code>, <code>user</code>, <code>assistant</code>), optional <code>max_tokens</code> and <code>stream</code>. No tools, no images, no <code>n</code>, no other OpenAI options. A call with no payment header costs nothing and returns the x402 requirement (HTTP 402) so you can build the authorization.</p>
+        <p class="small-note">OpenAI-style request body, text only: <code>model</code>, <code>messages</code> (roles <code>system</code>, <code>user</code>, <code>assistant</code>), optional <code>max_tokens</code>; buffered JSON, not live streaming. No tools, no images, no <code>n</code>, no other OpenAI options. An unsigned call prepares the answer privately and returns its actual-token x402 invoice (HTTP 402). Your wallet is not charged until payment; the provider bears the unpaid generation work.</p>
       </div>
 
       <div class="ep">
@@ -301,7 +142,7 @@
 
       <div class="grid cols-2" style="margin-top:20px">
         <div class="card white">
-          <h3>Maximum authorized vs. actual charge</h3>
+          <h3>Client budget vs. actual charge</h3>
           <p>The client budget is <strong>not</strong> the charge. The answer is prepared first, its actual token cost is calculated, and your wallet signs only that exact invoice amount. A bill above the budget is refused, not charged.</p>
         </div>
         <div class="card white">
@@ -317,7 +158,7 @@
       <div class="grid cols-2">
         <div class="card">
           <h3>USDC on Base</h3>
-          <p>A Base mainnet USDC balance in the wallet you call with (<code>eip155:8453</code>, USDC <code>0x8335…2913</code>). No Gateway deposit, no router credit, no prepaid balance.</p>
+          <p>A Base mainnet USDC balance in the wallet you call with (<code>eip155:8453</code>, USDC <code>0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913</code>). No Gateway deposit, no router credit, no prepaid balance.</p>
         </div>
         <div class="card">
           <h3>One x402 authorization per request</h3>
@@ -337,7 +178,7 @@
 
     <section id="setup">
       <h2>Setup</h2>
-      <p class="section-lede">Two endpoints, one of them free. Copy the URL that matches your client.</p>
+      <p class="section-lede">Choose HTTP or MCP. Model and price discovery are free; chat uses x402 payment.</p>
 
       <h3>1 · Read the models and prices (free)</h3>
       <pre id="snip-models" tabindex="0">curl -sS https://x402-direct.46-225-27-102.sslip.io/v1/models</pre>
@@ -384,7 +225,7 @@
 
     <section id="proof">
       <h2>Live payment proof</h2>
-      <p class="section-lede">When the operator publishes verified paid requests, they load from <code>/proof.json</code> on this origin. There is no placeholder data here: if the file is absent, this section says so.</p>
+      <p class="section-lede">Actual model answers, token counts and Base payment receipts from <a href="/proof.json">/proof.json</a>.</p>
       <div class="status" id="proof-status">Checking <code>/proof.json</code>…</div>
       <div id="proof-list"></div>
     </section>
@@ -402,6 +243,7 @@
       <li><a href="/v1/models">/v1/models</a></li>
       <li><a href="/healthz">/healthz</a></li>
       <li><a href="/proof.json">/proof.json</a></li>
+      <li><a href="/text-only-proof.json">Text-only draft: x402 receipt</a></li>
     </ul>
     <p class="fine">LLM Wallet Router — a small, capped beta payment router. This page describes the intended contract and marks anything that is not live yet; it shows no partner logos, no customer counts and no unverified payment claims. No account is created by using it, and this service is not affiliated with any other company.</p>
   </div>
