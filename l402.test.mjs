@@ -441,6 +441,23 @@ test('a private Idempotency-Key re-issues the SAME invoice while unpaid and reco
   assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 1 });
 });
 
+test('cross-rail: the Idempotency-Key recovers an L402-paid answer at zero charge (live-found regression)', async t => {
+  const h = await harness(t);
+  const key = randomUUID();
+  const first = await h.unpaid(MODEL_IDS[0], key);
+  const { preimage } = h.payL402(first.challenge);
+  const paid = await h.send(body(MODEL_IDS[0]), { 'Idempotency-Key': key, Authorization: authorization(first.challenge, preimage) });
+  assert.equal(paid.status, 200);
+  assert.equal(paid.headers.get('X-Charged-Sats'), String(SATS));
+  // Replaying with only the private key (no payment header at all) must return
+  // the answer for free — the twin row is 'rejected' with the delivered marker.
+  const recovered = await h.send(body(MODEL_IDS[0]), { 'Idempotency-Key': key });
+  assert.equal(recovered.status, 200, 'the paid answer is recoverable by its private key');
+  assert.equal(recovered.headers.get('X-Charged-USDC'), '0');
+  assert.equal((await recovered.json()).choices[0].message.content, ANSWER);
+  assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 1 });
+});
+
 test('one answer is sold once: paying in sats retires the x402 twin, and vice versa', async t => {
   const lightning = await harness(t);
   const first = await lightning.unpaid();

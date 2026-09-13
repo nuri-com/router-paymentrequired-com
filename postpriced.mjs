@@ -182,6 +182,13 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
         if (existing.state === 'completed' && existing.receipt) return success(existing, true);
         if (existing.state === 'quoted' && existing.expires_at > Date.now()) return challenge(base, existing.model, existing.atomic, existing.token, 'payment_required', rail?.challengeFor(existing.token) ?? null);
         if (existing.state === 'settlement_unknown') return failure(503, 'Settlement outcome unknown for this Idempotency-Key; do not pay again', existing.request_id);
+        // The L402 twin retired this row AFTER paying and delivering the answer:
+        // the private key holder recovers that paid answer here at zero charge.
+        if (existing.state === 'rejected' && existing.receipt) {
+          try {
+            if (JSON.parse(existing.receipt).errorReason === 'answer_already_delivered_via_l402') return success(existing, true);
+          } catch { /* malformed receipt falls through to the 409 */ }
+        }
         return failure(409, 'This Idempotency-Key already produced an answer; reuse its private invoice URL or wait for it to expire', existing.request_id);
       }
     }
