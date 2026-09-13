@@ -2,8 +2,11 @@
 
 One service, three ways to pay, one charge per answer. Rails A and B are
 live. Rail C (L402 over Lightning) is wired end to end and fully covered by
-the fixture suite, but it runs against a **stub issuer**: no Lightning node
-is connected and no sats have moved. This is the payment contract as the
+the fixture suite, and it now has a real receive side
+(`l402-issuer-spark.mjs`, a Spark mainnet wallet — see "Spark issuer" below),
+but **no rail C payment has been taken yet**: no sats have moved, the rail is
+not enabled on the live deployment, and the tests still run against the stub
+issuer. This is the payment contract as the
 code enforces it (`postpriced.mjs`, `l402.mjs`, `gateway-chat.mjs`,
 `metering.mjs`, `mcp.mjs`) plus the live facts already verified for this
 wave. Where a number is an authorization limit rather than a price, it
@@ -198,7 +201,7 @@ published as proof.
 | Paid | `Authorization: L402 <48 hex macaroon>:<64 hex preimage>` |
 | MCP paid field | `params._meta["l402/authorization"]` = `"<macaroon>:<preimage>"` |
 | Price source | an injected `priceProvider`, never a baked-in rate |
-| Status | implemented and fixture-tested; **stub issuer, no node, no sats moved** |
+| Status | implemented and fixture-tested; real Spark receive side exists, **no rail C payment taken, no sats moved, not enabled live** |
 
 ### What one paid answer looks like
 
@@ -327,6 +330,81 @@ A deployment enables rail C by naming an issuer module in its config
 (`l402IssuerModule`) that exports `createIssuer()` and a real
 `priceProvider()`. With no module configured the service serves exactly the
 x402 response it served before, and `/healthz` reports `rails: ["x402"]`.
+
+### Spark issuer — the real receive side
+
+`l402-issuer-spark.mjs` is the first real implementation of that interface: a
+Spark (buildonspark) mainnet receive wallet. Nothing is held and no node is run
+by us — Spark settles the inbound payment as it arrives, so `settleMode` is
+`direct` and the rail still releases on the preimage proof alone.
+
+| Item | Value |
+| --- | --- |
+| Module | `l402-issuer-spark.mjs` |
+| Wallet seed | env `SPARK_WALLET_MNEMONIC` (required, never logged, never in a file) |
+| Network | `MAINNET` (Spark SDK `options.network`) |
+| Settlement | `direct` |
+| Invoice lifetime | 600 s by default (`SPARK_INVOICE_TTL_SECONDS`), matching the rail's 10-minute quote TTL |
+| Price source | Coinbase spot `https://api.coinbase.com/v2/prices/BTC-USD/spot`, 5 s timeout, 60 s cache |
+| Stale rate | served from the last known good sample with `source = "coinbase-spot (stale, last known good)"` |
+| SDK | `@buildonspark/spark-sdk`, pinned exact |
+
+Two rules this module holds to, because the rail's whole payment check rests on
+them:
+
+1. **The mnemonic is never logged.** It is read from the environment, passed
+   straight to the SDK and returned nowhere. A missing or blank
+   `SPARK_WALLET_MNEMONIC` is a hard startup failure — the issuer refuses to
+   start rather than serve an invoice it cannot back.
+2. **The `paymentHash` is read out of the BOLT11 itself.** `decodeBolt11()`
+   verifies the invoice's own bech32 checksum and reads the `p` tag; the hash the
+   SDK reports in `invoice.paymentHash` is only used as a cross-check, and a
+   mismatch (or an invoice whose amount differs from the requested `amountSats`)
+   is refused outright. A hash we could not derive from the invoice bytes would
+   turn `sha256(preimage) === payment_hash` into a no-op.
+
+The verified SDK mapping, read from the pinned package:
+
+- `wallet.createLightningInvoice({ amountSats, memo, expirySeconds })` →
+  `Promise<LightningReceiveRequest>` — declared at
+  `node_modules/@buildonspark/spark-sdk/dist/wallet-config-C8SQnz7U.d.ts:3243`
+  (the service-level twin is at `:2265`).
+- `LightningReceiveRequest.invoice.encodedInvoice` is the BOLT11 string, and
+  `invoice.paymentHash` / `invoice.expiresAt` ride alongside it — the `Invoice`
+  interface is at `.../wallet-config-C8SQnz7U.d.ts:969`; the JSON mapping
+  (`invoice_encoded_invoice`, `invoice_payment_hash`) is in
+  `dist/sdk-types-BVKOR-1b.js:549`.
+- `SparkWallet.initialize({ mnemonicOrSeed, options: { network } })` returns
+  `{ wallet, mnemonic }` (`.../wallet-config-C8SQnz7U.d.ts:2630`).
+- A receive-status query **does** exist: `wallet.getLightningReceiveRequest(id)`
+  → `Promise<LightningReceiveRequest | null>`
+  (`.../wallet-config-C8SQnz7U.d.ts:3709`, returning `status` from the
+  `LightningReceiveRequestStatus` enum at `:980`). Note that it is keyed by the
+  opaque SSP request id, **not** by the payment hash.
+
+`checkInvoice` is therefore **off by default**. It is implemented, but exposed
+only when `SPARK_CHECK_INVOICE=1`: with no durable store the issuer can only map
+a payment hash to a request id inside one process, so a server-side gate would
+add a call to every paid retry and produce a false "not settled" the moment the
+SSP status lags or the process restarts — while the preimage proof already
+establishes payment for a direct-settle issuer. When it is enabled, a settled
+status confirms (`settled: true`), a pending status is a definite
+`settled: false`, and anything the issuer cannot confirm throws, which the rail
+turns into a retryable `503` that claims nothing.
+
+Measured on mainnet while developing this module (invoice creation only — **no
+invoice was paid and no sats moved**): cold start of `SparkWallet.initialize`
+≈ 3.5 s; one `createLightningInvoice` ≈ 1.5 s; smallest invoice accepted 1 sat
+(1, 2, 5, 10 and 100 sats all issued). Because the wallet claims inbound payments
+through its own background stream, the process must stay alive after issuing an
+invoice — it is a long-lived wallet, not a one-shot signer.
+
+`npm test` covers this module with `l402-issuer-spark.test.mjs` (24 tests, no
+network): the decoder against a real mainnet invoice fixture, the env/fail-closed
+contract, the full interface, the optional status query, and a real end-to-end
+run of `l402.mjs` — challenge → preimage → answer → free replay — using genuine
+bech32 invoices and genuine `sha256` hashing. The suite is **208 tests, all
+passing**.
 
 ### MPP interop (draft-httpauth-payment-00)
 
@@ -459,11 +537,11 @@ happened.
   option coverage.
 - `upto` / Permit2 authorization-before-generation stays retired and
   regression-tested only.
-- Rail C / L402 has **no live payment proof**: it is implemented and tested
-  against the stub issuer only. No Lightning node is connected, no sats have
-  moved, our Arkade wallet's receive corridor is not wired in yet, and the
-  price feed is still a labelled PoC constant. It is a third rail in rollout,
-  not a third rail being sold.
+- Rail C / L402 has **no live payment proof**: the receive side is now a real
+  Spark mainnet wallet module (`l402-issuer-spark.mjs`) and the full loop is
+  covered offline, but no invoice has been paid, no sats have moved, and rail C
+  is not enabled on the live deployment (it is a third rail in rollout, not a
+  third rail being sold).
 - No router account, no prepaid balance and no custody are planned or
   implemented.
 
