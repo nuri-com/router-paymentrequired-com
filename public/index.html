@@ -61,7 +61,7 @@ button{min-height:44px;text-align:left}
         <span class="copy-status" role="status" aria-live="polite"></span>
         <p class="small-note">Paste this one address into your agent's MCP servers. <strong>No API key, no account, no signup.</strong> Models and prices are free to read; your agent pays per answer from its own wallet.</p>
       </div>
-      <p>130 models. MCP and OpenAI-style HTTP. Pay per answer in USDC (x402); Lightning (L402/MPP) is being wired up next.</p>
+      <p>130 models. MCP and OpenAI-style HTTP. Pay per answer in USDC (x402) or Lightning sats (L402/MPP).</p>
     </div>
 
     <section id="how" aria-label="How it works">
@@ -98,7 +98,7 @@ button{min-height:44px;text-align:left}
         </div>
         <code class="url-row" id="ep-http" tabindex="0">/v1/chat/completions</code>
         <span class="copy-status" role="status" aria-live="polite"></span>
-        <p class="small-note">Unpaid call returns HTTP 402 with the exact invoice (x402 USDC). Pay, repeat the call, get the answer + receipt.</p>
+        <p class="small-note">Unpaid call returns HTTP 402 with the exact invoice — USDC (x402) and a Lightning BOLT11 (L402/MPP) side by side. Pay either, repeat the call, get the answer + receipt.</p>
       </div>
 
       <div class="ep">
