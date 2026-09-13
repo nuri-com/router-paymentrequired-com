@@ -1,6 +1,10 @@
-# LLM Wallet Router
+# 402-llm-router-paymentrequired
 
 Pay for model-selected text answers in USDC using x402. No router account or router API key. Text-only, bounded JSON responses; not full OpenAI feature parity.
+
+## Platform
+
+This origin is the first live service of the paymentrequired.com MCP + x402 platform: one service per subdomain. The product name is 402-llm-router-paymentrequired; the repository is still named llm-x402-router during the rename; further services and MCPs come later, each on its own subdomain and none of them live yet. 402.paymentrequired.com is canonical; router.paymentrequired.com is a live alias of the same service, same deployment and same invoice journal, so either hostname pays the same way and nothing is charged twice.
 
 ## When to use
 
@@ -18,6 +22,8 @@ Call for a short answer or a continued text conversation. Supply a supported mod
 - [Direct-wallet chat](https://402.paymentrequired.com/v1/chat/completions): POST, privately prepares an answer and then invoices actual tokens on Base via x402 exact/EIP-3009, with no Gateway deposit. Do not confuse this variable invoice with the separate fixed Gateway tariff.
 - [Native MCP](https://402.paymentrequired.com/mcp): Streamable HTTP, free list_models/quote, usage-priced chat. Ordinary MCP registration does not sign payments; use a payment-aware wallet bridge.
 - [Direct-wallet paid proof](https://402.paymentrequired.com/proof.json): actual answers, token usage and receipts, not fixtures.
+
+Hostname alias to remember: router.paymentrequired.com serves this same service; the two payment rails are separate and are never merged into one invoice.
 
 A paid result contains choices[0].message.content and a payment receipt. Preserve the exact body and private Idempotency-Key (HTTP) or request_id (MCP) across retries. Confirmed response recovery charges zero. Unknown/pending payment requires reconciliation, never automatic repayment. The Gateway transfer ID is not necessarily an on-chain transaction hash.
 
