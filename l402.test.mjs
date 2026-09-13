@@ -293,25 +293,27 @@ test('identical preimages racing for one invoice release it exactly once', async
   assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 1 });
 });
 
-test('an unknown settlement outcome blocks re-pay and is never auto-resettled', async t => {
+test('an unavailable settlement confirmation is a retryable 503 and claims nothing', async t => {
   const h = await harness(t, { withCheckInvoice: true });
   const { challenge } = await h.unpaid();
   const { preimage } = h.payL402(challenge);
-  h.issuer.checkThrows = true; // the issuer cannot confirm; the outcome is unknown
+  h.issuer.checkThrows = true; // the issuer cannot confirm right now
   const auth = { Authorization: authorization(challenge, preimage) };
   const res = await h.send(body(MODEL_IDS[0]), auth);
   assert.equal(res.status, 503);
-  assert.match((await res.json()).error, /unknown|reconcil/i);
+  assert.match((await res.json()).error, /unavailable|retry/i);
   assert.equal(res.headers.get('X-Charged-Sats'), null);
-  assert.equal(h.row('l402_invoices', 'state'), 'settlement_unknown');
-  assert.equal(h.row('l402_preimages', 'state'), 'settlement_unknown');
+  assert.equal(h.row('l402_invoices', 'state'), 'quoted', 'nothing is claimed while the issuer cannot confirm');
+  assert.equal(h.count('l402_preimages'), 0, 'no preimage is reserved');
+  h.issuer.checkThrows = false;
   const retry = await h.send(body(MODEL_IDS[0]), auth);
-  assert.equal(retry.status, 503, 'an unknown outcome is never auto-resettled');
-  assert.equal(h.count('l402_invoices', 'completed'), 0);
+  assert.equal(retry.status, 200, 'a later retry completes the very same proof');
+  assert.equal(retry.headers.get('X-Charged-Sats'), String(SATS));
+  assert.equal(h.count('l402_invoices', 'completed'), 1);
   assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 1 });
 });
 
-test('an issuer that reports the invoice unsettled rejects the proof without releasing', async t => {
+test('an issuer that reports the invoice unsettled refuses without releasing, and the quote stays payable', async t => {
   const h = await harness(t, { withCheckInvoice: true });
   const { res, challenge } = await h.unpaid();
   assert.equal(res.status, 402);
@@ -319,8 +321,42 @@ test('an issuer that reports the invoice unsettled rejects the proof without rel
   const rejected = await h.send(body(MODEL_IDS[0]), { Authorization: authorization(challenge, preimage) });
   assert.equal(rejected.status, 402);
   assert.equal((await rejected.json()).error, 'invoice_not_settled');
-  assert.equal(h.row('l402_invoices', 'state'), 'rejected');
+  assert.equal(h.row('l402_invoices', 'state'), 'quoted', 'the quote stays payable for a later retry');
+  assert.equal(h.count('l402_preimages'), 0, 'nothing is claimed');
   assert.equal(h.count('l402_invoices', 'completed'), 0);
+  const paid = await h.send(body(MODEL_IDS[0]), { Authorization: authorization(challenge, h.payL402(challenge).preimage) });
+  assert.equal(paid.status, 200, 'once actually settled, the same quote releases');
+  assert.equal(h.count('l402_invoices', 'completed'), 1);
+});
+
+test('cross-rail: an x402 settlement_unknown twin blocks L402 with 503 and claims nothing', async t => {
+  const h = await harness(t);
+  const { challenge } = await h.unpaid();
+  const { preimage } = h.payL402(challenge);
+  h.core.db.prepare("UPDATE postpriced_invoices SET state='settlement_unknown'").run();
+  const res = await h.send(body(MODEL_IDS[0]), { Authorization: authorization(challenge, preimage) });
+  assert.equal(res.status, 503);
+  assert.match((await res.json()).error, /x402|uncertain/i);
+  assert.equal(res.headers.get('X-Charged-Sats'), null);
+  assert.equal(h.row('l402_invoices', 'state'), 'quoted', 'the L402 quote is not claimed while the twin is uncertain');
+  assert.equal(h.count('l402_preimages'), 0, 'no preimage is reserved');
+  assert.equal(h.count('l402_invoices', 'completed'), 0);
+  assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 1 });
+});
+
+test('cross-rail: an x402 settling twin blocks L402 with 409 and claims nothing', async t => {
+  const h = await harness(t);
+  const { challenge } = await h.unpaid();
+  const { preimage } = h.payL402(challenge);
+  h.core.db.prepare("UPDATE postpriced_invoices SET state='settling'").run();
+  const res = await h.send(body(MODEL_IDS[0]), { Authorization: authorization(challenge, preimage) });
+  assert.equal(res.status, 409);
+  assert.match((await res.json()).error, /x402|pending/i);
+  assert.equal(res.headers.get('X-Charged-Sats'), null);
+  assert.equal(h.row('l402_invoices', 'state'), 'quoted');
+  assert.equal(h.count('l402_preimages'), 0);
+  assert.equal(h.count('l402_invoices', 'completed'), 0);
+  assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 1 });
 });
 
 test('a private Idempotency-Key re-issues the SAME invoice while unpaid and recovers the paid answer for free', async t => {

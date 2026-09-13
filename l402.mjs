@@ -245,7 +245,7 @@ export function createL402Rail({ db, issuer, priceProvider, minSats = 1, invoice
     const bolt11 = invoice?.bolt11;
     const paymentHash = typeof invoice?.paymentHash === 'string' ? invoice.paymentHash.toLowerCase() : '';
     if (!L402_BOLT11.test(bolt11 ?? '') || !L402_PAYMENT_HASH.test(paymentHash)) return null;
-    const expiresAt = Number.isSafeInteger(invoice.expiresAt) ? invoice.expiresAt : Date.now() + invoiceTtlMs;
+    const expiresAt = Math.min(Number.isSafeInteger(invoice.expiresAt) ? invoice.expiresAt : Date.now() + invoiceTtlMs, Date.now() + invoiceTtlMs);
     if (expiresAt <= Date.now()) return null;
     const token = randomBytes(24).toString('hex');
     pruneQuoted.run(Date.now());
@@ -287,11 +287,32 @@ export function createL402Rail({ db, issuer, priceProvider, minSats = 1, invoice
     if (row.state === 'settlement_unknown') return failure(503, 'Settlement outcome unknown for this invoice; do not pay again', row.request_id);
     if (row.state === 'rejected') return failure(402, row.receipt ? (JSON.parse(row.receipt).errorReason ?? 'payment_rejected') : 'payment_rejected', row.request_id);
     if (row.state !== 'quoted' || row.expires_at < Date.now()) return failure(409, 'Invoice expired or is no longer payable; nothing was charged', row.request_id);
-    // Cross-rail guard: if the twin x402 invoice already sold this answer, the
-    // answer has been delivered once and this rail must not charge for it again.
-    if (answerState?.get(row.answer_token_hash)?.state === 'completed') return failure(409, 'This answer was already delivered over the x402 rail for this invoice; nothing was charged', row.request_id);
-    // Claim the quote and reserve the preimage in one transaction. Both are
-    // single-use, so identical preimages racing each other can only settle once.
+    // Cross-rail "one answer, one charge" is enforced atomically below: the twin's
+    // state is read and the twin is retired inside the SAME transaction as the claim.
+    // A cheap pre-check keeps the common already-sold case out of the write lock;
+    // the authoritative recheck happens under BEGIN IMMEDIATE.
+    const twinBefore = answerState?.get(row.answer_token_hash)?.state;
+    if (twinBefore === 'completed') return failure(409, 'This answer was already delivered over the x402 rail for this invoice; nothing was charged', row.request_id);
+    if (twinBefore === 'settlement_unknown') return failure(503, 'The x402 rail has an uncertain settlement for this answer; do not pay again', row.request_id);
+    if (twinBefore === 'settling') return failure(409, 'A settlement for this answer is already pending on the x402 rail; do not pay again', row.request_id);
+    // Optional, and deliberately unused by the PoC stub: an issuer that holds
+    // rather than settles can expose `checkInvoice(paymentHash)`. It runs BEFORE
+    // the claim so a down issuer is a retryable 503 with nothing claimed, and a
+    // definite "not settled" leaves the quote payable for a later retry.
+    if (typeof issuer.checkInvoice === 'function') {
+      let confirmed;
+      try { confirmed = await issuer.checkInvoice(row.payment_hash); }
+      catch { return failure(503, 'Settlement confirmation unavailable; retry later; nothing was claimed', row.request_id); }
+      if (confirmed?.settled === false || confirmed?.paid === false) return failure(402, confirmed.errorReason ?? 'invoice_not_settled', row.request_id);
+    }
+    const receipt = JSON.stringify({
+      rail: L402_PROTOCOL, scheme: L402_SCHEME, settle_mode: issuer.settleMode,
+      payment_hash: row.payment_hash, amount_sats: row.amount_sats, amount_atomic: row.atomic,
+      usd_per_btc: row.usd_per_btc, price_source: row.rate_source, preimage_hash: proven,
+    });
+    // One transaction: claim the quote, reserve the preimage, recheck + retire the
+    // x402 twin, and mark both journal rows completed. Any violation rolls
+    // everything back — there is no window in which both rails can sell the answer.
     db.exec('BEGIN IMMEDIATE');
     try {
       if (!claimInvoice.run(token, Date.now()).changes || !reservePreimage.run(preimage, tokenHash, row.request_id).changes) {
@@ -300,37 +321,21 @@ export function createL402Rail({ db, issuer, priceProvider, minSats = 1, invoice
         if (raced?.state === 'completed' && raced.invoice_hash === tokenHash) return success(byToken.get(tokenHash), true);
         return failure(409, 'Invoice expired or a settlement is already pending; do not pay again', row.request_id);
       }
-      // Persist the uncertain marker BEFORE anything that could outlive this process.
+      const twinNow = answerState?.get(row.answer_token_hash)?.state;
+      if (twinNow && twinNow !== 'quoted') {
+        db.exec('ROLLBACK');
+        if (twinNow === 'completed') return failure(409, 'This answer was already delivered over the x402 rail for this invoice; nothing was charged', row.request_id);
+        if (twinNow === 'settlement_unknown') return failure(503, 'The x402 rail has an uncertain settlement for this answer; do not pay again', row.request_id);
+        return failure(409, 'A settlement for this answer is already pending on the x402 rail; do not pay again', row.request_id);
+      }
+      if (twinNow === 'quoted' && !retireAnswer.run(JSON.stringify({ errorReason: 'answer_already_delivered_via_l402' }), row.answer_token_hash).changes) {
+        db.exec('ROLLBACK');
+        return failure(409, 'The answer changed state while settling; do not pay again', row.request_id);
+      }
+      setInvoice.run('completed', receipt, token); // receipt saved BEFORE the answer is released
+      setPreimage.run('completed', receipt, preimage);
       db.exec('COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
-    // Optional, and deliberately unused by the PoC stub: an issuer that holds
-    // rather than settles can expose `checkInvoice(paymentHash)` and the rail will
-    // confirm with it before releasing. A throw there is an unknown outcome and is
-    // never retried; a definite "not settled" rejects the invoice.
-    if (typeof issuer.checkInvoice === 'function') {
-      let confirmed;
-      try { confirmed = await issuer.checkInvoice(row.payment_hash); }
-      catch {
-        setPreimage.run('settlement_unknown', null, preimage);
-        return failure(503, 'Settlement outcome unknown; answer retained for reconciliation; do not pay again', row.request_id);
-      }
-      if (confirmed?.settled === false || confirmed?.paid === false) {
-        const rejected = JSON.stringify({ errorReason: confirmed.errorReason ?? 'payment_rejected' });
-        setInvoice.run('rejected', rejected, token);
-        setPreimage.run('rejected', rejected, preimage);
-        return failure(402, confirmed.errorReason ?? 'payment_rejected', row.request_id);
-      }
-    }
-    const receipt = JSON.stringify({
-      rail: L402_PROTOCOL, scheme: L402_SCHEME, settle_mode: issuer.settleMode,
-      payment_hash: row.payment_hash, amount_sats: row.amount_sats, amount_atomic: row.atomic,
-      usd_per_btc: row.usd_per_btc, price_source: row.rate_source, preimage_hash: proven,
-    });
-    setInvoice.run('completed', receipt, token); // receipt saved BEFORE the answer is released
-    setPreimage.run('completed', receipt, preimage);
-    // One answer, one charge: retire the x402 twin of this answer (only while it is
-    // still unpaid) so a later x402 retry can never sell the same answer twice.
-    retireAnswer?.run(JSON.stringify({ errorReason: 'answer_already_delivered_via_l402' }), row.answer_token_hash);
     return success(byToken.get(tokenHash), false);
   }
 

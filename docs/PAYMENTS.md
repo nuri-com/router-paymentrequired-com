@@ -306,9 +306,10 @@ const issuer = {
 - `checkInvoice` is optional and **unused by the PoC**: with it absent,
   release is pure preimage verification with zero issuer calls in the hot
   path. An issuer that genuinely needs server-side confirmation can expose it
-  and the rail will confirm before releasing — a throw there becomes
-  `settlement_unknown` (never retried), a definite "not settled" becomes
-  `402 invoice_not_settled`.
+  and the rail will confirm **before claiming anything** — a throw there is a
+  retryable `503` (the quote stays `quoted`, no preimage is reserved), a
+  definite "not settled" is a `402 invoice_not_settled` and the quote stays
+  payable for a later retry.
 - The rail trusts the issuer's returned `paymentHash`. The precise contract is
   `sha256(bytes-from-hex(preimage)) === paymentHash`; a stricter issuer should
   re-derive that hash from its own BOLT11 rather than trust the caller.
