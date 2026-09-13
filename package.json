@@ -8,9 +8,10 @@
   },
   "scripts": {
     "start": "node server.mjs",
-    "test": "node --test test.mjs mcp.test.mjs circle-signer.test.mjs postpriced.test.mjs l402.test.mjs gateway-chat.test.mjs discovery.test.mjs scripts/llmgateway-provider-key.test.mjs"
+    "test": "node --test test.mjs mcp.test.mjs circle-signer.test.mjs postpriced.test.mjs l402.test.mjs l402-issuer-spark.test.mjs gateway-chat.test.mjs discovery.test.mjs scripts/llmgateway-provider-key.test.mjs"
   },
   "dependencies": {
+    "@buildonspark/spark-sdk": "0.12.0",
     "@circle-fin/x402-batching": "3.4.0",
     "@modelcontextprotocol/sdk": "1.30.0",
     "@x402/core": "2.25.0",
