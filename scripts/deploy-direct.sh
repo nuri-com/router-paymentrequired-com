@@ -273,30 +273,55 @@ abort_cutover() {
 assert_endpoint() {
   local cfg="$RELEASES_DIR/$SHA/deployment-direct.json"
   [ -f "$cfg" ] || abort_cutover "config $cfg missing from the extracted release"
-  local endpoint
+  local endpoint model
   endpoint="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["endpoint"])' "$cfg")" ||
     abort_cutover "could not read endpoint from $cfg"
   case "$endpoint" in
     https://*/v1/chat/completions) ;;
     *) abort_cutover "config endpoint '$endpoint' is not a canonical https inference URL" ;;
   esac
-  local hdrs code
-  hdrs="$(curl -sS -m 60 -o /dev/null -D - -X POST "$CHALLENGE_URL" \
-    -H 'Content-Type: application/json' \
-    -d '{"model":"subs/gpt-6-astra","messages":[{"role":"user","content":"ping"}],"max_tokens":1}')" ||
-    abort_cutover "unpaid challenge probe failed"
+  # Probe the release's own first model: validateBody rejects anything not in modelIds,
+  # so a hardcoded model would turn the next modelIds change into a rollback.
+  model="$(python3 -c 'import json,sys;m=json.load(open(sys.argv[1]))["modelIds"];print(m[0] if m else "")' "$cfg")" ||
+    abort_cutover "could not read modelIds from $cfg"
+  [ -n "$model" ] || abort_cutover "config $cfg has no modelIds to probe"
+  local body_file="/tmp/deploy-endpoint-probe-$$.json" hdrs code
+  if command -v curl >/dev/null 2>&1; then
+    hdrs="$(curl -sS -m 60 -o "$body_file" -D - -X POST "$CHALLENGE_URL" \
+      -H 'Content-Type: application/json' \
+      -d "{\"model\":\"$model\",\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}],\"max_tokens\":1}")" ||
+      { rm -f "$body_file"; abort_cutover "unpaid challenge probe failed"; }
+  else
+    # curl is optional on this host (probe_health has the same fallback). The body is
+    # base64'd onto stdout because a container-side file would be invisible to the host.
+    hdrs="$(docker exec "$CONTAINER" node --input-type=module -e \
+      "const r=await fetch('$CHALLENGE_URL',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({model:'$model',messages:[{role:'user',content:'ping'}],max_tokens:1})});const b=await r.text();process.stdout.write('HTTP/1.1 '+r.status+'\r\npayment-required: '+(r.headers.get('payment-required')||'')+'\r\nX-Probe-Body-B64: '+Buffer.from(b).toString('base64')+'\r\n')" 2>/dev/null)" ||
+      { abort_cutover "unpaid challenge probe failed (no curl on host; docker-exec fallback failed)"; }
+    printf '%s\n' "$hdrs" | awk 'tolower($0) ~ /^x-probe-body-b64:/ { sub(/^[^:]*:[ ]*/, ""); sub(/\r$/, ""); print; exit }' |
+      python3 -c 'import base64,sys;open(sys.argv[1],"wb").write(base64.b64decode(sys.stdin.read().strip() or "e30"))' "$body_file" 2>/dev/null || true
+  fi
   code="$(printf '%s\n' "$hdrs" | head -1 | awk '{print $2}')"
-  [ "$code" = "402" ] || abort_cutover "unpaid probe returned HTTP ${code:-none}, expected 402"
+  if [ "$code" != "402" ]; then
+    local err=""
+    err="$(python3 -c 'import json,sys
+try: print(json.load(open(sys.argv[1])).get("error",""))
+except Exception: print("")' "$body_file" 2>/dev/null)"
+    rm -f "$body_file"
+    abort_cutover "unpaid probe returned HTTP ${code:-none}, expected 402${err:+ (upstream says: $err)}"
+  fi
+  rm -f "$body_file"
   local pr decoded
   pr="$(printf '%s\n' "$hdrs" | awk 'tolower($0) ~ /^payment-required:/ { sub(/^[^:]*:[ ]*/, ""); sub(/\r$/, ""); print; exit }')"
   [ -n "$pr" ] || abort_cutover "unpaid probe carried no payment-required header"
-  decoded="$(printf '%s' "$pr" | python3 -c 'import base64,sys;sys.stdout.write(base64.b64decode(sys.stdin.read().strip()).decode())')" ||
+  decoded="$(printf '%s' "$pr" | python3 -c 'import base64,sys
+try: sys.stdout.write(base64.b64decode(sys.stdin.read().strip()).decode())
+except Exception: sys.exit(1)')" ||
     abort_cutover "payment-required header did not decode"
   case "$decoded" in
     *"$endpoint?invoice="*) ;;
     *) abort_cutover "402 challenge does not publish $endpoint invoices" ;;
   esac
-  emit endpointAsserted "$(kv endpoint "$(jstr "$endpoint")")" "$(kv challengeHttp 402)" "$(kv quotedInvoiceCreated true)" "$(kv result '"ok"')"
+  emit endpointAsserted "$(kv endpoint "$(jstr "$endpoint")")" "$(kv probeModel "$(jstr "$model")")" "$(kv challengeHttp 402)" "$(kv quotedInvoiceCreated true)" "$(kv result '"ok"')"
 }
 
 cutover() {
@@ -372,7 +397,7 @@ dry_run() {
   for t in $JOURNAL_TABLES; do
     tables_json="${tables_json:+$tables_json,}$(jstr "$t")"
   done
-  local steps='["archive-verify(mandatory .sha256 sidecar)","release-extract","docker-build(BUILD_SHA)","in-flight-gate(5-journal-tables + open-quotes report)","sqlite3-online-backup","in-flight-gate-recheck","stale-rollback-name-guard","stop+rename-rollback-handle","docker-run(read-only,cap-drop-ALL,network-host)","health-assert(revision==SHA)","endpoint-assert(402 challenge publishes config resource URL)","rollback-on-failure"]'
+  local steps='["archive-verify(mandatory .sha256 sidecar)","release-extract","docker-build(BUILD_SHA)","in-flight-gate(5-journal-tables + open-quotes report)","sqlite3-online-backup","stale-rollback-name-guard","in-flight-gate-recheck","stop+rename-rollback-handle","docker-run(read-only,cap-drop-ALL,network-host)","health-assert(revision==SHA)","endpoint-assert(402 challenge publishes config resource URL)","rollback-on-failure"]'
 
   emit plan "$(kv steps "$steps")" \
     "$(kv journalTables "[$tables_json]")" \
