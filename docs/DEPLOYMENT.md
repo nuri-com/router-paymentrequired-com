@@ -235,9 +235,10 @@ Caddy active config SHA-256
 `402.` rollback `/opt/llmgateway/x402-direct/backups/domain-402-issue8/Caddyfile.before`;
 `router.` rollback `/opt/llmgateway/x402-direct/backups/router-domain-issue11/Caddyfile.before`.
 DNS is Porkbun: `router.paymentrequired.com` A → `46.225.27.102` (TTL 600).
-A legacy `402.paymentrequired.com` A-record (id `584012527`) still resolves
-to the same VPS pending an explicit retirement decision — it is not part of
-the product surface and no copy may present it as a live address.
+The legacy `402.paymentrequired.com` A-record was retired 2026-09-13
+(user decision: deleted via Porkbun API, Caddy site line dropped, config
+`0658c6b0…`, rollback `/opt/llmgateway/x402-direct/backups/retire-402/Caddyfile.before`).
+No product copy may present it as a live address.
 
 `router.` is the only public hostname. No client's URL is silently swapped.
 
