@@ -13,6 +13,7 @@ Sammlung aller dauerhaften Aussagen, wer sie gesagt hat, destilliert auf ~10 Wö
 - **Mach nicht:** Free Endpoint (`/v1/internal`) mit Limits belegen — bleibt 1:1 OpenRouter. — `321ba32`
 - **Immer:** `/v1/models` nur Modelle mit live Credit listen, warn/down ausblenden. — `321ba32`
 - **Immer:** reasoning_content → content mergen (buffered + stream), sonst leere Reasoning-Antworten. — `321ba32`
+- **WIDERRUFEN:** kein reasoning_content→content-Merge — Denkprozess wurde als Antwort sichtbar, reines Passthrough. — `b46b686`
 - **Bezahlt-Pfad behält Limits** (20kb/16-Messages/512-Token), nie aufheben. — `321ba32`
 - **Router = ein Endpoint**, keine Duplikate im Hermes-Selector. — `321ba32`
 - **context_length + probeTimeoutMs(60s)** korrekt durchreichen, sonst probe-down/falsch DOWN. — `321ba32`
