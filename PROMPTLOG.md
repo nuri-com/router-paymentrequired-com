@@ -1,13 +1,14 @@
 # Promptlog
 
-Sammlung aller dauerhaften Emin-Aussagen, runtergebrochen auf ~10 Wörter / 2–3 Bullets. Log, kein deduplizierter Regelsatz — alte Einträge bleiben, Widerrufe kriegen eine neue Zeile.
+Sammlung aller dauerhaften Aussagen, wer sie gesagt hat, destilliert auf ~10 Wörter / 2–3 Bullets. Log, kein deduplizierter Regelsatz — alte Einträge bleiben, Widerrufe kriegen eine neue Zeile.
 
-## 2026-09-18
+## 2026-09-18 — emino
 
-- **Modell:** README + CHANGELOG + PROMPTLOG — 3 Dateien, nie mehr. — Emin
-- **Regel:** docs nach JEDER Session automatisch syncen, nicht auf Zuruf warten. — Emin
-- **Regel:** Promptlog = Sammlung aller Prompts, auf ~10 Wörter runtergebrochen. — Emin
-- **Regel:** Promptlog ist "vielleicht besser als memory". — Emin
+- **Modell:** README + CHANGELOG + PROMPTLOG — 3 Dateien, nie mehr.
+- **Regel:** docs nach JEDER Session automatisch syncen (Skill `/log-update`).
+- **Regel:** immer fragen wer spricht, sonst keine saubere Promptlog-Quelle.
+- **Regel:** README = perfekte llms.txt — Mermaid-Architektur, Bausteine+Pfade, Flows/Journeys.
+- **Regel:** Promptlog = Sammlung aller Prompts, ~10 Wörter / 2–3 Bullets, mit Datum + wer.
 - **Mach nicht:** mehrere Hermes-Provider auf denselben Pool zeigen lassen (Auto-Switchen). — `321ba32`
 - **Mach nicht:** Free Endpoint (`/v1/internal`) mit Limits belegen — bleibt 1:1 OpenRouter. — `321ba32`
 - **Immer:** `/v1/models` nur Modelle mit live Credit listen, warn/down ausblenden. — `321ba32`

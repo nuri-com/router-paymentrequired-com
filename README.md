@@ -1,55 +1,100 @@
 # LLM x402 router
 
-Payment router in front of a private LLM upstream. Two surfaces: a paid x402 path (exact-after-answer, Base mainnet) for external callers, and a free internal path (own bearer) that is a 1:1 OpenRouter-style passthrough for our own machines. Live at `https://router.paymentrequired.com`. Task history: `nuri-com/biletci`.
+Payment router in front of a private LLM upstream. Two surfaces: a **paid x402 path** (exact-after-answer, Base mainnet) for external callers, and a **free internal path** (own bearer) that is a 1:1 OpenRouter-style passthrough for our own machines. Live at `https://router.paymentrequired.com`. Task history: `nuri-com/biletci`.
 
+## Architektur
+
+```mermaid
+flowchart LR
+  subgraph External
+    A[Buyer / x402 client]
+  end
+  subgraph Internal
+    H[Hermes / our machines]
+  end
+  A -->|PAYMENT-SIGNATURE| R
+  H -->|INTERNAL_BEARER, free| R
+  R[router<br/>postpriced.mjs] -->|loopback :8317| C[CPA CLIProxyAPI]
+  C --> S[Subscriptions<br/>Gemini · Claude · Codex · Muse · Atria]
+  R --> F[PayAI facilitator<br/>exact x402]
+  R --> D[(SQLite state<br/>postpriced_invoices)]
 ```
-Buyer -> x402 (PayAI facilitator) -> router -> CPA (127.0.0.1:8317) -> subscription -> response
-Machines -> /v1/internal (own bearer, free) -> router -> CPA -> response
+
+- **Paid path** `/v1/chat/completions`: answer-first — generate → meter actual usage → exact 402 invoice → settle via PayAI → release answer. Hard limits (20kb/16 msgs/512 tokens) protect against unpaid generations.
+- **Free path** `/v1/internal/chat/completions`: own bearer, real SSE streaming, 100mb, no limits. Never journals/settles/402.
+- **Credit filter**: both `/v1/models` surfaces list only models whose probe reports live credit (`ok`); `warn`/`down` hidden until reset.
+
+## Bausteine (Code-Navigation)
+
+| Baustein | Datei | Rolle |
+|---|---|---|
+| Router-Kern | `postpriced.mjs` | exact-after-answer Billing, Free Endpoint, Katalog, Credit-Prober |
+| Server/Validierung | `server.mjs` | `createApp`, `validateBody`, Netzwerk-Policies |
+| Credit-Health | `credit-health.mjs` | Probe-Katalog (`/internal/health/credits`), `servable()` Filter |
+| Metering | `metering.mjs` | usage → atomare USDC-Rechnung, `readUsage`, `billUsage` |
+| Tarife | `tariff.mjs` | Per-Model-Raten (`billUsageForModel`, `tariffForModel`) |
+| MCP | `mcp.mjs` | MCP-Tool `/mcp`, Paid-Tool |
+| Deployment | `deployment-direct.json` | Base mainnet Config (seller, modelIds, upstream) |
+| Checks | `check-unpaid.mjs`, `check-conversation.mjs` | Manuelle Endpoint-Proben |
+
+## Flows
+
+**Agent flow (Hermes → Modell):**
+```mermaid
+sequenceDiagram
+  participant H as Hermes
+  participant R as Router
+  participant C as CPA
+  H->>R: POST /v1/internal/chat/completions (stream)
+  R->>C: POST /v1/chat/completions (loopback)
+  C-->>R: SSE stream
+  R-->>H: SSE stream (reasoning_content→content)
 ```
 
-## Current scope
+**User flow (bezahlt, x402):**
+```mermaid
+sequenceDiagram
+  participant B as Buyer
+  participant R as Router
+  participant F as PayAI
+  B->>R: POST /v1/chat/completions (kein Payment)
+  R->>R: generiere Antwort, meter usage
+  R-->>B: 402 + exakte Rechnung
+  B->>F: settle (signierte Zahlung)
+  F-->>R: settlement ok
+  R-->>B: Antwort + Receipt
+```
 
-- Network is **Base mainnet** (`eip155:8453`), not testnet. Payment mode `exact-after-answer`: the answer is generated first, its ACTUAL token usage metered, then an exact x402 invoice is returned. Facilitator: `https://facilitator.payai.network`.
-- **19 models** served (all CPA models): Gemini 3.x (flash-high/pro/flash/image/flash-lite), Claude Sonnet 4.6 + Opus 4.6 thinking, GPT-OSS 120B, GPT-5.6 Luna, Muse Spark 1.1–1.3 (+contributor), Atria Dawn.
-- **Paid path `/v1/chat/completions`**: keeps hard limits — 20kb body, ≤16 text messages, `max_tokens` ≤512, fields limited to model/messages/max_tokens/stream. This protects against unpaid generations.
-- **Free path `/v1/internal/chat/completions`** (own `INTERNAL_BEARER`, never journals/settles/402): real SSE streaming passthrough, 100mb body, no field/token/message limits — the OpenRouter-parity surface Hermes uses.
-- **Live credit filter**: `/v1/models` and `/v1/internal/models` list only models whose probe reports credit (`ok`). `warn`/`down` (usage_limit, cooldown, forbidden, unreachable) are hidden until their reset. Background prober warms the catalog every `CREDIT_PROBE_INTERVAL_MS` (300000).
-- **Reasoning merge**: `reasoning_content` is surfaced as `content` (buffered + stream) so reasoning models like Atria return visible answers.
+## Endpoints
 
-## Run and test
+| Route | Wer | Rolle |
+|---|---|---|
+| `GET /v1/models` | public | Credit-gefilterter Katalog + Tarife + `context_length` |
+| `POST /v1/chat/completions` | external, paid | x402 exact-after-answer, harte Limits |
+| `GET /v1/internal/models` | own bearer | Credit-gefilterter Katalog |
+| `POST /v1/internal/chat/completions` | own bearer | frei, Streaming, keine Limits |
+| `GET /internal/health/credits` | own bearer | Probe-Status pro Modell (`?probe=1` re-probt) |
+| `GET /healthz` | public | Service-Status + Revision |
 
-Node 22.22.3; dependencies locked in `package-lock.json`; Docker base pinned by digest.
+## Run
+
+Node 22.22.3; deps gelockt in `package-lock.json`; Docker-Base per Digest gepinnt.
 
 ```sh
 npm ci --ignore-scripts
 npm test
-# Provide UPSTREAM_KEY + INTERNAL_BEARER via environment.
 node --env-file=.env server.mjs
 ```
 
-Required env: `UPSTREAM_KEY` (private CPA key, never a caller bypass), `INTERNAL_BEARER` (own free-path token), `PROBE_TIMEOUT_MS` (60000), `CREDIT_PROBE_INTERVAL_MS` (300000), `SPARK_WALLET_MNEMONIC` (seller signing). The seller's private key stays in 1Password; `deployment-direct.json` holds public config. Caddy terminates HTTPS. Upstream is loopback-only.
+Env: `UPSTREAM_KEY` (privater CPA-Key), `INTERNAL_BEARER` (Free-Path-Token), `PROBE_TIMEOUT_MS` (60000), `CREDIT_PROBE_INTERVAL_MS` (300000), `SPARK_WALLET_MNEMONIC` (Seller-Signing). Seller-Key in 1Password. `deployment-direct.json` = öffentliche Config. Caddy terminiert HTTPS. Upstream nur loopback.
 
-## Endpoints
+## Logs & Doku
 
-| Route | Who | Notes |
-|---|---|---|
-| `GET /v1/models` | public | credit-filtered catalog + tariffs + `context_length` |
-| `POST /v1/chat/completions` | external, paid | x402 exact-after-answer, hard limits |
-| `GET /v1/internal/models` | own bearer | credit-filtered catalog |
-| `POST /v1/internal/chat/completions` | own bearer | free, streaming, no limits |
-| `GET /internal/health/credits` | own bearer | probe status per model (`?probe=1` re-probes) |
-| `GET /healthz` | public | service status + revision |
+- `CHANGELOG.md` — chronologischer Log: Code-Änderungen, `[DECISION]`/`[RELEASE]`, SHA + Datum.
+- `PROMPTLOG.md` — wer was gesagt hat, destilliert (~10 Wörter/Bullet), mit Quelle + Datum.
+- `BILLING.md`, `PRODUCT.md`, `REVIEW.md` — Billing-Modell, Produktspec, Review-Notizen.
 
-## Payment and failure semantics
+## Status
 
-Answer-first: an unsigned request triggers one bounded generation (capped by `MAX_OUTSTANDING_QUOTES` + `MAX_CONCURRENT_GENERATIONS` + quote TTL), then the exact metered invoice is returned as HTTP 402. The answer is withheld until the exact amount settles via the PayAI facilitator. SQLite journal (`postpriced_invoices`/`postpriced_nonces`) dedupes by idempotency key and nonce; a settled invoice is never charged twice, and a tampered token is refused. The free path settles nothing and journals nothing.
-
-## Operations
-
-Deployed on yardimci (`46.225.27.102`) as Docker container `llm-x402-direct` (network host, port 8404). Build: `docker build --build-arg BUILD_SHA=... -t llm-x402-direct:<tag> -f <release>/new/Dockerfile <release>/new`. Restart with the env block above. Rollback = re-run a previous tagged image; state dir `/opt/llmgateway/x402-direct/state` is persistent.
-
-## Changelog / Promptlog
-
-- `CHANGELOG.md` — der chronologische Log: Code-Änderungen, `[DECISION]`- und `[RELEASE]`-Einträge, datiert mit SHA.
-- `PROMPTLOG.md` — Emin's Prompts und Regeln, destilliert (~10 Wörter / 2–3 Bullets), mit Quelle.
-- `BILLING.md`, `PRODUCT.md`, `REVIEW.md` — billing model, product spec, review notes.
+- Live: `https://router.paymentrequired.com` (Docker `llm-x402-direct`, yardimci `46.225.27.102`, Port 8404).
+- Deployed SHA: `321ba32` (v0.2.0). 19 Modelle; 2 ohne Credit aktuell ausgeblendet.
