@@ -45,7 +45,7 @@ async function listen(app) {
 
 // Fixture core: the production createApp in exact-after-answer mode with a stub
 // facilitator and a loopback upstream. Nothing here reaches a chain or a wallet.
-async function harness(t) {
+async function harness(t, opts = {}) {
   const counters = { verify: 0, settle: 0, inference: 0 };
   const state = { upstreamStatus: 200, upstreamBody: undefined, usage: BASE_USAGE, gate: null, inflight: 0, maxInflight: 0 };
   const seen = { verify: [], settle: [] };
@@ -60,7 +60,7 @@ async function harness(t) {
       assert.equal(req.get('PAYMENT-SIGNATURE'), undefined, 'the x402 envelope must never leak upstream');
       assert.equal(req.body.stream, false);
       if (state.gate) await state.gate;
-      if (state.upstreamStatus !== 200) return res.status(state.upstreamStatus).json({ error: 'fixture upstream failure' });
+      if (state.upstreamStatus !== 200) return res.status(state.upstreamStatus).json({ error: { code: 429, message: 'You have exhausted your capacity on this model. Reset in 00:00:59' } });
       if (state.upstreamBody !== undefined) return res.type('application/json').send(typeof state.upstreamBody === 'string' ? state.upstreamBody : JSON.stringify(state.upstreamBody));
       res.json({ ...FIXTURE_BODY, model: req.body.model, usage: state.usage });
     } finally { state.inflight--; }
@@ -74,7 +74,7 @@ async function harness(t) {
       return { success: true, payer: payment.payload.authorization.from, network: NETWORK_BASE, transaction: TRANSACTION, amount: requirements.amount };
     },
   };
-  const core = await createApp({ paymentMode: 'exact-after-answer', network: NETWORK_BASE, sellerAddress: seller, endpoint: ENDPOINT, upstreamKey: 'unit-fixture-key', upstreamUrl: `${upstreamHost.url}/v1/chat/completions`, dbPath: ':memory:', modelIds: MODEL_IDS, facilitator });
+  const core = await createApp({ paymentMode: 'exact-after-answer', network: NETWORK_BASE, sellerAddress: seller, endpoint: ENDPOINT, upstreamKey: 'unit-fixture-key', upstreamUrl: `${upstreamHost.url}/v1/chat/completions`, dbPath: ':memory:', modelIds: MODEL_IDS, facilitator, internalBearer: opts.internalBearer });
   const gate = await listen(core.app);
   t.after(async () => {
     await new Promise(r => gate.server.close(r));
@@ -423,4 +423,23 @@ test('the pinned startup policy rejects a mismatched facilitator and the legacy 
   await assert.rejects(createApp({ ...base, paymentMode: 'exact-after-answer', facilitatorUrl: 'https://x402.dexter.cash' }), /payment-network policy/);
   await assert.rejects(createApp({ ...base, network: 'eip155:84532', paymentMode: 'exact-after-answer' }), /payment-network policy/);
   await assert.rejects(createApp({ ...base, network: NETWORK_BASE, facilitatorUrl: 'https://facilitator.payai.network' }), /payment-network policy/, 'without the explicit mode PayAI is not reachable');
+});
+
+test('a real 429 from the upstream instantly removes the model from the servable catalog', async t => {
+  const internalBearer = '0123456789abcdef0123456789abcdef'; // 32 chars, valid pattern
+  const h = await harness(t, { internalBearer });
+  // Model is servable before any upstream failure.
+  assert.ok(h.core.health.servable(MODEL_IDS).includes(MODEL_IDS[0]), 'model starts servable');
+  // A real request through the free internal endpoint hits a 429 upstream.
+  h.state.upstreamStatus = 429;
+  const res = await fetch(`${h.url}/v1/internal/chat/completions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${internalBearer}` },
+    body: JSON.stringify({ model: MODEL_IDS[0], messages, max_tokens: 8, stream: false }),
+  });
+  assert.equal(res.status, 429, 'the upstream 429 passes through to the client');
+  // Live feedback must have reclassified the model out of the servable catalog.
+  assert.ok(!h.core.health.servable(MODEL_IDS).includes(MODEL_IDS[0]), '429 model is no longer servable');
+  // The other model is untouched.
+  assert.ok(h.core.health.servable(MODEL_IDS).includes(MODEL_IDS[1]), 'other model still servable');
 });

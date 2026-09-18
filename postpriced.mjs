@@ -28,7 +28,7 @@ import { fileURLToPath } from 'node:url';
 import { getAddress, isAddress } from 'viem';
 import { MAX_AUTHORIZED_ATOMIC, RATES, TARIFF, billUsage, formatAtomic, readUsage, withInvoice } from './metering.mjs';
 import { billUsageForModel, modelTariffMap, ratesForModel, tariffForModel } from './tariff.mjs';
-import { INTERNAL_BEARER_PATTERN, bearerTokenMatches, createCreditHealthCatalog, mountCreditHealth, readBearerToken } from './credit-health.mjs';
+import { INTERNAL_BEARER_PATTERN, bearerTokenMatches, classifyProbe, createCreditHealthCatalog, mountCreditHealth, readBearerToken } from './credit-health.mjs';
 import { mountMcp } from './mcp.mjs';
 
 export const POSTPRICED_MODE = 'exact-after-answer';
@@ -119,6 +119,18 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   });
   // The internal credit health catalog: one probe per model, never on the payment path.
   const health = createCreditHealthCatalog({ maxConcurrentProbes: 4 });
+  // Live quota feedback: when a REAL request gets a 429/402/403/5xx from the upstream,
+  // reclassify that model in the health catalog immediately (not on the next 5-min probe)
+  // so it leaves the /v1/models catalog at once. A `warn`/`down` classification hides the
+  // model; a healthy one keeps it. Never throws — feedback is best-effort.
+  const noteUpstream = (model, httpStatus, text) => {
+    try {
+      let payload = null;
+      try { payload = text?.length ? JSON.parse(text) : null; } catch { payload = null; }
+      const classified = classifyProbe({ httpStatus, payload });
+      health.record({ model, http_status: httpStatus, ...classified });
+    } catch { /* best-effort */ }
+  };
   const getPaymentRequired = (url = endpoint, model = pricedModels[0]) => ({ ...estimateQuote(model), x402Version: 2, resource: { url, description: 'non-payable estimate; the exact invoice is returned after the answer is generated and metered', mimeType: 'application/json' }, accepts: [] });
   // Builds the /v1/models catalog for the given ids. Used both for the static full
   // list and the credit-filtered "servable" list.
@@ -196,7 +208,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
       let completion;
       try {
         const response = await fetch(upstream, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${upstreamKey}` }, body: JSON.stringify({ ...body, stream: false }), redirect: 'error', signal: AbortSignal.timeout(180000) });
-        if (!response.ok) { await response.body?.cancel(); throw new Error('Upstream rejected'); }
+        if (!response.ok) { const errText = await response.text().catch(() => ''); noteUpstream(body.model, response.status, errText); throw new Error('Upstream rejected'); }
         completion = JSON.parse(await response.text());
         if (completion.error || completion.choices?.length !== 1 || typeof completion.choices[0]?.message?.content !== 'string' || !completion.choices[0].message.content.length) throw new Error('No valid upstream answer');
       } catch { return failure(502, 'Upstream failed or returned an incomplete answer; nothing was charged', requestId); }
@@ -329,6 +341,16 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
           redirect: 'error',
           signal: AbortSignal.timeout(180000),
         });
+        // Live quota feedback fires on BOTH paths: a real non-2xx from the upstream
+        // reclassifies the model immediately so it leaves /v1/models. Error bodies are
+        // JSON (not SSE), so on failure we read the body and reply as JSON even when the
+        // client asked for a stream — the stream path only pipes when the upstream answered.
+        if (!response.ok) {
+          const text = await response.text();
+          noteUpstream(match, response.status, text);
+          res.status(response.status).type('application/json').send(text);
+          return;
+        }
         if (body.stream) {
           // Real streaming: pass the upstream SSE through unmodified (reasoning stays
           // in `delta.reasoning_content`, the answer stays in `delta.content`).

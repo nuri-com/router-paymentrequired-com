@@ -64,6 +64,14 @@ test('a bare 429 without a structured quota type is quota_unknown, never healthy
   assert.equal(got.severity, 'warn');
 });
 
+test('the numeric code:429 capacity-exhausted shape is quota_unknown (RPM limit), never healthy', () => {
+  // Live Gemini RPM limit seen through the router: {"error":{"code":429,"message":"You have exhausted your capacity on this model. Reset ..."}}
+  const got = classifyProbe({ httpStatus: 429, payload: { error: { code: 429, message: 'You have exhausted your capacity on this model. Reset in 00:00:59' } } });
+  assert.equal(got.status, PROBE_STATUSES.quota_unknown);
+  assert.equal(got.severity, 'warn');
+  assert.ok(got.detail.includes('exhausted'));
+});
+
 test('402 and 403 are hard down states and 200 is healthy', () => {
   assert.equal(classifyProbe({ httpStatus: 402, payload: { error: { message: 'insufficient credits' } } }).status, PROBE_STATUSES.payment_required);
   assert.equal(classifyProbe({ httpStatus: 403, payload: { error: { message: 'bad key' } } }).status, PROBE_STATUSES.forbidden);
