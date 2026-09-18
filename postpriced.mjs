@@ -21,7 +21,7 @@ import { ExactEvmScheme } from '@x402/evm/exact/server';
 import { decodePaymentSignatureHeader, encodePaymentRequiredHeader, encodePaymentResponseHeader } from '@x402/core/http';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { Readable, Transform } from 'node:stream';
+import { Readable } from 'node:stream';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -58,57 +58,13 @@ const sameAddress = (a, b) => typeof a === 'string' && b !== undefined && a.toLo
 const hash = value => createHash('sha256').update(value).digest('hex');
 const limits = { requestBytes: 16384, outputTokens: 512, messages: 16, streaming: 'not supported (buffered JSON)' };
 
-// Reasoning models (e.g. Atria) emit their answer in `reasoning_content` and leave
-// `content` null when the output window is short. Hermes and most OpenAI clients read
-// only `content`, so surface the reasoning text there — but ONLY when content is empty,
-// and never mutate a non-empty answer.
-const surfaceReasoningContent = completion => {
-  try {
-    const msg = completion?.choices?.[0]?.message;
-    if (!msg || typeof msg.content === 'string' ? msg.content.length : false) return completion;
-    if (typeof msg.content !== 'string' && typeof msg.reasoning_content === 'string' && msg.reasoning_content.length) {
-      msg.content = msg.reasoning_content;
-    }
-  } catch {}
-  return completion;
-};
 
-// Streaming counterpart of surfaceReasoningContent: reasoning models emit their answer
-// in `delta.reasoning_content` and leave `delta.content` empty. Hermes reads only
-// `content`, so merge the reasoning delta into content when content is absent. Line-
-// buffered so genuine SSE streaming is preserved (no whole-response buffering).
-const reasoningStreamTransform = () => {
-  let buf = '';
-  return new Transform({
-    transform(chunk, _enc, cb) {
-      buf += chunk.toString('utf8');
-      let idx;
-      while ((idx = buf.indexOf('\n')) !== -1) {
-        let line = buf.slice(0, idx + 1);
-        buf = buf.slice(idx + 1);
-        const stripped = line.trimEnd();
-        if (stripped.startsWith('data:') && !stripped.endsWith('[DONE]')) {
-          try {
-            const payload = JSON.parse(stripped.slice(5).trim());
-            const delta = payload?.choices?.[0]?.delta;
-            if (delta && typeof delta.content !== 'string' && typeof delta.reasoning_content === 'string' && delta.reasoning_content.length) {
-              delta.content = delta.reasoning_content;
-            }
-            line = `data: ${JSON.stringify(payload)}\n`;
-          } catch { /* not JSON — pass the line through verbatim */ }
-        }
-        this.push(line);
-      }
-      cb();
-    },
-    flush(cb) {
-      if (buf.length) this.push(buf);
-      cb();
-    },
-  });
-};
-
-
+// NOTE: reasoning models (e.g. Atria) stream their internal chain-of-thought in
+// `delta.reasoning_content` and the actual answer in `delta.content`. Do NOT merge
+// reasoning into content — that surfaces the model's thinking as if it were the
+// answer (bug seen in production: "each word separately" gibberish). Pass both
+// fields through verbatim; OpenAI-compatible clients show/hide reasoning on their
+// own. The paid path's "no valid answer" check requires a non-empty `content` only.
 
 /**
  * Builds the exact-after-answer core. `validateBody`/`normalizeModelIds` are the
@@ -239,7 +195,6 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
         const response = await fetch(upstream, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${upstreamKey}` }, body: JSON.stringify({ ...body, stream: false }), redirect: 'error', signal: AbortSignal.timeout(180000) });
         if (!response.ok) { await response.body?.cancel(); throw new Error('Upstream rejected'); }
         completion = JSON.parse(await response.text());
-        surfaceReasoningContent(completion);
         if (completion.error || completion.choices?.length !== 1 || typeof completion.choices[0]?.message?.content !== 'string' || !completion.choices[0].message.content.length) throw new Error('No valid upstream answer');
       } catch { return failure(502, 'Upstream failed or returned an incomplete answer; nothing was charged', requestId); }
       let usage, atomic;
@@ -372,32 +327,17 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
           signal: AbortSignal.timeout(180000),
         });
         if (body.stream) {
-          // Real streaming: pipe the upstream SSE through a reasoning-content merge so
-          // reasoning models (Atria) deliver their answer in `content`, not only
-          // `reasoning_content`, which Hermes ignores. Chunks stay line-buffered.
+          // Real streaming: pass the upstream SSE through unmodified (reasoning stays
+          // in `delta.reasoning_content`, the answer stays in `delta.content`).
           res.status(response.status);
           res.set('Content-Type', response.headers.get('content-type') || 'text/event-stream');
           res.set('Cache-Control', 'no-store');
           res.flushHeaders();
-          Readable.fromWeb(response.body).pipe(reasoningStreamTransform()).pipe(res);
+          Readable.fromWeb(response.body).pipe(res);
           return;
         }
         const text = await response.text();
-        // Surface reasoning_content → content for reasoning models so Hermes (which
-        // reads only `content`) gets the answer. Pass-through is untouched when the
-        // upstream did not return a JSON completion (e.g. SSE) or already had content.
-        let out = text;
-        const ctype = response.headers.get('content-type') || '';
-        if (ctype.includes('application/json')) {
-          try {
-            const parsed = JSON.parse(text);
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-              surfaceReasoningContent(parsed);
-              out = JSON.stringify(parsed);
-            }
-          } catch { /* not JSON — pass through verbatim */ }
-        }
-        res.status(response.status).type(ctype || 'application/json').send(out);
+        res.status(response.status).type(response.headers.get('content-type') || 'application/json').send(text);
       } catch (error) {
         res.status(502).json({ error: 'Upstream unreachable', detail: error.message });
       }

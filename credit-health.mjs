@@ -243,13 +243,13 @@ export function createCreditHealthCatalog({ ttlMs = 60_000, staleMs = 300_000, m
 
   /** Model ids with live credit. Only `ok` entries pass (warn = quota exhausted or
    *  unknown → hide); never-probed models pass too (fail-open so a freshly booted
-   *  router shows a full catalog until the prober classifies them); down/expired
-   *  entries are filtered out. */
+   *  router shows a full catalog until the prober classifies them). Expiry does not
+   *  change severity: an expired `warn` is still "no credit", an expired `ok` still
+   *  has credit. */
   function servable(models) {
     return [...(models ?? [])].filter(model => {
       const entry = get(model);
       if (!entry) return true;             // never probed — surface it until classified
-      if (entry.expired) return true;      // stale is better than hiding a live model
       return entry.severity === 'ok';
     });
   }
