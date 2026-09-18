@@ -1,18 +1,20 @@
 # LLM x402 router
 
-Isolated x402-v2 testnet payment proxy for the existing self-hosted LLMGateway. Task: https://github.com/nuri-com/emino-swarm-board/issues/53.
+Payment router in front of a private LLM upstream. Two surfaces: a paid x402 path (exact-after-answer, Base mainnet) for external callers, and a free internal path (own bearer) that is a 1:1 OpenRouter-style passthrough for our own machines. Live at `https://router.paymentrequired.com`. Task history: `nuri-com/biletci`.
 
 ```
-Buyer -> x402 Circle Gateway -> private LLMGateway -> Codex subscription -> response
+Buyer -> x402 (PayAI facilitator) -> router -> CPA (127.0.0.1:8317) -> subscription -> response
+Machines -> /v1/internal (own bearer, free) -> router -> CPA -> response
 ```
 
 ## Current scope
 
-- Default remains Base Sepolia (`eip155:84532`). An explicitly selected, isolated Polygon mainnet canary (`eip155:137`) is configured in `deployment-mainnet.json` following user approval. Official `@circle-fin/x402-batching@3.4.0` verifies and settles signatures; no hand-written signing or verification in the server.
-- One priced text model: `subs/gpt-6-astra`. Fixed canary price: 0.001 USDC per request (test USDC on Base Sepolia; real USDC on Polygon). Input <=16 KiB; <=16 text messages; output <=512 tokens. JSON and SSE supported. This is not commercial/token-based pricing.
-- Only the configured test payer may spend test USDC, to prevent anonymous testnet-faucet users exhausting the real subscription. Even this payer must supply a valid x402 payment; no free bypass key.
-- Only `/v1/chat/completions` executes inference. `/v1/models` and `/healthz` are free discovery endpoints. Other routes are rejected.
-- L402, all-model rollout, automatic refunds and local Codex account changes are outside this slice. The mainnet proof is one explicitly approved payment, not a public commercial launch.
+- Network is **Base mainnet** (`eip155:8453`), not testnet. Payment mode `exact-after-answer`: the answer is generated first, its ACTUAL token usage metered, then an exact x402 invoice is returned. Facilitator: `https://facilitator.payai.network`.
+- **19 models** served (all CPA models): Gemini 3.x (flash-high/pro/flash/image/flash-lite), Claude Sonnet 4.6 + Opus 4.6 thinking, GPT-OSS 120B, GPT-5.6 Luna, Muse Spark 1.1–1.3 (+contributor), Atria Dawn.
+- **Paid path `/v1/chat/completions`**: keeps hard limits — 20kb body, ≤16 text messages, `max_tokens` ≤512, fields limited to model/messages/max_tokens/stream. This protects against unpaid generations.
+- **Free path `/v1/internal/chat/completions`** (own `INTERNAL_BEARER`, never journals/settles/402): real SSE streaming passthrough, 100mb body, no field/token/message limits — the OpenRouter-parity surface Hermes uses.
+- **Live credit filter**: `/v1/models` and `/v1/internal/models` list only models whose probe reports credit (`ok`). `warn`/`down` (usage_limit, cooldown, forbidden, unreachable) are hidden until their reset. Background prober warms the catalog every `CREDIT_PROBE_INTERVAL_MS` (300000).
+- **Reasoning merge**: `reasoning_content` is surfaced as `content` (buffered + stream) so reasoning models like Atria return visible answers.
 
 ## Run and test
 
@@ -21,26 +23,34 @@ Node 22.22.3; dependencies locked in `package-lock.json`; Docker base pinned by 
 ```sh
 npm ci --ignore-scripts
 npm test
-# Provide UPSTREAM_KEY from the private LLMGateway key via an environment file.
+# Provide UPSTREAM_KEY + INTERNAL_BEARER via environment.
 node --env-file=.env server.mjs
-# Against the configured public endpoint; no valid signature or payment:
-node check-unpaid.mjs
 ```
 
-`UPSTREAM_KEY` is a private backend credential, never a caller payment bypass. The seller's private key stays in 1Password and is not required by the server. `deployment.json` contains only public test configuration. The default proxy binds `127.0.0.1:8402`; selecting `CONFIG_FILE=./deployment-mainnet.json` starts the separate mainnet instance on `127.0.0.1:8403`. Use a separate SQLite state directory/container for each. Caddy terminates HTTPS. The upstream is restricted to host/container traffic.
+Required env: `UPSTREAM_KEY` (private CPA key, never a caller bypass), `INTERNAL_BEARER` (own free-path token), `PROBE_TIMEOUT_MS` (60000), `CREDIT_PROBE_INTERVAL_MS` (300000), `SPARK_WALLET_MNEMONIC` (seller signing). The seller's private key stays in 1Password; `deployment-direct.json` holds public config. Caddy terminates HTTPS. Upstream is loopback-only.
+
+## Endpoints
+
+| Route | Who | Notes |
+|---|---|---|
+| `GET /v1/models` | public | credit-filtered catalog + tariffs + `context_length` |
+| `POST /v1/chat/completions` | external, paid | x402 exact-after-answer, hard limits |
+| `GET /v1/internal/models` | own bearer | credit-filtered catalog |
+| `POST /v1/internal/chat/completions` | own bearer | free, streaming, no limits |
+| `GET /internal/health/credits` | own bearer | probe status per model (`?probe=1` re-probes) |
+| `GET /healthz` | public | service status + revision |
 
 ## Payment and failure semantics
 
-The official SDK first calls `BatchFacilitatorClient.verify()` with server-owned requirements. Only a verified signature can reserve a durable nonce; this prevents forged envelopes from poisoning the journal. A successful verification authenticates `authorization.from`; optional payer metadata falls back to that verified identity. `BatchFacilitatorClient.settle()` then calls Circle's real `/v1/x402/settle` API. This deliberately adds verification before settlement to protect the durable journal, rather than using the lower-latency settle-only path. This implements Circle Gateway batched x402, not vanilla on-chain `exact`; buyers need Gateway-supported signing and a deposited Gateway balance. Deposit is a separate on-chain operation.
-
-A SQLite nonce journal is persisted before settlement. A previously accepted/in-flight/uncertain nonce returns 409 rather than executing or paying again. A definite settlement rejection clears the reservation: that nonce was not consumed and may be retried after the underlying problem is fixed. A regression proves rejection -> one successful execution -> replay denied, never two executions. Verification failures write no journal row; transport-unknown settlement outcomes remain blocked for reconciliation. The journal stores request hashes, request IDs, settlement receipts and statuses, not prompts or model content.
-
-Settlement occurs before inference. Upstream failure can therefore consume the quoted test payment. The server returns the receipt and a request ID; it does not automatically retry, recharge, or refund. A crash after settlement also requires reconciliation. These limitations, single-payer test restriction and absence of real paid E2E proof prohibit calling this production-ready.
-
-## Proof levels
-
-`npm test` uses isolated fake facilitator/upstream fixtures to check control flow. It is not payment or model-execution proof. `check-unpaid.mjs` tests the public endpoint and Circle's rejection of an all-zero invalid signature; it never pays. The final paid E2E needs separate approval and must include a real model result plus an independently queried transfer record. Gateway acceptance is not an on-chain transaction: report `received`/`batched`/`completed` separately and never invent a chain hash.
+Answer-first: an unsigned request triggers one bounded generation (capped by `MAX_OUTSTANDING_QUOTES` + `MAX_CONCURRENT_GENERATIONS` + quote TTL), then the exact metered invoice is returned as HTTP 402. The answer is withheld until the exact amount settles via the PayAI facilitator. SQLite journal (`postpriced_invoices`/`postpriced_nonces`) dedupes by idempotency key and nonce; a settled invoice is never charged twice, and a tampered token is refused. The free path settles nothing and journals nothing.
 
 ## Operations
 
-The existing LLMGateway image is unchanged. The subscription proxy now binds loopback. Initial rollback config: `/opt/llmgateway/backups/x402-20260912T124453Z/`. Keep the proxy private when rolling back this payment service. Stop only `llm-x402` and remove its Caddy host if this canary fails; do not expose the raw subscription service.
+Deployed on yardimci (`46.225.27.102`) as Docker container `llm-x402-direct` (network host, port 8404). Build: `docker build --build-arg BUILD_SHA=... -t llm-x402-direct:<tag> -f <release>/new/Dockerfile <release>/new`. Restart with the env block above. Rollback = re-run a previous tagged image; state dir `/opt/llmgateway/x402-direct/state` is persistent.
+
+## Changelog / Decisions / Releases
+
+- `CHANGELOG.md` — dated, newest first, one bullet per change with commit SHA.
+- `DECISIONS.md` — dated decisions with who/why/rejected-alternative.
+- `RELEASE_NOTES.md` — per-version summaries on merge/release.
+- `BILLING.md`, `PRODUCT.md`, `REVIEW.md` — billing model, product spec, review notes.
