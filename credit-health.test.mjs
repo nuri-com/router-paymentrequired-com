@@ -404,7 +404,7 @@ test('tariffForModel exposes the public metadata and keeps one ceiling for all m
     assert.equal(tariff.max_authorized_usdc, TARIFF.max_authorized_usdc);
     assert.deepEqual(Object.keys(tariff).sort(), ['currency', 'input_per_million', 'max_authorized_usdc', 'output_per_million', 'request_fee', 'version'].sort());
   }
-  assert.deepEqual(tariffForModel('subs/gpt-6-astra'), { currency: 'USDC', version: TARIFF_VERSION, input_per_million: '1', output_per_million: '3', request_fee: '0.002', max_authorized_usdc: '0.01' });
+  assert.deepEqual(tariffForModel('subs/gpt-6-astra'), { currency: 'USDC', version: TARIFF_VERSION, input_per_million: '1', output_per_million: '3', request_fee: '0.002', max_authorized_usdc: '1' });
   assert.equal(usesBaseTariff('subs/gpt-6-astra'), true);
   assert.equal(usesBaseTariff('subs/gpt-5.6-luna'), false);
   assert.equal(usesBaseTariff('unmapped-model'), true);
@@ -416,7 +416,7 @@ test('modelTariffMap lists one entry per model with rates and a sample bill', ()
   assert.equal(map.length, Object.keys(MODEL_TARIFFS).length);
   const luna = map.find(e => e.model === 'subs/gpt-5.6-luna');
   assert.equal(luna.ceiling_atomic, MAX_AUTHORIZED_ATOMIC);
-  assert.equal(luna.ceiling_usdc, '0.01');
+  assert.equal(luna.ceiling_usdc, '1');
   assert.equal(luna.rates.input_atomic_per_million, '2000000');
   assert.equal(luna.rates.request_fee_atomic, '3000');
   assert.equal(luna.sample_10i_20o_usdc, '0.00314');

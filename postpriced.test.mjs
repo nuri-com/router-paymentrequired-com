@@ -126,7 +126,7 @@ test('catalog advertises exact-after-answer billing on Base with the shared tari
   assert.equal(payment.pricing.input_per_million, TARIFF.input_per_million, 'the base-priced model keeps its rates');
   assert.deepEqual(catalog.data.map(m => m.id), MODEL_IDS);
   const estimate = h.core.estimateQuote(MODEL_IDS[1]);
-  assert.deepEqual({ model: estimate.model, max_cost_usdc: estimate.max_cost_usdc, flow: estimate.flow }, { model: MODEL_IDS[1], max_cost_usdc: '0.01', flow: 'prepare_answer_then_exact_invoice' });
+  assert.deepEqual({ model: estimate.model, max_cost_usdc: estimate.max_cost_usdc, flow: estimate.flow }, { model: MODEL_IDS[1], max_cost_usdc: '1', flow: 'prepare_answer_then_exact_invoice' });
   assert.equal((await (await fetch(`${h.url}/healthz`)).json()).mode, 'exact-after-answer');
   assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 0 });
 });
@@ -155,7 +155,7 @@ test('the exact invoice is the metered amount, strictly below the authorization 
   const { quote } = await h.unpaid();
   assert.ok(Number(quote.accepts[0].amount) < Number(MAX_AUTHORIZED_ATOMIC), 'actual amount must be below the ceiling');
   assert.equal(USDC, '0.00207');
-  assert.equal(quote.max_cost_usdc, '0.01');
+  assert.equal(quote.max_cost_usdc, '1');
   assert.ok(Number(USDC) < Number(TARIFF.max_authorized_usdc));
 });
 
@@ -179,10 +179,11 @@ test('missing or malformed provider usage is never billed', async t => {
 
 test('usage above the authorization ceiling is refused without an invoice or a charge', async t => {
   const h = await harness(t);
-  h.state.usage = { prompt_tokens: 100000, completion_tokens: 1 };
+  // 1M input tokens -> 1000000 atomic input = 1.00 USDC + fee, above the 1 USDC ceiling.
+  h.state.usage = { prompt_tokens: 1000000, completion_tokens: 1 };
   const { res } = await h.unpaid();
   assert.equal(res.status, 502);
-  assert.match((await res.json()).error, /above the 0.01 USDC ceiling/);
+  assert.match((await res.json()).error, /above the 1 USDC ceiling/);
   assert.equal(h.count('postpriced_invoices'), 0);
   assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 1 });
 });
@@ -365,7 +366,7 @@ test('MCP quote is a non-payable estimate and chat prepares the answer as a nati
   const client = await h.connect();
   const estimate = (await client.callTool({ name: 'quote', arguments: {} })).structuredContent;
   assert.equal(estimate.payable, false);
-  assert.equal(estimate.max_cost_usdc, '0.01');
+  assert.equal(estimate.max_cost_usdc, '1');
   assert.equal(estimate.flow, 'prepare_answer_then_exact_invoice');
   assert.deepEqual(estimate.accepts ?? [], [], 'the estimate is not payable');
   const challenge = await client.callTool({ name: PAID_TOOL, arguments: { model: MODEL_IDS[0], messages } });

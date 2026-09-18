@@ -521,9 +521,9 @@ test('payment replay protection survives a new app instance', async t => {
 // ---------------------------------------------------------------------------
 
 test('usage-metered billing is exact integer arithmetic, not a rounded unit price', () => {
-  assert.equal(MAX_AUTHORIZED_ATOMIC, '10000');
+  assert.equal(MAX_AUTHORIZED_ATOMIC, '1000000');
   assert.deepEqual(RATES, { inputAtomicPerToken: 1n, outputAtomicPerToken: 3n, feeAtomic: 2000n });
-  assert.equal(formatAtomic(MAX_AUTHORIZED_ATOMIC), '0.01');
+  assert.equal(formatAtomic(MAX_AUTHORIZED_ATOMIC), '1');
   assert.equal(formatAtomic('0'), '0');
   assert.equal(formatAtomic('2000'), '0.002');
   assert.equal(billUsage({ input_tokens: 0, output_tokens: 0 }).toString(), '2000', 'the request fee alone is charged');
@@ -562,7 +562,7 @@ test('metered Base usage is billed from the reported tokens, below the signed ce
   assert.equal(invoice.amount_atomic, EXPECTED_ATOMIC);
   assert.equal(invoice.amount_usdc, '0.00207');
   assert.equal(invoice.authorized_max_atomic, MAX_AUTHORIZED_ATOMIC);
-  assert.equal(invoice.authorized_max_usdc, '0.01');
+  assert.equal(invoice.authorized_max_usdc, '1');
   assert.equal(invoice.charged_usdc, '0.00207');
   assert.equal(invoice.replayed, false);
   assert.equal(invoice.asset.toLowerCase(), BASE_USDC);
@@ -609,7 +609,7 @@ test('reported usage above the signed request ceiling is refused instead of sett
   const h = await harness(t, { network: 'eip155:8453', upstreamBody: { choices: [{ message: { content: 'unit-test-fixture' } }], usage: { prompt_tokens: 10, completion_tokens: 4000000 } } });
   const res = await h.send(body, header(await h.sign()));
   assert.equal(res.status, 502);
-  assert.match((await res.json()).error, /above the signed 0\.01 USDC request ceiling; no payment submitted/);
+  assert.match((await res.json()).error, /above the signed 1 USDC request ceiling; no payment submitted/);
   assert.equal(res.headers.get('PAYMENT-RESPONSE'), null);
   assert.equal(h.db.prepare('SELECT state FROM payments').get().state, 'unpaid_error');
   assert.deepEqual(h.counters, { settles: 0, inference: 1 });
@@ -788,7 +788,7 @@ test('upto startup binds the published facilitator address, signer list, ceiling
   const supported = extra => ({ getSupported: async () => ({ kinds: [{ x402Version: 2, scheme: 'upto', network: 'eip155:8453', extra }], signers: { 'eip155:*': [FACILITATOR_ADDRESS] } }) });
   await assert.rejects(createApp({ ...base, facilitator: supported({ facilitatorAddress: seller, minPaymentAmountAtomic: BASE_MIN_ATOMIC }) }), /not a facilitator signer/);
   await assert.rejects(createApp({ ...base, facilitator: { getSupported: async () => ({ kinds: [{ x402Version: 2, scheme: 'exact', network: 'eip155:8453' }] }) } }), /payment kind unavailable/);
-  await assert.rejects(createApp({ ...base, facilitator: supported({ facilitatorAddress: FACILITATOR_ADDRESS, minPaymentAmountAtomic: '100000' }) }), /minimum exceeds the signed request ceiling/);
+  await assert.rejects(createApp({ ...base, facilitator: supported({ facilitatorAddress: FACILITATOR_ADDRESS, minPaymentAmountAtomic: '2000000' }) }), /minimum exceeds the signed request ceiling/);
   await assert.rejects(createApp({ ...base, facilitator: supported({ facilitatorAddress: FACILITATOR_ADDRESS, minPaymentAmountAtomic: 'not-a-number' }) }), /Malformed facilitator minimum/);
   await assert.rejects(createApp({ ...base, facilitatorUrl: 'https://facilitator.payai.network' }), /payment-network policy/);
   await assert.rejects(createApp({ ...base, facilitator: supported({ facilitatorAddress: FACILITATOR_ADDRESS }), modelIds: [] }), /1–32 model ids/);
