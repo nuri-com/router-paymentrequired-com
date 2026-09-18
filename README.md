@@ -2,6 +2,11 @@
 
 Payment router in front of a private LLM upstream. Two surfaces: a **paid x402 path** (exact-after-answer, Base mainnet) for external callers, and a **free internal path** (own bearer) that is a 1:1 OpenRouter-style passthrough for our own machines. Live at `https://router.paymentrequired.com`. Task history: `nuri-com/biletci`.
 
+## Logs
+
+- [CHANGELOG.md](CHANGELOG.md) — Code-Änderungen, Entscheidungen, Releases (SHA + Datum)
+- [PROMPTLOG.md](PROMPTLOG.md) — wer was gesagt hat, destilliert (Datum + Quelle)
+
 ## Architektur
 
 ```mermaid
@@ -87,12 +92,6 @@ node --env-file=.env server.mjs
 ```
 
 Env: `UPSTREAM_KEY` (privater CPA-Key), `INTERNAL_BEARER` (Free-Path-Token), `PROBE_TIMEOUT_MS` (60000), `CREDIT_PROBE_INTERVAL_MS` (300000), `SPARK_WALLET_MNEMONIC` (Seller-Signing). Seller-Key in 1Password. `deployment-direct.json` = öffentliche Config. Caddy terminiert HTTPS. Upstream nur loopback.
-
-## Logs & Doku
-
-- `CHANGELOG.md` — chronologischer Log: Code-Änderungen, `[DECISION]`/`[RELEASE]`, SHA + Datum.
-- `PROMPTLOG.md` — wer was gesagt hat, destilliert (~10 Wörter/Bullet), mit Quelle + Datum.
-- `BILLING.md`, `PRODUCT.md`, `REVIEW.md` — Billing-Modell, Produktspec, Review-Notizen.
 
 ## Status
 
