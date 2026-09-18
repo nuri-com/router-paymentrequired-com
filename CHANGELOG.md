@@ -1,10 +1,24 @@
+## 2026-09-18 — [RELEASE] v0.2.0
+- `321ba32` Free Endpoint 1:1 OpenRouter (echtes Streaming, 100mb, keine Limits), Reasoning-Merge, Credit-Filter, 19-Modell-Katalog, context_length pro Modell. Deployed als `llm-x402-direct:final` auf yardimci.
+
+## 2026-09-18 — [DECISION] /v1/models zeigt nur Modelle mit Credit
+- `321ba32` nur `ok`-Modelle gelistet, warn/down (usage_limit, cooldown, forbidden) ausgeblendet. Hintergrund-Prober hält Katalog warm. Verworfen: nur `down` filtern (warn wäre weiter sichtbar).
+
+## 2026-09-18 — [DECISION] Free Endpoint 1:1 OpenRouter, Bezahl-Pfad behält Limits
+- `321ba32` Free Endpoint (`/v1/internal`) als eigener Router vor dem 20kb-Parser: Streaming, keine Feld-/Token-/Message-Limits. Bezahl-Pfad behält 20kb/16-Messages/512-Token als Schutz gegen unbezahlte Generationen. Verworfen: alle Limits überall aufheben.
+
+## 2026-09-18 — [DECISION] Ein Endpoint statt fünf Duplikaten
+- `321ba32` Provider muse-spark, atria, gemini-pro, codex, cliproxy gelöscht — nur `402 Router` (19 Modelle) bleibt. Verworfen: alle einzeln behalten (war die Chaos-Quelle, Auto-Switchen im Picker).
+
+## 2026-09-18 — [DECISION] Reasoning-Modelle: reasoning_content → content
+- `321ba32` Merge in beide Pfade (buffered + SSE-Stream). Atria lieferte `content=None` trotz Antwort. Verworfen: nur buffered mergen (Streaming wäre leer geblieben).
+
 ## 2026-09-18 — OpenRouter-Parity Free Endpoint, Streaming, Credit Filter
-- `321ba32` Free Endpoint (`/v1/internal`) jetzt 1:1 OpenRouter: echtes SSE-Streaming, 100mb Body, keine Feld-/Token-/Message-Limits
-- `321ba32` Reasoning-Merge: `reasoning_content` → `content` (buffered + stream), behebt leere Atria-Antworten
-- `321ba32` `/v1/models` + `/v1/internal/models` zeigen nur Modelle mit live Credit (Hintergrund-Prober, 5-min Intervall)
-- `321ba32` Katalog auf 19 Modelle erweitert (alle CPA-Modelle inkl. gemini flash-lite, claude-opus-thinking, gemini-pro-agent)
-- `321ba32` `context_length` pro Modell in `/v1/models`, Hermes probt nicht mehr auf 256k herunter
-- `321ba32` `probeTimeoutMs` (60s) durchgereicht — vorher fiel der Probe nach 8s um und meldete fälschlich DOWN
+- `321ba32` Free Endpoint 1:1 OpenRouter: echtes SSE, 100mb, keine Limits
+- `321ba32` reasoning_content → content (buffered + stream), Atria-Antworten nicht mehr leer
+- `321ba32` Credit-Filter in `/v1/models` + `/v1/internal/models`
+- `321ba32` 19-Modell-Katalog, context_length pro Modell
+- `321ba32` probeTimeoutMs (60s) durchgereicht — vorher 8s-Probe, fälschlich DOWN
 
 ## 2026-09-18 — Credit-Probe Health Catalog + Interner Bearer
 - `0f07e2c` Credit-Health-Catalog (Probe pro Modell, max_tokens:1, `reasoning_effort:low`), interner Bearer-Endpoint `/internal/health/credits`

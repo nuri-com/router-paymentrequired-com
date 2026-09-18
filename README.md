@@ -48,9 +48,8 @@ Answer-first: an unsigned request triggers one bounded generation (capped by `MA
 
 Deployed on yardimci (`46.225.27.102`) as Docker container `llm-x402-direct` (network host, port 8404). Build: `docker build --build-arg BUILD_SHA=... -t llm-x402-direct:<tag> -f <release>/new/Dockerfile <release>/new`. Restart with the env block above. Rollback = re-run a previous tagged image; state dir `/opt/llmgateway/x402-direct/state` is persistent.
 
-## Changelog / Decisions / Releases
+## Changelog / Project Memory
 
-- `CHANGELOG.md` — dated, newest first, one bullet per change with commit SHA.
-- `DECISIONS.md` — dated decisions with who/why/rejected-alternative.
-- `RELEASE_NOTES.md` — per-version summaries on merge/release.
+- `CHANGELOG.md` — der chronologische Log: Änderungen, `[DECISION]`- und `[RELEASE]`-Einträge, datiert mit SHA.
+- `PROJECT_MEMORY.md` — die aktiven Regeln ("mach immer / mach nicht"), kuratiert, dedupliziert.
 - `BILLING.md`, `PRODUCT.md`, `REVIEW.md` — billing model, product spec, review notes.
