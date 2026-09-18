@@ -122,7 +122,7 @@ export async function probeModel({ model, upstreamUrl, upstreamKey, timeoutMs = 
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${upstreamKey}` },
     // One output token maximum: the probe must never cost a real generation.
-    body: JSON.stringify({ model, messages: [{ role: 'user', content: 'credit probe' }], max_tokens: 1, stream: false }),
+    body: JSON.stringify({ model, messages: [{ role: 'user', content: 'credit probe' }], max_tokens: 1, reasoning_effort: 'low', stream: false }),
     redirect: 'error',
     signal: AbortSignal.timeout(timeoutMs),
   });
@@ -240,7 +240,21 @@ export function createCreditHealthCatalog({ ttlMs = 60_000, staleMs = 300_000, m
 
   // Drops a cached entry so the next probe re-reads the upstream on demand.
   function forget(model) { return entries.delete(model); }
-  return { probe, probeAll, get, snapshot, summary, record, forget, get size() { return entries.size; } };
+
+  /** Model ids with live credit. Only `ok` entries pass (warn = quota exhausted or
+   *  unknown → hide); never-probed models pass too (fail-open so a freshly booted
+   *  router shows a full catalog until the prober classifies them); down/expired
+   *  entries are filtered out. */
+  function servable(models) {
+    return [...(models ?? [])].filter(model => {
+      const entry = get(model);
+      if (!entry) return true;             // never probed — surface it until classified
+      if (entry.expired) return true;      // stale is better than hiding a live model
+      return entry.severity === 'ok';
+    });
+  }
+
+  return { probe, probeAll, get, snapshot, summary, record, forget, servable, get size() { return entries.size; } };
 }
 
 /** Constant-time bearer comparison; a missing or differently-sized token never matches. */

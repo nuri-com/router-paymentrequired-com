@@ -21,13 +21,14 @@ import { ExactEvmScheme } from '@x402/evm/exact/server';
 import { decodePaymentSignatureHeader, encodePaymentRequiredHeader, encodePaymentResponseHeader } from '@x402/core/http';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { Readable, Transform } from 'node:stream';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getAddress, isAddress } from 'viem';
 import { MAX_AUTHORIZED_ATOMIC, RATES, TARIFF, billUsage, formatAtomic, readUsage, withInvoice } from './metering.mjs';
 import { billUsageForModel, modelTariffMap, ratesForModel, tariffForModel } from './tariff.mjs';
-import { INTERNAL_BEARER_PATTERN, createCreditHealthCatalog, mountCreditHealth } from './credit-health.mjs';
+import { INTERNAL_BEARER_PATTERN, bearerTokenMatches, createCreditHealthCatalog, mountCreditHealth, readBearerToken } from './credit-health.mjs';
 import { mountMcp } from './mcp.mjs';
 
 export const POSTPRICED_MODE = 'exact-after-answer';
@@ -41,15 +42,79 @@ const PATH = '/v1/chat/completions';
 const CEILING = BigInt(MAX_AUTHORIZED_ATOMIC);
 const IDEMPOTENCY_KEY = /^[A-Za-z0-9._-]{8,128}$/;
 const INVOICE_TOKEN = /^[0-9a-f]{48}$/;
+// Context windows per model id, surfaced on /v1/models so OpenAI-compatible clients
+// (Hermes) stop probing-down to a fallback that is too small for long conversations.
+const MODEL_CONTEXT = {
+  'gemini-3.7-flash-high': 1000000, 'gemini-3.8-flash-high': 1000000,
+  'gemini-3.6-flash-high': 1000000, 'gemini-3.1-pro-low': 1000000, 'gemini-3-flash': 1000000,
+  'gemini-3.1-flash-image': 1000000, 'gemini-3.5-flash-lite': 1000000, 'gemini-3.1-flash-lite': 1000000,
+  'gemini-pro-agent': 1000000,
+  'claude-sonnet-4-6': 200000, 'claude-opus-4-6-thinking': 200000, 'atria-dawn-preview': 200000,
+  'gpt-oss-120b-medium': 128000, 'gpt-5.6-luna': 128000,
+  'muse-spark-1.3': 128000, 'muse-spark-1.3-contributor': 128000,
+  'muse-spark-1.2': 128000, 'muse-spark-1.2-contributor': 128000, 'muse-spark-1.1': 128000,
+};
 const sameAddress = (a, b) => typeof a === 'string' && b !== undefined && a.toLowerCase() === b.toLowerCase();
 const hash = value => createHash('sha256').update(value).digest('hex');
 const limits = { requestBytes: 16384, outputTokens: 512, messages: 16, streaming: 'not supported (buffered JSON)' };
+
+// Reasoning models (e.g. Atria) emit their answer in `reasoning_content` and leave
+// `content` null when the output window is short. Hermes and most OpenAI clients read
+// only `content`, so surface the reasoning text there — but ONLY when content is empty,
+// and never mutate a non-empty answer.
+const surfaceReasoningContent = completion => {
+  try {
+    const msg = completion?.choices?.[0]?.message;
+    if (!msg || typeof msg.content === 'string' ? msg.content.length : false) return completion;
+    if (typeof msg.content !== 'string' && typeof msg.reasoning_content === 'string' && msg.reasoning_content.length) {
+      msg.content = msg.reasoning_content;
+    }
+  } catch {}
+  return completion;
+};
+
+// Streaming counterpart of surfaceReasoningContent: reasoning models emit their answer
+// in `delta.reasoning_content` and leave `delta.content` empty. Hermes reads only
+// `content`, so merge the reasoning delta into content when content is absent. Line-
+// buffered so genuine SSE streaming is preserved (no whole-response buffering).
+const reasoningStreamTransform = () => {
+  let buf = '';
+  return new Transform({
+    transform(chunk, _enc, cb) {
+      buf += chunk.toString('utf8');
+      let idx;
+      while ((idx = buf.indexOf('\n')) !== -1) {
+        let line = buf.slice(0, idx + 1);
+        buf = buf.slice(idx + 1);
+        const stripped = line.trimEnd();
+        if (stripped.startsWith('data:') && !stripped.endsWith('[DONE]')) {
+          try {
+            const payload = JSON.parse(stripped.slice(5).trim());
+            const delta = payload?.choices?.[0]?.delta;
+            if (delta && typeof delta.content !== 'string' && typeof delta.reasoning_content === 'string' && delta.reasoning_content.length) {
+              delta.content = delta.reasoning_content;
+            }
+            line = `data: ${JSON.stringify(payload)}\n`;
+          } catch { /* not JSON — pass the line through verbatim */ }
+        }
+        this.push(line);
+      }
+      cb();
+    },
+    flush(cb) {
+      if (buf.length) this.push(buf);
+      cb();
+    },
+  });
+};
+
+
 
 /**
  * Builds the exact-after-answer core. `validateBody`/`normalizeModelIds` are the
  * shared server.mjs validators passed in by createApp (no import cycle).
  */
-export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath = '.state/postpriced.sqlite', modelIds, network, facilitatorUrl = PAYAI_FACILITATOR, facilitator, revision = 'development', validateBody, normalizeModelIds, internalBearer }) {
+export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath = '.state/postpriced.sqlite', modelIds, network, facilitatorUrl = PAYAI_FACILITATOR, facilitator, revision = 'development', validateBody, normalizeModelIds, internalBearer, probeTimeoutMs }) {
   if (facilitatorUrl !== PAYAI_FACILITATOR || (network !== undefined && network !== BASE_NETWORK)) throw new Error('Unsupported or mismatched payment-network policy');
   if (!isAddress(sellerAddress) || !upstreamKey || typeof validateBody !== 'function' || typeof normalizeModelIds !== 'function') throw new Error('Seller, private upstream key and shared validators required');
   if (internalBearer != null && !INTERNAL_BEARER_PATTERN.test(internalBearer)) throw new Error('Internal bearer must be 16–256 letters, digits, dots, underscores or hyphens');
@@ -94,14 +159,20 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     note: 'Non-payable estimate: the exact amount is the metered usage of the answer generated for this request; the payable 402/invoice is returned only after the answer exists.',
   });
   // The internal credit health catalog: one probe per model, never on the payment path.
-  const health = createCreditHealthCatalog();
+  const health = createCreditHealthCatalog({ maxConcurrentProbes: 4 });
   const getPaymentRequired = (url = endpoint, model = pricedModels[0]) => ({ ...estimateQuote(model), x402Version: 2, resource: { url, description: 'non-payable estimate; the exact invoice is returned after the answer is generated and metered', mimeType: 'application/json' }, accepts: [] });
-  const models = { object: 'list', pricing: { ...TARIFF }, tariffs: modelTariffMap(pricedModels), data: pricedModels.map(id => ({ id, object: 'model', payment: {
+  // Builds the /v1/models catalog for the given ids. Used both for the static full
+  // list and the credit-filtered "servable" list.
+  const buildCatalog = ids => ({ object: 'list', pricing: { ...TARIFF }, tariffs: modelTariffMap(ids), data: ids.map(id => ({ id, object: 'model', context_length: MODEL_CONTEXT[id] || 128000, payment: {
     protocol: 'x402-v2', scheme: 'exact', network: BASE_NETWORK, asset: BASE_USDC, assetTransferMethod: 'eip3009',
     facilitator: facilitatorUrl, payTo: sellerAddress, billing: 'actual_tokens_exact_after_answer', unit: 'actual_tokens_and_request',
     gatewayDepositRequired: false, restrictedPayer: false, restrictedTestnet: false, priceUSDC: tariffForModel(id).request_fee,
     responseRecoveryHours: 24, pricing: tariffForModel(id),
-  }, limits })) };
+  }, limits })) });
+  // Full catalog (all configured models) plus the credit-filtered view (only models
+  // that still have credit — what OpenRouter-style clients should actually see).
+  const models = buildCatalog(pricedModels);
+  const servableModels = () => buildCatalog(health.servable(pricedModels));
   if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(dbPath);
   db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
@@ -168,6 +239,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
         const response = await fetch(upstream, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${upstreamKey}` }, body: JSON.stringify({ ...body, stream: false }), redirect: 'error', signal: AbortSignal.timeout(180000) });
         if (!response.ok) { await response.body?.cancel(); throw new Error('Upstream rejected'); }
         completion = JSON.parse(await response.text());
+        surfaceReasoningContent(completion);
         if (completion.error || completion.choices?.length !== 1 || typeof completion.choices[0]?.message?.content !== 'string' || !completion.choices[0].message.content.length) throw new Error('No valid upstream answer');
       } catch { return failure(502, 'Upstream failed or returned an incomplete answer; nothing was charged', requestId); }
       let usage, atomic;
@@ -271,9 +343,71 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   app.set('case sensitive routing', true);
   app.set('strict routing', true);
   app.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
+
+  // Internal zero-payment inference bypass for our own machines. Registered BEFORE the
+  // paid path's 20kb JSON parser so it is never subject to paid-path request limits, and
+  // it streams upstream SSE straight through (real streaming, like OpenRouter). This
+  // route only exists when INTERNAL_BEARER is configured, never journals, never settles
+  // and never issues a 402.
+  if (internalBearer != null) {
+    const internal = express.Router();
+    internal.use(express.json({ limit: '100mb', strict: true }));
+    internal.get('/models', (req, res) => {
+      if (!bearerTokenMatches(readBearerToken(req), internalBearer)) return res.status(401).json({ error: 'Unauthorized' });
+      res.json(servableModels());
+    });
+    internal.post('/chat/completions', async (req, res) => {
+      if (!bearerTokenMatches(readBearerToken(req), internalBearer)) return res.status(401).json({ error: 'Unauthorized' });
+      const body = req.body ?? {};
+      if (!body || typeof body !== 'object') return res.status(404).json({ error: 'Unknown model' });
+      const match = pricedModels.find(id => typeof id === 'string' && id.toLowerCase() === String(body.model).toLowerCase());
+      if (!match) return res.status(404).json({ error: 'Unknown model' });
+      const routed = { ...body, model: match };
+      try {
+        const response = await fetch(upstream, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${upstreamKey}` },
+          body: JSON.stringify(routed),
+          redirect: 'error',
+          signal: AbortSignal.timeout(180000),
+        });
+        if (body.stream) {
+          // Real streaming: pipe the upstream SSE through a reasoning-content merge so
+          // reasoning models (Atria) deliver their answer in `content`, not only
+          // `reasoning_content`, which Hermes ignores. Chunks stay line-buffered.
+          res.status(response.status);
+          res.set('Content-Type', response.headers.get('content-type') || 'text/event-stream');
+          res.set('Cache-Control', 'no-store');
+          res.flushHeaders();
+          Readable.fromWeb(response.body).pipe(reasoningStreamTransform()).pipe(res);
+          return;
+        }
+        const text = await response.text();
+        // Surface reasoning_content → content for reasoning models so Hermes (which
+        // reads only `content`) gets the answer. Pass-through is untouched when the
+        // upstream did not return a JSON completion (e.g. SSE) or already had content.
+        let out = text;
+        const ctype = response.headers.get('content-type') || '';
+        if (ctype.includes('application/json')) {
+          try {
+            const parsed = JSON.parse(text);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              surfaceReasoningContent(parsed);
+              out = JSON.stringify(parsed);
+            }
+          } catch { /* not JSON — pass through verbatim */ }
+        }
+        res.status(response.status).type(ctype || 'application/json').send(out);
+      } catch (error) {
+        res.status(502).json({ error: 'Upstream unreachable', detail: error.message });
+      }
+    });
+    app.use('/v1/internal', internal);
+  }
+
   app.use(express.json({ limit: '20kb', strict: true }));
   app.get('/healthz', (_req, res) => res.json({ status: 'ok', revision, network: BASE_NETWORK, mode: POSTPRICED_MODE }));
-  app.get('/v1/models', (_req, res) => res.json(models));
+  app.get('/v1/models', (_req, res) => res.json(servableModels()));
   app.post(PATH, async (req, res) => {
     const result = await executePaid({ body: req.body, paymentHeader: req.get('PAYMENT-SIGNATURE'), idempotencyKey: req.get('Idempotency-Key') });
     res.status(result.status).set(result.headers).send(result.body);
@@ -282,7 +416,18 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   mountMcp(app, core);
   // The internal credit-health endpoint is only mounted with a bearer, and never on
   // the payment path: it answers no 402, journals nothing and settles nothing.
-  if (internalBearer != null) mountCreditHealth(app, { catalog: health, modelIds: pricedModels, internalBearer, upstreamUrl, upstreamKey });
+  if (internalBearer != null) mountCreditHealth(app, { catalog: health, modelIds: pricedModels, internalBearer, upstreamUrl, upstreamKey, probeTimeoutMs });
+  // Background credit prober: keeps the catalog warm so /v1/models only ever lists
+  // models that still have credit. Opt-in via CREDIT_PROBE_INTERVAL_MS (production);
+  // off by default so tests and bare deployments never fire background upstream calls.
+  const creditProbeIntervalMs = Number(process.env.CREDIT_PROBE_INTERVAL_MS || 0);
+  if (internalBearer != null && Number.isFinite(creditProbeIntervalMs) && creditProbeIntervalMs > 0) {
+    const probeCtx = { upstreamUrl, upstreamKey, timeoutMs: probeTimeoutMs };
+    const warmCredits = async () => { try { await health.probeAll(pricedModels, probeCtx); } catch {} };
+    warmCredits();
+    const creditTimer = setInterval(warmCredits, creditProbeIntervalMs);
+    creditTimer.unref?.();
+  }
   app.use(express.static(fileURLToPath(new URL('./public', import.meta.url)), { dotfiles: 'deny', index: 'index.html', maxAge: 0 }));
   app.use((_req, res) => res.status(404).json({ error: 'Not found' }));
   app.use((error, _req, res, _next) => res.status(Number.isInteger(error.status) && error.status >= 400 && error.status < 500 ? error.status : error instanceof SyntaxError ? 400 : 500).json({ error: 'Request rejected' }));
