@@ -187,11 +187,13 @@ test('usage above the authorization ceiling is refused without an invoice or a c
   assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 1 });
 });
 
-test('oversized or unsupported request bodies are rejected before generation', async t => {
+test('oversized and unsupported request bodies are accepted (no request-shape limits) and prepared', async t => {
   const h = await harness(t);
-  assert.equal((await h.send({ ...body(MODEL_IDS[0]), max_tokens: 513 })).status, 400);
-  assert.equal((await h.send({ ...body(MODEL_IDS[0]), messages: [{ role: 'user', content: 'x'.repeat(17000) }] })).status, 400);
-  assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 0 });
+  // max_tokens above the old 512 cap is accepted; a huge message is accepted.
+  assert.equal((await h.send({ ...body(MODEL_IDS[0]), max_tokens: 100000 })).status, 402);
+  assert.equal((await h.send({ ...body(MODEL_IDS[0]), messages: [{ role: 'user', content: 'x'.repeat(17000) }] })).status, 402);
+  // Both were generated once (402 = answer prepared, metered, awaiting payment).
+  assert.equal(h.counters.inference, 2);
 });
 
 test('the paid retry settles the exact metered amount, never the ceiling, and returns the answer with the invoice', async t => {

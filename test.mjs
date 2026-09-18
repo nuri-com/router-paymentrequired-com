@@ -410,9 +410,12 @@ test('unknown networks and wrong facilitator environment fail at startup', async
   await assert.rejects(createApp({ ...base, network: 'eip155:137', facilitatorUrl: 'https://gateway-api-testnet.circle.com' }), /payment-network policy/);
 });
 
-test('bounded text request rejects unpriced models and unsupported expensive options', () => {
+test('validateBody rejects only unpriced models and a missing messages array', () => {
   assert.equal(validateBody(body).max_tokens, 8);
-  for (const invalid of [{ ...body, model: 'gpt-image-2' }, { ...body, max_tokens: 513 }, { ...body, max_tokens: -1 }, { ...body, max_tokens: 1.5 }, { ...body, n: 20 }, { ...body, tools: [] }, { ...body, stream: 'true' }, { ...body, messages: [] }, { ...body, messages: [{ role: 'user', content: [{ type: 'image_url' }] }] }, { ...body, messages: [{ role: 'user', content: 'x'.repeat(17000) }] }]) assert.throws(() => validateBody(invalid));
+  // Unpriced model still rejected; a missing/empty messages array still rejected.
+  for (const invalid of [{ ...body, model: 'gpt-image-2' }, { ...body, messages: [] }, { ...body, messages: undefined }]) assert.throws(() => validateBody(invalid));
+  // Request-shape limits are gone (1:1 OpenRouter): these are all accepted now.
+  for (const accepted of [{ ...body, max_tokens: 100000 }, { ...body, n: 20 }, { ...body, tools: [] }, { ...body, temperature: 0.2 }, { ...body, top_p: 0.9 }, { ...body, messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'x' } }] }] }, { ...body, messages: [{ role: 'user', content: 'x'.repeat(17000) }] }]) assert.doesNotThrow(() => validateBody(accepted));
 });
 test('unpaid and bearer-only requests return a canonical x402-v2 challenge without inference', async t => {
   const h = await harness(t);
@@ -427,9 +430,9 @@ test('unpaid and bearer-only requests return a canonical x402-v2 challenge witho
   }
   assert.deepEqual(h.counters, { settles: 0, inference: 0 });
 });
-test('validation occurs before a payment can be submitted', async t => {
+test('validation (unpriced model) still occurs before a payment can be submitted', async t => {
   const h = await harness(t);
-  assert.equal((await h.send({ ...body, max_tokens: 513 }, header(await h.sign()))).status, 400);
+  assert.equal((await h.send({ ...body, model: 'gpt-image-2' }, header(await h.sign()))).status, 400);
   assert.equal((await h.send(body, { 'PAYMENT-SIGNATURE': 'not-json' })).status, 402);
   const payment = await h.sign();
   payment.accepted.network = 'eip155:8453';

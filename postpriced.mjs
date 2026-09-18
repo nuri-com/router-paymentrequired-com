@@ -57,9 +57,35 @@ const MODEL_CONTEXT = {
   'muse-spark-1.3': 128000, 'muse-spark-1.3-contributor': 128000,
   'muse-spark-1.2': 128000, 'muse-spark-1.2-contributor': 128000, 'muse-spark-1.1': 128000,
 };
+// OpenRouter free models (served through the free internal path, never the paid path).
+// Context windows come from OpenRouter's live /models catalog (read on 2026-09-18).
+const FREE_MODEL_CONTEXT = {
+  'cohere/north-mini-code:free': 256000,
+  'deepseek/deepseek-v4-flash-0731:free': 1048576,
+  'dots-studio/dots-3-note-preview:free': 512000,
+  'google/gemma-4-26b-a4b-it:free': 262144,
+  'google/gemma-4-31b-it:free': 262144,
+  'inclusionai/ling-3.0-flash-fin:free': 262144,
+  'inclusionai/ling-3.0-flash-sante:free': 262144,
+  'inclusionai/ling-3.0-flash-vl:free': 262144,
+  'liquid/lfm-2.5-2.6b:free': 65536,
+  'nex-agi/nex-n2.5-mini:free': 262144,
+  'nex-agi/nex-n2.5-pro:free': 262144,
+  'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free': 256000,
+  'nvidia/nemotron-3-super-120b-a12b:free': 262144,
+  'nvidia/nemotron-3-ultra-550b-a55b:free': 1000000,
+  'nvidia/nemotron-3.5-content-safety:free': 128000,
+  'nvidia/nemotron-3.5-lightning:free': 1000000,
+  'poolside/laguna-s-2.1:free': 262144,
+  'poolside/laguna-xs-2.1:free': 262144,
+  'qwen/qwen3.8-27b:free': 262144,
+  'thinkingmachines/inkling-small:free': 1048576,
+  'thinkingmachines/inkling:free': 1048576,
+  'z-ai/glm-5.2:free': 32768,
+};
 const sameAddress = (a, b) => typeof a === 'string' && b !== undefined && a.toLowerCase() === b.toLowerCase();
 const hash = value => createHash('sha256').update(value).digest('hex');
-const limits = { requestBytes: 16384, outputTokens: 512, messages: 16, streaming: 'not supported (buffered JSON)' };
+const limits = { requestBytes: null, outputTokens: null, messages: null, streaming: 'buffered JSON (paid path), realtime SSE (free path)' };
 
 
 // NOTE: reasoning models (e.g. Atria) stream their internal chain-of-thought in
@@ -73,7 +99,7 @@ const limits = { requestBytes: 16384, outputTokens: 512, messages: 16, streaming
  * Builds the exact-after-answer core. `validateBody`/`normalizeModelIds` are the
  * shared server.mjs validators passed in by createApp (no import cycle).
  */
-export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath = '.state/postpriced.sqlite', modelIds, network, facilitatorUrl = PAYAI_FACILITATOR, facilitator, revision = 'development', validateBody, normalizeModelIds, internalBearer, probeTimeoutMs }) {
+export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath = '.state/postpriced.sqlite', modelIds, network, facilitatorUrl = PAYAI_FACILITATOR, facilitator, revision = 'development', validateBody, normalizeModelIds, internalBearer, probeTimeoutMs, openrouterKey, openrouterFreeModelIds }) {
   if (facilitatorUrl !== PAYAI_FACILITATOR || (network !== undefined && network !== BASE_NETWORK)) throw new Error('Unsupported or mismatched payment-network policy');
   if (!isAddress(sellerAddress) || !upstreamKey || typeof validateBody !== 'function' || typeof normalizeModelIds !== 'function') throw new Error('Seller, private upstream key and shared validators required');
   if (internalBearer != null && !INTERNAL_BEARER_PATTERN.test(internalBearer)) throw new Error('Internal bearer must be 16–256 letters, digits, dots, underscores or hyphens');
@@ -82,6 +108,13 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   const upstream = new URL(upstreamUrl);
   if (upstream.protocol !== 'http:' || upstream.hostname !== '127.0.0.1' || upstream.pathname !== PATH) throw new Error('Upstream must be loopback inference endpoint');
   const pricedModels = normalizeModelIds(modelIds);
+  // Optional second upstream: OpenRouter free models, served ONLY through the free
+  // internal path (never billed). A model id in `openrouterFreeModelIds` routes to
+  // OpenRouter instead of the loopback CPA. Present only when a key is configured.
+  const openrouterFree = (openrouterFreeModelIds ?? []).length ? normalizeModelIds(openrouterFreeModelIds) : [];
+  const openrouterEndpoint = openrouterKey != null
+    ? (() => { const u = new URL('https://openrouter.ai/api/v1/chat/completions'); if (!/^sk-or-v1-/.test(openrouterKey)) throw new Error('OpenRouter key must be sk-or-v1-*'); return u; })()
+    : null;
   const mcpEndpoint = new URL('/mcp', publicUrl).href;
   const scheme = new ExactEvmScheme();
   const baseline = await scheme.parsePrice('$0.001', BASE_NETWORK);
@@ -142,8 +175,15 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   }, limits })) });
   // Full catalog (all configured models) plus the credit-filtered view (only models
   // that still have credit — what OpenRouter-style clients should actually see).
+  // OpenRouter free models are appended to the free surface: they are always served
+  // (no credit concept) and carry no x402 payment block.
   const models = buildCatalog(pricedModels);
-  const servableModels = () => buildCatalog(health.servable(pricedModels));
+  const buildFreeCatalog = ids => ({ object: 'list', data: ids.map(id => ({ id, object: 'model', context_length: FREE_MODEL_CONTEXT[id] || 128000, free: true })) });
+  const freeModelsCatalog = buildFreeCatalog(openrouterFree);
+  const servableModels = () => {
+    const priced = buildCatalog(health.servable(pricedModels));
+    return { ...priced, data: [...priced.data, ...freeModelsCatalog.data] };
+  };
   if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(dbPath);
   db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
@@ -330,13 +370,19 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
       if (!bearerTokenMatches(readBearerToken(req), internalBearer)) return res.status(401).json({ error: 'Unauthorized' });
       const body = req.body ?? {};
       if (!body || typeof body !== 'object') return res.status(404).json({ error: 'Unknown model' });
-      const match = pricedModels.find(id => typeof id === 'string' && id.toLowerCase() === String(body.model).toLowerCase());
+      // Route by model: OpenRouter free ids go to OpenRouter, everything else to the
+      // loopback CPA. Both are matched case-insensitively against the configured ids.
+      const freeMatch = openrouterFree.find(id => typeof id === 'string' && id.toLowerCase() === String(body.model).toLowerCase());
+      const pricedMatch = pricedModels.find(id => typeof id === 'string' && id.toLowerCase() === String(body.model).toLowerCase());
+      const match = freeMatch ?? pricedMatch;
       if (!match) return res.status(404).json({ error: 'Unknown model' });
+      const target = freeMatch ? openrouterEndpoint : upstream;
+      const targetKey = freeMatch ? openrouterKey : upstreamKey;
       const routed = { ...body, model: match };
       try {
-        const response = await fetch(upstream, {
+        const response = await fetch(target, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${upstreamKey}` },
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${targetKey}` },
           body: JSON.stringify(routed),
           redirect: 'error',
           signal: AbortSignal.timeout(180000),
@@ -347,7 +393,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
         // client asked for a stream — the stream path only pipes when the upstream answered.
         if (!response.ok) {
           const text = await response.text();
-          noteUpstream(match, response.status, text);
+          if (!freeMatch) noteUpstream(match, response.status, text); // free models have no credit catalog
           res.status(response.status).type('application/json').send(text);
           return;
         }
@@ -370,7 +416,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     app.use('/v1/internal', internal);
   }
 
-  app.use(express.json({ limit: '20kb', strict: true }));
+  app.use(express.json({ limit: '100mb', strict: true }));
   app.get('/healthz', (_req, res) => res.json({ status: 'ok', version: APP_VERSION, built_at: process.env.BUILT_AT || null, built_by: process.env.BUILT_BY || null, revision, network: BASE_NETWORK, mode: POSTPRICED_MODE }));
   app.get('/v1/models', (_req, res) => res.json(servableModels()));
   app.post(PATH, async (req, res) => {

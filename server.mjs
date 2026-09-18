@@ -46,25 +46,21 @@ export function normalizeModelIds(modelIds) {
 
 export function validateBody(body, modelIds = [MODEL]) {
   if (!body || Array.isArray(body) || typeof body !== 'object') throw new Error('JSON object required');
-  if (Object.keys(body).some(k => !['model', 'messages', 'max_tokens', 'stream'].includes(k))) throw new Error('Unsupported request field');
   if (!modelIds.includes(body.model)) throw new Error(`Only ${modelIds.join(', ')} ${modelIds.length > 1 ? 'are' : 'is'} priced in this canary`);
-  if (!Array.isArray(body.messages) || body.messages.length < 1 || body.messages.length > 16) throw new Error('Supply 1–16 text messages');
-  for (const m of body.messages) {
-    if (!m || !['system', 'user', 'assistant'].includes(m.role) || typeof m.content !== 'string' || Object.keys(m).some(k => !['role', 'content'].includes(k))) throw new Error('Only text messages with role/content are supported');
-  }
-  const max_tokens = body.max_tokens ?? 64;
-  if (!Number.isInteger(max_tokens) || max_tokens < 1 || max_tokens > 512) throw new Error('max_tokens must be 1–512');
-  if (body.stream !== undefined && typeof body.stream !== 'boolean') throw new Error('stream must be boolean');
-  if (Buffer.byteLength(JSON.stringify(body)) > 16384) throw new Error('Request exceeds 16384 bytes');
-  return { model: body.model, messages: body.messages.map(({ role, content }) => ({ role, content })), max_tokens, stream: body.stream ?? false };
+  if (!Array.isArray(body.messages) || body.messages.length < 1) throw new Error('Supply at least one message');
+  // 1:1 OpenRouter: no field whitelist, no message/max_tokens/byte caps. The exact
+  // invoice is metered from the upstream's reported usage, so cost is bounded by the
+  // signed ceiling (MAX_AUTHORIZED_ATOMIC), not by request-shape limits. Every field
+  // (tools, temperature, top_p, array content, ...) passes through to the upstream.
+  return body;
 }
 
-export async function createApp({ sellerAddress, testPayer, endpoint, upstreamKey, upstreamUrl = 'http://127.0.0.1:4001/v1/chat/completions', dbPath = '.state/payments.sqlite', network: requestedNetwork = NETWORK, facilitatorUrl, facilitator, revision = 'development', modelIds, paymentMode, internalBearer, probeTimeoutMs }) {
+export async function createApp({ sellerAddress, testPayer, endpoint, upstreamKey, upstreamUrl = 'http://127.0.0.1:4001/v1/chat/completions', dbPath = '.state/payments.sqlite', network: requestedNetwork = NETWORK, facilitatorUrl, facilitator, revision = 'development', modelIds, paymentMode, internalBearer, probeTimeoutMs, openrouterKey, openrouterFreeModelIds }) {
   // Explicit response-first mode: the answer is generated and metered first, then
   // billed as an exact x402 invoice for the ACTUAL amount (PayAI facilitator). The
   // legacy exact canaries and the upto metered policy are untouched and defaulted.
   if (paymentMode === POSTPRICED_MODE) {
-    return createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath, modelIds, network: requestedNetwork, facilitatorUrl, facilitator, revision, validateBody, normalizeModelIds, internalBearer, probeTimeoutMs });
+    return createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath, modelIds, network: requestedNetwork, facilitatorUrl, facilitator, revision, validateBody, normalizeModelIds, internalBearer, probeTimeoutMs, openrouterKey, openrouterFreeModelIds });
   }
   const policy = NETWORK_POLICIES[requestedNetwork];
   if (!policy || (facilitatorUrl !== undefined && facilitatorUrl !== policy.facilitatorUrl)) throw new Error('Unsupported or mismatched payment-network policy');
@@ -407,7 +403,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (!policy || config.facilitatorUrl !== policy.facilitatorUrl || !priceOk) throw new Error('Payment policy mismatch');
     port = policy.port;
   }
-  const { app } = await createApp({ ...config, upstreamKey: process.env.UPSTREAM_KEY, dbPath: process.env.DB_PATH || '.state/payments.sqlite', revision: process.env.BUILD_SHA || 'development', internalBearer: process.env.INTERNAL_BEARER, probeTimeoutMs: Number(process.env.PROBE_TIMEOUT_MS || 60000) });
+  const { app } = await createApp({ ...config, upstreamKey: process.env.UPSTREAM_KEY, dbPath: process.env.DB_PATH || '.state/payments.sqlite', revision: process.env.BUILD_SHA || 'development', internalBearer: process.env.INTERNAL_BEARER, probeTimeoutMs: Number(process.env.PROBE_TIMEOUT_MS || 60000), openrouterKey: process.env.OPENROUTER_KEY, openrouterFreeModelIds: config.openrouterFreeModelIds });
   const server = app.listen(port, '127.0.0.1', () => console.log(JSON.stringify({ listening: `127.0.0.1:${port}`, network: config.network, paymentMode: config.paymentMode ?? 'legacy-exact-or-upto' })));
   server.requestTimeout = 200000;
   server.headersTimeout = 10000;

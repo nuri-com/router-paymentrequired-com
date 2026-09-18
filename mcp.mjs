@@ -107,9 +107,9 @@ export function createMcpServer(core) {
     model: modelSchema.optional(),
     messages: z.array(z.object({
       role: z.enum(['system', 'user', 'assistant']),
-      content: z.string().min(1).max(limits.requestBytes),
-    }).strict()).min(1).max(limits.messages),
-    max_tokens: z.number().int().min(1).max(limits.outputTokens).optional(),
+      content: z.string().min(1),
+    }).strict()).min(1),
+    max_tokens: z.number().int().min(1).optional(),
     request_id: z.string().regex(IDEMPOTENCY_KEY).optional(),
   }).strict();
 
@@ -138,15 +138,13 @@ export function createMcpServer(core) {
 
   server.registerTool(PAID_TOOL, {
     title: 'Paid chat completion',
-    description: `Paid: ${priceText} for the selected model (default ${priced.id}). Text-only messages (${limits.messages} max), ${limits.outputTokens} output tokens max, ${limits.requestBytes} input bytes max, no streaming. Call with no _meta["x402/payment"] to receive the PaymentRequired quote as an isError result; repeat the identical call with _meta["x402/payment"] = PaymentPayload. Pass request_id to make retries idempotent: the same request_id returns the same answer and receipt with X-Charged-USDC 0 and no second settlement.`,
+    description: `Paid: ${priceText} for the selected model (default ${priced.id}). Text-only messages, no streaming. Call with no _meta["x402/payment"] to receive the PaymentRequired quote as an isError result; repeat the identical call with _meta["x402/payment"] = PaymentPayload. Pass request_id to make retries idempotent: the same request_id returns the same answer and receipt with X-Charged-USDC 0 and no second settlement.`,
     inputSchema: chatInputSchema,
     outputSchema: paidOutputSchema,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   }, async (args, extra) => {
     const model = args.model ?? priced.id;
     const body = { model, messages: args.messages, stream: false, ...(args.max_tokens === undefined ? {} : { max_tokens: args.max_tokens }) };
-    const bytes = Buffer.byteLength(JSON.stringify(body));
-    if (bytes > limits.requestBytes) return errorResult(`Request is ${bytes} bytes; the priced limit is ${limits.requestBytes} bytes. No payment was settled.`);
     const payment = extractPaymentFromMeta(extra);
     // Always delegate to the shared core. With no payment it returns the native
     // PaymentRequired; in the exact-after-answer mode that call also prepares the
