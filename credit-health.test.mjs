@@ -1,0 +1,432 @@
+// Credit-probe health catalog and per-model tariff tests.
+//
+// The probe is exactly one loopback call with max_tokens:1 against a fixture
+// upstream that answers with the structured quota signals CLIProxyAPI actually
+// emits. No chain, no wallet, no x402 payment path, no journal write and no
+// settlement is involved anywhere in this file; the payment tables are never
+// opened by the health surface at all.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import express from 'express';
+import { once } from 'node:events';
+import { createApp } from './server.mjs';
+import {
+  HEALTH_PATH, PROBE_STATUSES, NEVER_PROBED, PROBE_COST,
+  classifyProbe, readProbeError, probeModel, createCreditHealthCatalog,
+  bearerTokenMatches, readBearerToken, mountCreditHealth,
+} from './credit-health.mjs';
+import {
+  MODEL_TARIFFS, PRICED_TARIFF_MODELS, TARIFF_VERSION,
+  usdcToAtomic, ratesForModel, tariffForModel, billUsageForModel, modelTariffMap, usesBaseTariff,
+} from './tariff.mjs';
+import { MAX_AUTHORIZED_ATOMIC, TARIFF, formatAtomic } from './metering.mjs';
+
+const UPSTREAM = 'http://127.0.0.1:8317/v1/chat/completions';
+const BEARER = 'internal-fixture-bearer-token';
+const RESETS_AT = 1900000000;
+
+test('PROBE_COST states the probe is free of payment and generation cost', () => {
+  assert.match(PROBE_COST, /0 USDC/);
+  assert.match(PROBE_COST, /max_tokens:1/);
+});
+
+// (a) The exact CGI/CLIProxyAPI subscription-quota signal.
+test('classifyProbe maps the usage_limit_reached 429 to an exact reset time', () => {
+  const got = classifyProbe({ httpStatus: 429, payload: { error: { type: 'usage_limit_reached', plan_type: 'pro', resets_at: RESETS_AT, resets_in_seconds: 3600 } } });
+  assert.equal(got.status, PROBE_STATUSES.quota_subscription);
+  assert.equal(got.severity, 'warn');
+  assert.equal(got.resets_at, RESETS_AT);
+  assert.equal(got.resets_in_seconds, 3600);
+  assert.equal(got.plan_type, 'pro');
+  assert.match(got.detail, /subscription quota reached/);
+});
+
+// (a) without an epoch is still classified, but with no invented reset time.
+test('a usage_limit_reached without resets_at is classified but does not invent a reset time', () => {
+  const got = classifyProbe({ httpStatus: 429, payload: { error: { type: 'usage_limit_reached', resets_at: 'not-a-number' } } });
+  assert.equal(got.status, PROBE_STATUSES.quota_subscription);
+  assert.equal(got.resets_at, null);
+  assert.equal(got.resets_in_seconds, null);
+  assert.equal(got.plan_type, null);
+});
+
+// (b) The model-cooldown signal: every credential of this model is cooling down.
+test('classifyProbe maps the model_cooldown 429 to a cooldown with the last upstream error', () => {
+  const got = classifyProbe({ httpStatus: 429, payload: { error: { code: 'model_cooldown', last_upstream_error: 'usage_limit_reached: plan pro' } } });
+  assert.equal(got.status, PROBE_STATUSES.quota_cooldown);
+  assert.equal(got.severity, 'warn');
+  assert.equal(got.last_upstream_error, 'usage_limit_reached: plan pro');
+});
+
+test('a bare 429 without a structured quota type is quota_unknown, never healthy', () => {
+  const got = classifyProbe({ httpStatus: 429, payload: { error: { message: 'Too Many Requests' } } });
+  assert.equal(got.status, PROBE_STATUSES.quota_unknown);
+  assert.equal(got.severity, 'warn');
+});
+
+test('402 and 403 are hard down states and 200 is healthy', () => {
+  assert.equal(classifyProbe({ httpStatus: 402, payload: { error: { message: 'insufficient credits' } } }).status, PROBE_STATUSES.payment_required);
+  assert.equal(classifyProbe({ httpStatus: 403, payload: { error: { message: 'bad key' } } }).status, PROBE_STATUSES.forbidden);
+  const ok = classifyProbe({ httpStatus: 200, payload: { choices: [{ message: { content: 'probe ok' } }] } });
+  assert.equal(ok.status, PROBE_STATUSES.healthy);
+  assert.equal(ok.severity, 'ok');
+});
+
+test('a 2xx body carrying an error object is never reported healthy', () => {
+  assert.equal(classifyProbe({ httpStatus: 200, payload: { error: { message: 'wrapped failure' } } }).status, PROBE_STATUSES.upstream_error);
+});
+
+test('readProbeError accepts the envelope, string and flat shapes an upstream may send', () => {
+  assert.deepEqual(readProbeError({ error: { type: 'usage_limit_reached' } }), { type: 'usage_limit_reached' });
+  assert.deepEqual(readProbeError({ error: 'plain message' }), { message: 'plain message' });
+  assert.deepEqual(readProbeError({ type: 'error', error: { code: 'model_cooldown' } }), { code: 'model_cooldown' });
+  assert.deepEqual(readProbeError({ code: 'x', type: 'error', message: 'flat' }), { code: 'x', type: 'error', message: 'flat' });
+  assert.equal(readProbeError({ ok: true }), null);
+});
+
+// Loopback fixture upstream answering with every quota signal the probe must read.
+async function upstreamFixture() {
+  const state = { status: 200, payload: null, received: [] };
+  const app = express();
+  app.use(express.json({ limit: '8kb' }));
+  app.post('/v1/chat/completions', (req, res) => {
+    state.received.push(req.body);
+    if (state.status === 200) return res.json(state.payload ?? { id: 'probe', choices: [{ message: { content: 'ok' } }], usage: { prompt_tokens: 3, completion_tokens: 1 } });
+    res.status(state.status).json(state.payload ?? { error: { message: 'fixture quota state' } });
+  });
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return { state, server, url: `http://127.0.0.1:${server.address().port}/v1/chat/completions`, close: () => new Promise(r => server.close(r)) };
+}
+
+test('probeModel sends max_tokens:1 and reads the quota signal over loopback', async t => {
+  const upstream = await upstreamFixture();
+  t.after(upstream.close);
+  const ok = await probeModel({ model: 'subs/gpt-5.5-flash', upstreamUrl: upstream.url, upstreamKey: 'fixture-key' });
+  assert.equal(ok.status, PROBE_STATUSES.healthy);
+  assert.equal(upstream.state.received[0].max_tokens, 1, 'the probe can never cost a generation');
+  assert.equal(upstream.state.received[0].stream, false);
+  assert.ok(ok.latency_ms >= 0);
+
+  upstream.state.status = 429;
+  upstream.state.payload = { error: { type: 'usage_limit_reached', plan_type: 'pro', resets_at: RESETS_AT, resets_in_seconds: 7200 } };
+  const quota = await probeModel({ model: 'subs/gpt-5.5-flash', upstreamUrl: upstream.url, upstreamKey: 'fixture-key' });
+  assert.equal(quota.status, PROBE_STATUSES.quota_subscription);
+  assert.equal(quota.resets_at, RESETS_AT);
+  assert.equal(quota.http_status, 429);
+
+  upstream.state.payload = { error: { code: 'model_cooldown', last_upstream_error: 'usage_limit_reached' } };
+  const cooldown = await probeModel({ model: 'subs/gpt-5.5-flash', upstreamUrl: upstream.url, upstreamKey: 'fixture-key' });
+  assert.equal(cooldown.status, PROBE_STATUSES.quota_cooldown);
+
+  upstream.state.status = 402;
+  upstream.state.payload = null;
+  assert.equal((await probeModel({ model: 'subs/gpt-5.5-flash', upstreamUrl: upstream.url, upstreamKey: 'fixture-key' })).status, PROBE_STATUSES.payment_required);
+});
+
+test('an unparsable probe body is still classified and its head is kept', async t => {
+  const upstream = await upstreamFixture();
+  t.after(upstream.close);
+  const server = upstream.server;
+  server.removeAllListeners('request');
+  server.on('request', (_req, res) => { res.writeHead(500, { 'Content-Type': 'text/plain' }); res.end('not json at all'); });
+  const got = await probeModel({ model: 'subs/gpt-5.5-flash', upstreamUrl: upstream.url, upstreamKey: 'fixture-key' });
+  assert.equal(got.status, PROBE_STATUSES.upstream_error);
+  assert.equal(got.unparsed_body, 'not json at all');
+  assert.equal(got.payload, null);
+});
+
+test('the catalog records, expires and goes stale without ever throwing', async t => {
+  const upstream = await upstreamFixture();
+  t.after(upstream.close);
+  const catalog = createCreditHealthCatalog({ ttlMs: 60_000, staleMs: 120_000, minProbeIntervalMs: 1000 });
+  const observed = await catalog.probe('subs/gpt-6-astra', { upstreamUrl: upstream.url, upstreamKey: 'fixture-key' });
+  assert.equal(observed.status, PROBE_STATUSES.healthy);
+  assert.equal(observed.cost, PROBE_COST);
+  assert.equal(catalog.size, 1);
+  const cached = await catalog.probe('subs/gpt-6-astra', { upstreamUrl: upstream.url, upstreamKey: 'fixture-key' });
+  assert.equal(cached.probe_seq, observed.probe_seq, 'within minProbeIntervalMs the upstream is not called again');
+  assert.equal(cached.deduped, true);
+  assert.equal(catalog.get('never-probed-model'), null);
+  const listed = catalog.snapshot(['subs/gpt-6-astra', 'never-probed-model']);
+  assert.equal(listed[0].stale, false);
+  assert.equal(listed[0].expired, false);
+  assert.equal(listed[1].status, NEVER_PROBED);
+  assert.equal(listed[1].severity, 'unknown');
+  const summary = catalog.summary(['subs/gpt-6-astra', 'never-probed-model']);
+  assert.equal(summary.counts.ok, 1);
+  assert.equal(summary.counts.unknown, 1);
+  assert.deepEqual(summary.unknown, ['never-probed-model']);
+  assert.deepEqual(summary.ok, ['subs/gpt-6-astra']);
+});
+
+test('a probe failure is recorded as unreachable instead of rejecting', async t => {
+  const catalog = createCreditHealthCatalog();
+  const got = await catalog.probe('subs/gpt-6-astra', { upstreamUrl: 'http://127.0.0.1:1/v1/chat/completions', upstreamKey: 'k', timeoutMs: 500 });
+  assert.equal(got.status, PROBE_STATUSES.unreachable);
+  assert.equal(got.severity, 'down');
+  assert.match(got.detail, /probe failed|timed out|refused/i);
+  assert.ok(got.latency_ms >= 0);
+});
+
+test('probeAll spreads a quota state across models with bounded concurrency and never rejects', async t => {
+  const upstream = await upstreamFixture();
+  t.after(upstream.close);
+  const catalog = createCreditHealthCatalog({ minProbeIntervalMs: 0, maxConcurrentProbes: 2 });
+  const models = ['subs/gpt-6-astra', 'subs/gpt-5.6-luna', 'subs/gpt-6.5-think'];
+  const results = await catalog.probeAll(models, { upstreamUrl: upstream.url, upstreamKey: 'fixture-key' });
+  assert.deepEqual(results.map(r => r.model), models);
+  assert.equal(results.every(r => r.status === PROBE_STATUSES.healthy), true);
+  assert.equal(catalog.size, 3);
+  assert.deepEqual(await catalog.probeAll(null, {}), []);
+});
+
+test('bearer matching is constant-time in length and rejects mismatched or absent tokens', () => {
+  assert.equal(bearerTokenMatches(BEARER, BEARER), true);
+  assert.equal(bearerTokenMatches('other-fixture-bearer', BEARER), false);
+  assert.equal(bearerTokenMatches(BEARER.slice(0, -1), BEARER), false);
+  assert.equal(bearerTokenMatches('', BEARER), false);
+  assert.equal(bearerTokenMatches(undefined, BEARER), false);
+  assert.equal(bearerTokenMatches(BEARER, undefined), false);
+});
+
+test('readBearerToken parses the Authorization header and nothing else', () => {
+  assert.equal(readBearerToken({ get: () => `Bearer ${BEARER}` }), BEARER);
+  assert.equal(readBearerToken({ get: () => `bearer ${BEARER}` }), BEARER);
+  assert.equal(readBearerToken({ get: () => BEARER }), null);
+  assert.equal(readBearerToken({ get: () => 'Basic xyz' }), null);
+  assert.equal(readBearerToken({ get: () => undefined }), null);
+});
+
+test('mountCreditHealth validates its inputs', async () => {
+  const catalog = createCreditHealthCatalog();
+  assert.throws(() => mountCreditHealth({}, { catalog, modelIds: ['a'], internalBearer: BEARER }), /express app/);
+  assert.throws(() => mountCreditHealth(express(), { catalog: {}, modelIds: ['a'], internalBearer: BEARER }), /credit health catalog/);
+  assert.throws(() => mountCreditHealth(express(), { catalog, modelIds: [], internalBearer: BEARER }), /priced model ids/);
+  assert.throws(() => mountCreditHealth(express(), { catalog, modelIds: ['a'], internalBearer: 'short' }), /Internal bearer/);
+  assert.throws(() => mountCreditHealth(express(), { catalog, modelIds: ['a'] }), /Internal bearer/);
+});
+
+test('the catalog constructor rejects an inconsistent TTL configuration', () => {
+  assert.throws(() => createCreditHealthCatalog({ ttlMs: 10 }), /at least 1000ms/);
+  assert.throws(() => createCreditHealthCatalog({ ttlMs: 60_000, staleMs: 1000 }), /at least ttlMs/);
+  assert.throws(() => createCreditHealthCatalog({ maxConcurrentProbes: 0 }), /at least 1/);
+  assert.throws(() => createCreditHealthCatalog({ minProbeIntervalMs: -1 }), /non-negative/);
+});
+
+// ---------------------------------------------------------------------------
+// Integration: the real express app, the real internal endpoint, no payment path.
+// ---------------------------------------------------------------------------
+
+// null disables the internal surface; the default enables it with the fixture bearer.
+async function harness(t, { internalBearer = BEARER } = {}) {
+  const bearer = internalBearer === null ? null : internalBearer;
+  const counters = { verify: 0, settle: 0, inference: 0 };
+  const state = { status: 200, payload: null };
+  const seller = '0xb36322bF12b2d0260d2700fdDf7328774f88722E';
+  const payer = '0x' + '11'.repeat(20);
+  const upstream = express();
+  upstream.use(express.json({ limit: '20kb' }));
+  upstream.post('/v1/chat/completions', (req, res) => {
+    counters.inference++;
+    if (req.body.max_tokens === 1) {
+      // The credit probe: one token, the router's own key, no payer involved.
+      if (state.status === 200) return res.json(state.payload ?? { choices: [{ message: { content: 'probe ok' } }] });
+      return res.status(state.status).json(state.payload ?? { error: { message: 'fixture quota state' } });
+    }
+    res.json({ choices: [{ message: { content: 'fixture answer' } }], usage: { prompt_tokens: 10, completion_tokens: 20 } });
+  });
+  const upstreamHost = await new Promise(resolve => {
+    const server = upstream.listen(0, '127.0.0.1', () => resolve({ server, url: `http://127.0.0.1:${server.address().port}/v1/chat/completions` }));
+  });
+  const facilitator = {
+    getSupported: async () => ({ kinds: [{ x402Version: 2, scheme: 'exact', network: 'eip155:8453' }], signers: { 'eip155:*': [] } }),
+    verify: async payment => { counters.verify++; return { isValid: true, payer: payment.payload.authorization.from }; },
+    settle: async () => { counters.settle++; return { success: true, network: 'eip155:8453', transaction: 'fixture' }; },
+  };
+  const core = await createApp({
+    paymentMode: 'exact-after-answer', network: 'eip155:8453', sellerAddress: seller, endpoint: 'https://probe.invalid/v1/chat/completions',
+    upstreamKey: 'fixture-upstream-key', upstreamUrl: upstreamHost.url, dbPath: ':memory:', modelIds: PRICED_TARIFF_MODELS, facilitator, internalBearer: bearer,
+  });
+  const gate = await new Promise(resolve => {
+    const server = core.app.listen(0, '127.0.0.1', () => resolve({ server, url: `http://127.0.0.1:${server.address().port}` }));
+  });
+  t.after(async () => { await new Promise(r => gate.server.close(r)); await new Promise(r => upstreamHost.server.close(r)); core.db.close(); });
+  return { core, counters, state, url: gate.url, upstream: upstreamHost };
+}
+
+test('the internal health endpoint is absent without a configured internal bearer', async t => {
+  const h = await harness(t, { internalBearer: null });
+  const res = await fetch(`${h.url}${HEALTH_PATH}`, { headers: { Authorization: `Bearer ${BEARER}` } });
+  assert.equal(res.status, 404, 'without an internal bearer the surface must not exist');
+});
+
+test('the internal health endpoint requires the internal bearer and never returns a payment challenge', async t => {
+  const h = await harness(t);
+  const unauth = await fetch(`${h.url}${HEALTH_PATH}`);
+  assert.equal(unauth.status, 401);
+  assert.equal(unauth.headers.get('PAYMENT-REQUIRED'), null, 'the health surface is not part of the x402 payment path');
+  const wrong = await fetch(`${h.url}${HEALTH_PATH}`, { headers: { Authorization: 'Bearer wrong-bearer-token' } });
+  assert.equal(wrong.status, 401);
+  const ok = await fetch(`${h.url}${HEALTH_PATH}`, { headers: { Authorization: `Bearer ${BEARER}` } });
+  assert.equal(ok.status, 200);
+  const body = await ok.json();
+  assert.equal(body.status, 'ok');
+  assert.equal(body.surface, 'internal-bearer');
+  assert.equal(body.payment_required, false);
+  assert.equal(body.upstream, `127.0.0.1:${new URL(h.upstream.url).port}/v1/chat/completions`);
+  assert.deepEqual(body.models.map(m => m.model), PRICED_TARIFF_MODELS);
+  assert.deepEqual(body.models.map(m => m.status), PRICED_TARIFF_MODELS.map(() => NEVER_PROBED));
+  assert.equal(body.models.every(m => m.cost === PROBE_COST), true);
+  assert.equal(body.summary.counts.unknown, PRICED_TARIFF_MODELS.length);
+  assert.equal(h.counters.inference, 0, 'listing health never calls the upstream');
+});
+
+test('probe=1 probes the models over loopback and reports the healthy state', async t => {
+  const h = await harness(t);
+  const res = await fetch(`${h.url}${HEALTH_PATH}?probe=1`, { headers: { Authorization: `Bearer ${BEARER}` } });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.deepEqual(body.probed.map(p => p.model), PRICED_TARIFF_MODELS);
+  assert.deepEqual(body.probed.map(p => p.status), PRICED_TARIFF_MODELS.map(() => PROBE_STATUSES.healthy));
+  assert.deepEqual(body.summary.counts, { ok: PRICED_TARIFF_MODELS.length, warn: 0, down: 0, unknown: 0 });
+  assert.equal(body.models.every(m => m.status === PROBE_STATUSES.healthy && m.expired === false), true);
+  assert.equal(h.counters.inference, PRICED_TARIFF_MODELS.length, 'one max_tokens:1 probe per model');
+  // The probe never journaled or settled anything; the payment tables are untouched.
+  assert.equal(h.counters.verify, 0);
+  assert.equal(h.counters.settle, 0);
+  assert.equal(h.core.db.prepare('SELECT COUNT(*) AS n FROM postpriced_invoices').get().n, 0);
+  assert.equal(h.core.db.prepare('SELECT COUNT(*) AS n FROM postpriced_nonces').get().n, 0);
+});
+
+test('probe=1 reflects the exact CGI quota signals: usage_limit_reached and model_cooldown', async t => {
+  const h = await harness(t, { internalBearer: BEARER });
+  h.state.status = 429;
+  h.state.payload = { error: { type: 'usage_limit_reached', plan_type: 'pro', resets_at: RESETS_AT, resets_in_seconds: 3600 } };
+  const res = await fetch(`${h.url}${HEALTH_PATH}?probe=1`, { headers: { Authorization: `Bearer ${BEARER}` } });
+  const body = await res.json();
+  assert.deepEqual(body.probed.map(p => p.status), PRICED_TARIFF_MODELS.map(() => PROBE_STATUSES.quota_subscription));
+  assert.deepEqual(body.summary.counts, { ok: 0, warn: PRICED_TARIFF_MODELS.length, down: 0, unknown: 0 });
+  const first = body.models[0];
+  assert.equal(first.resets_at, RESETS_AT);
+  assert.equal(first.resets_at_ms, RESETS_AT * 1000);
+  assert.equal(first.resets_in_seconds, 3600);
+  assert.equal(first.plan_type, 'pro');
+  assert.equal(first.severity, 'warn');
+
+  h.state.payload = { error: { code: 'model_cooldown', last_upstream_error: 'usage_limit_reached: plan pro' } };
+  // The previous probe is still TTL-fresh, so a plain probe=1 would be deduped.
+  const cooldown = await (await fetch(`${h.url}${HEALTH_PATH}?probe=1&force=1`, { headers: { Authorization: `Bearer ${BEARER}` } })).json();
+  assert.deepEqual(cooldown.probed.map(p => p.status), PRICED_TARIFF_MODELS.map(() => PROBE_STATUSES.quota_cooldown));
+  assert.equal(cooldown.models[0].last_upstream_error, 'usage_limit_reached: plan pro');
+
+  h.state.status = 402;
+  // The cooldown probe above is still TTL-fresh, so the 402 must be forced through.
+  const down = await (await fetch(`${h.url}${HEALTH_PATH}?probe=1&force=1`, { headers: { Authorization: `Bearer ${BEARER}` } })).json();
+  assert.deepEqual(down.probed.map(p => p.status), PRICED_TARIFF_MODELS.map(() => PROBE_STATUSES.payment_required));
+  assert.equal(down.summary.counts.down, PRICED_TARIFF_MODELS.length);
+});
+
+test('probe=1 for one model probes only that model and rejects an unknown one', async t => {
+  const h = await harness(t);
+  const res = await fetch(`${h.url}${HEALTH_PATH}?probe=1&model=${PRICED_TARIFF_MODELS[1]}`, { headers: { Authorization: `Bearer ${BEARER}` } });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.deepEqual(body.models.map(m => m.model), [PRICED_TARIFF_MODELS[1]]);
+  assert.equal(h.counters.inference, 1);
+  assert.equal((await fetch(`${h.url}${HEALTH_PATH}?model=unknown-model`, { headers: { Authorization: `Bearer ${BEARER}` } })).status, 404);
+  assert.equal(h.counters.inference, 1);
+});
+
+test('a probe failure surfaces as unreachable, and a paid chat still works unchanged', async t => {
+  const h = await harness(t);
+  const core = h.core;
+  const result = await core.executePaid({ body: { model: PRICED_TARIFF_MODELS[0], messages: [{ role: 'user', content: 'hi' }], max_tokens: 8 } });
+  assert.equal(result.status, 402, 'the payment path is untouched by the health surface');
+  assert.ok(result.headers['PAYMENT-REQUIRED'], 'the payment challenge is still emitted');
+  const unreachable = await core.health.probe('no-such-model', { upstreamUrl: 'http://127.0.0.1:1/v1/chat/completions', upstreamKey: 'k', timeoutMs: 300 });
+  assert.equal(unreachable.status, PROBE_STATUSES.unreachable);
+});
+
+// ---------------------------------------------------------------------------
+// Per-model tariff map.
+// ---------------------------------------------------------------------------
+
+test('usdcToAtomic is exact and rejects anything that is not a price', () => {
+  assert.equal(usdcToAtomic('1'), 1_000_000n);
+  assert.equal(usdcToAtomic('0.002'), 2_000n);
+  assert.equal(usdcToAtomic('0.5'), 500_000n);
+  assert.equal(usdcToAtomic('12'), 12_000_000n);
+  assert.throws(() => usdcToAtomic('1.1234567'), /Invalid USDC rate/);
+  assert.throws(() => usdcToAtomic('abc'), /Invalid USDC rate/);
+  assert.throws(() => usdcToAtomic(-1), /Invalid USDC rate/);
+  assert.throws(() => usdcToAtomic(''), /Invalid USDC rate/);
+});
+
+test('ratesForModel returns the base rates for an unmapped model and the mapped rates otherwise', () => {
+  const base = ratesForModel('not-a-mapped-model');
+  assert.equal(base.inputAtomicPerMillion, 1_000_000n);
+  assert.equal(base.outputAtomicPerMillion, 3_000_000n);
+  assert.equal(base.feeAtomic, 2_000n);
+  const luna = ratesForModel('subs/gpt-5.6-luna');
+  assert.equal(luna.inputAtomicPerMillion, 2_000_000n);
+  assert.equal(luna.outputAtomicPerMillion, 6_000_000n);
+  assert.equal(luna.feeAtomic, 3_000n);
+  const flash = ratesForModel('subs/gpt-5.5-flash');
+  assert.equal(flash.inputAtomicPerMillion, 500_000n, 'a sub-dollar rate stays exact at per-million precision');
+  assert.equal(flash.outputAtomicPerMillion, 1_500_000n);
+  assert.equal(flash.feeAtomic, 1_000n);
+});
+
+test('billUsageForModel prices with the model rates and stays inside the shared ceiling', () => {
+  assert.equal(billUsageForModel('subs/gpt-6-astra', { input_tokens: 10, output_tokens: 20 }), 2_070n, 'the base-tariff model bills exactly as before');
+  assert.equal(formatAtomic(billUsageForModel('subs/gpt-5.6-luna', { input_tokens: 10, output_tokens: 20 })), '0.00314', '2/M input + 6/M output + 0.003 fee = 3000 + 20 + 120 atomic');
+  assert.equal(billUsageForModel('subs/gpt-5.5-flash', { input_tokens: 10, output_tokens: 20 }), 1_035n, '0.5 USDC/M input + 1.5 USDC/M output truncate to atomic, never rounding up');
+  assert.equal(billUsageForModel('subs/gpt-6.5-think', { input_tokens: 1000, output_tokens: 1000 }), 22_000n, '4/M input + 12/M output + 0.006 fee = 6000 + 4000 + 12000 atomic');
+  for (const model of PRICED_TARIFF_MODELS) {
+    assert.ok(billUsageForModel(model, { input_tokens: 10, output_tokens: 20 }) < BigInt(MAX_AUTHORIZED_ATOMIC), 'every model stays under the shared ceiling');
+  }
+});
+
+test('tariffForModel exposes the public metadata and keeps one ceiling for all models', () => {
+  for (const model of PRICED_TARIFF_MODELS) {
+    const tariff = tariffForModel(model);
+    assert.equal(tariff.currency, 'USDC');
+    assert.equal(tariff.version, TARIFF_VERSION);
+    assert.equal(tariff.max_authorized_usdc, TARIFF.max_authorized_usdc);
+    assert.deepEqual(Object.keys(tariff).sort(), ['currency', 'input_per_million', 'max_authorized_usdc', 'output_per_million', 'request_fee', 'version'].sort());
+  }
+  assert.deepEqual(tariffForModel('subs/gpt-6-astra'), { currency: 'USDC', version: TARIFF_VERSION, input_per_million: '1', output_per_million: '3', request_fee: '0.002', max_authorized_usdc: '0.01' });
+  assert.equal(usesBaseTariff('subs/gpt-6-astra'), true);
+  assert.equal(usesBaseTariff('subs/gpt-5.6-luna'), false);
+  assert.equal(usesBaseTariff('unmapped-model'), true);
+});
+
+test('modelTariffMap lists one entry per model with rates and a sample bill', () => {
+  const map = modelTariffMap();
+  assert.deepEqual(map.map(e => e.model), PRICED_TARIFF_MODELS);
+  assert.equal(map.length, Object.keys(MODEL_TARIFFS).length);
+  const luna = map.find(e => e.model === 'subs/gpt-5.6-luna');
+  assert.equal(luna.ceiling_atomic, MAX_AUTHORIZED_ATOMIC);
+  assert.equal(luna.ceiling_usdc, '0.01');
+  assert.equal(luna.rates.input_atomic_per_million, '2000000');
+  assert.equal(luna.rates.request_fee_atomic, '3000');
+  assert.equal(luna.sample_10i_20o_usdc, '0.00314');
+  assert.deepEqual(modelTariffMap(['a', 'a', 'b']).map(e => e.model), ['a', 'b'], 'the map is deduplicated');
+  assert.deepEqual(modelTariffMap([]), []);
+});
+
+test('the app catalog exposes the per-model tariff map alongside the shared ceiling', async t => {
+  const h = await harness(t);
+  const catalog = await (await fetch(`${h.url}/v1/models`)).json();
+  assert.deepEqual(catalog.tariffs.map(e => e.model), PRICED_TARIFF_MODELS);
+  assert.equal(catalog.tariffs.length, PRICED_TARIFF_MODELS.length);
+  assert.equal(catalog.data[0].payment.pricing.version, TARIFF_VERSION);
+  assert.equal(catalog.data[1].payment.pricing.input_per_million, MODEL_TARIFFS[PRICED_TARIFF_MODELS[1]].input_per_million);
+  assert.equal(catalog.data[0].payment.priceUSDC, MODEL_TARIFFS[PRICED_TARIFF_MODELS[0]].request_fee);
+  assert.equal(catalog.pricing.version, TARIFF.version, 'the deployment-wide base tariff is still published');
+  assert.deepEqual(catalog.tariffs.every(e => e.ceiling_usdc === TARIFF.max_authorized_usdc), true);
+  const estimate = h.core.estimateQuote(PRICED_TARIFF_MODELS[1]);
+  assert.equal(estimate.pricing.input_per_million, MODEL_TARIFFS[PRICED_TARIFF_MODELS[1]].input_per_million);
+  assert.equal(estimate.max_cost_usdc, TARIFF.max_authorized_usdc);
+});

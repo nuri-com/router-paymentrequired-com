@@ -22,6 +22,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { createApp } from './server.mjs';
 import { MCP_PATH, PAID_TOOL } from './mcp.mjs';
 import { MAX_AUTHORIZED_ATOMIC, TARIFF, formatAtomic } from './metering.mjs';
+import { billUsageForModel } from './tariff.mjs';
 
 const ENDPOINT = 'https://postpriced.invalid/v1/chat/completions';
 const NETWORK_BASE = 'eip155:8453';
@@ -117,8 +118,12 @@ test('catalog advertises exact-after-answer billing on Base with the shared tari
   assert.equal(payment.gatewayDepositRequired, false);
   assert.equal(payment.restrictedPayer, false);
   assert.equal(payment.priceUSDC, TARIFF.request_fee);
+  // The deployment-wide base tariff is still published unchanged, while each model
+  // now carries its own tariff map entry (beta-2) with the same ceiling.
   assert.deepEqual(catalog.pricing, TARIFF);
-  assert.deepEqual(payment.pricing, TARIFF);
+  assert.equal(payment.pricing.version, 'beta-2');
+  assert.equal(payment.pricing.max_authorized_usdc, TARIFF.max_authorized_usdc);
+  assert.equal(payment.pricing.input_per_million, TARIFF.input_per_million, 'the base-priced model keeps its rates');
   assert.deepEqual(catalog.data.map(m => m.id), MODEL_IDS);
   const estimate = h.core.estimateQuote(MODEL_IDS[1]);
   assert.deepEqual({ model: estimate.model, max_cost_usdc: estimate.max_cost_usdc, flow: estimate.flow }, { model: MODEL_IDS[1], max_cost_usdc: '0.01', flow: 'prepare_answer_then_exact_invoice' });
@@ -393,6 +398,8 @@ test('the real x402 MCP client auto-retries the native 402 and pays the exact in
 test('three paid turns stay inside the 0.05 USDC budget and each is below the ceiling', async t => {
   const h = await harness(t);
   let total = 0n;
+  // Each model is billed with its own per-model tariff: astra 2070, luna 3140 atomic.
+  const expected = { [MODEL_IDS[0]]: USDC, [MODEL_IDS[1]]: formatAtomic(billUsageForModel(MODEL_IDS[1], { input_tokens: BASE_USAGE.prompt_tokens, output_tokens: BASE_USAGE.completion_tokens })) };
   for (let turn = 0; turn < 3; turn++) {
     const model = MODEL_IDS[turn % MODEL_IDS.length];
     const key = randomUUID();
@@ -403,9 +410,10 @@ test('three paid turns stay inside the 0.05 USDC budget and each is below the ce
     assert.ok(BigInt(quote.accepts[0].amount) < BigInt(MAX_AUTHORIZED_ATOMIC));
     total += BigInt(quote.accepts[0].amount);
     assert.equal((await res.json()).model, model);
-    assert.equal(charged, USDC);
+    assert.equal(charged, expected[model], 'the charged amount is the model own tariff');
   }
-  assert.equal(formatAtomic(total), '0.00621');
+  // Turns alternate astra (2070 atomic) and luna (3140 atomic): 2070 + 3140 + 2070 = 7280.
+  assert.equal(formatAtomic(total), '0.00728');
   assert.ok(Number(formatAtomic(total)) <= 0.05);
   assert.deepEqual(h.counters, { verify: 3, settle: 3, inference: 3 });
 });

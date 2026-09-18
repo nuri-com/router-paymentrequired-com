@@ -26,6 +26,8 @@ import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getAddress, isAddress } from 'viem';
 import { MAX_AUTHORIZED_ATOMIC, RATES, TARIFF, billUsage, formatAtomic, readUsage, withInvoice } from './metering.mjs';
+import { billUsageForModel, modelTariffMap, ratesForModel, tariffForModel } from './tariff.mjs';
+import { INTERNAL_BEARER_PATTERN, createCreditHealthCatalog, mountCreditHealth } from './credit-health.mjs';
 import { mountMcp } from './mcp.mjs';
 
 export const POSTPRICED_MODE = 'exact-after-answer';
@@ -47,9 +49,10 @@ const limits = { requestBytes: 16384, outputTokens: 512, messages: 16, streaming
  * Builds the exact-after-answer core. `validateBody`/`normalizeModelIds` are the
  * shared server.mjs validators passed in by createApp (no import cycle).
  */
-export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath = '.state/postpriced.sqlite', modelIds, network, facilitatorUrl = PAYAI_FACILITATOR, facilitator, revision = 'development', validateBody, normalizeModelIds }) {
+export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath = '.state/postpriced.sqlite', modelIds, network, facilitatorUrl = PAYAI_FACILITATOR, facilitator, revision = 'development', validateBody, normalizeModelIds, internalBearer }) {
   if (facilitatorUrl !== PAYAI_FACILITATOR || (network !== undefined && network !== BASE_NETWORK)) throw new Error('Unsupported or mismatched payment-network policy');
   if (!isAddress(sellerAddress) || !upstreamKey || typeof validateBody !== 'function' || typeof normalizeModelIds !== 'function') throw new Error('Seller, private upstream key and shared validators required');
+  if (internalBearer != null && !INTERNAL_BEARER_PATTERN.test(internalBearer)) throw new Error('Internal bearer must be 16–256 letters, digits, dots, underscores or hyphens');
   const publicUrl = new URL(endpoint);
   if (publicUrl.protocol !== 'https:' || publicUrl.pathname !== PATH || publicUrl.search || publicUrl.hash || publicUrl.username || publicUrl.password) throw new Error('Canonical HTTPS inference endpoint required');
   const upstream = new URL(upstreamUrl);
@@ -85,17 +88,19 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   };
   // Non-payable metadata: the exact invoice can only be minted after an answer exists.
   const estimateQuote = (model = pricedModels[0]) => ({
-    model, network: BASE_NETWORK, asset: BASE_USDC, pay_to: sellerAddress, pricing: { ...TARIFF },
+    model, network: BASE_NETWORK, asset: BASE_USDC, pay_to: sellerAddress, pricing: tariffForModel(model),
     max_cost_usdc: TARIFF.max_authorized_usdc, flow: 'prepare_answer_then_exact_invoice', payable: false,
     resource: { url: endpoint },
     note: 'Non-payable estimate: the exact amount is the metered usage of the answer generated for this request; the payable 402/invoice is returned only after the answer exists.',
   });
+  // The internal credit health catalog: one probe per model, never on the payment path.
+  const health = createCreditHealthCatalog();
   const getPaymentRequired = (url = endpoint, model = pricedModels[0]) => ({ ...estimateQuote(model), x402Version: 2, resource: { url, description: 'non-payable estimate; the exact invoice is returned after the answer is generated and metered', mimeType: 'application/json' }, accepts: [] });
-  const models = { object: 'list', pricing: { ...TARIFF }, data: pricedModels.map(id => ({ id, object: 'model', payment: {
+  const models = { object: 'list', pricing: { ...TARIFF }, tariffs: modelTariffMap(pricedModels), data: pricedModels.map(id => ({ id, object: 'model', payment: {
     protocol: 'x402-v2', scheme: 'exact', network: BASE_NETWORK, asset: BASE_USDC, assetTransferMethod: 'eip3009',
     facilitator: facilitatorUrl, payTo: sellerAddress, billing: 'actual_tokens_exact_after_answer', unit: 'actual_tokens_and_request',
-    gatewayDepositRequired: false, restrictedPayer: false, restrictedTestnet: false, priceUSDC: TARIFF.request_fee,
-    responseRecoveryHours: 24, pricing: { ...TARIFF },
+    gatewayDepositRequired: false, restrictedPayer: false, restrictedTestnet: false, priceUSDC: tariffForModel(id).request_fee,
+    responseRecoveryHours: 24, pricing: tariffForModel(id),
   }, limits })) };
   if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(dbPath);
@@ -116,9 +121,9 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
 
   const failure = (status, error, requestId, headers = {}) => ({ status, headers, body: { error, ...(requestId ? { requestId } : {}) } });
   const invoiceOf = (row, replay) => ({
-    scheme: 'exact', network: BASE_NETWORK, currency: TARIFF.currency, tariff_version: TARIFF.version,
+    scheme: 'exact', network: BASE_NETWORK, currency: TARIFF.currency, tariff_version: tariffForModel(row.model).version,
     usage: JSON.parse(row.usage),
-    rates: { input_atomic_per_token: RATES.inputAtomicPerToken.toString(), output_atomic_per_token: RATES.outputAtomicPerToken.toString(), request_fee_atomic: RATES.feeAtomic.toString() },
+    rates: { input_atomic_per_million: ratesForModel(row.model).inputAtomicPerMillion.toString(), output_atomic_per_million: ratesForModel(row.model).outputAtomicPerMillion.toString(), request_fee_atomic: ratesForModel(row.model).feeAtomic.toString() },
     amount_atomic: row.atomic, amount_usdc: formatAtomic(row.atomic),
     authorized_max_atomic: MAX_AUTHORIZED_ATOMIC, authorized_max_usdc: TARIFF.max_authorized_usdc,
     charged_usdc: replay ? '0' : formatAtomic(row.atomic), replayed: !!replay,
@@ -166,7 +171,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
         if (completion.error || completion.choices?.length !== 1 || typeof completion.choices[0]?.message?.content !== 'string' || !completion.choices[0].message.content.length) throw new Error('No valid upstream answer');
       } catch { return failure(502, 'Upstream failed or returned an incomplete answer; nothing was charged', requestId); }
       let usage, atomic;
-      try { usage = readUsage(completion); atomic = billUsage(usage); } catch (error) { return failure(502, `${error.message}; nothing was charged`, requestId); }
+      try { usage = readUsage(completion); atomic = billUsageForModel(body.model, usage); } catch (error) { return failure(502, `${error.message}; nothing was charged`, requestId); }
       if (atomic > CEILING) return failure(502, `Reported usage bills ${formatAtomic(atomic)} USDC, above the ${TARIFF.max_authorized_usdc} USDC ceiling; nothing was charged`, requestId);
       const token = randomBytes(24).toString('hex');
       insertInvoice.run(token, hash(token), requestId, requestHash, keyHash, body.model, JSON.stringify(completion), JSON.stringify(usage), atomic.toString(), 'quoted', Date.now() + QUOTE_TTL_MS);
@@ -273,8 +278,11 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     const result = await executePaid({ body: req.body, paymentHeader: req.get('PAYMENT-SIGNATURE'), idempotencyKey: req.get('Idempotency-Key') });
     res.status(result.status).set(result.headers).send(result.body);
   });
-  const core = { app, db, executePaid, getPaymentRequired, estimateQuote, models, mcpEndpoint, modelIds: pricedModels, pricing: { ...TARIFF }, limits, paymentMode: POSTPRICED_MODE, network: BASE_NETWORK, asset: BASE_USDC, facilitatorUrl };
+  const core = { app, db, executePaid, getPaymentRequired, estimateQuote, models, mcpEndpoint, modelIds: pricedModels, pricing: { ...TARIFF }, tariffs: modelTariffMap(pricedModels), health, limits, paymentMode: POSTPRICED_MODE, network: BASE_NETWORK, asset: BASE_USDC, facilitatorUrl };
   mountMcp(app, core);
+  // The internal credit-health endpoint is only mounted with a bearer, and never on
+  // the payment path: it answers no 402, journals nothing and settles nothing.
+  if (internalBearer != null) mountCreditHealth(app, { catalog: health, modelIds: pricedModels, internalBearer, upstreamUrl, upstreamKey });
   app.use(express.static(fileURLToPath(new URL('./public', import.meta.url)), { dotfiles: 'deny', index: 'index.html', maxAge: 0 }));
   app.use((_req, res) => res.status(404).json({ error: 'Not found' }));
   app.use((error, _req, res, _next) => res.status(Number.isInteger(error.status) && error.status >= 400 && error.status < 500 ? error.status : error instanceof SyntaxError ? 400 : 500).json({ error: 'Request rejected' }));

@@ -1,0 +1,298 @@
+// Credit-probe health catalog for the x402 LLM router.
+//
+// The router's upstream (CLIProxyAPI on loopback, 127.0.0.1:8317) does not answer
+// a depleted key with a plain 402. It reports STRUCTURED quota states, and those
+// states are the only thing that tells the operator whether a model is usable
+// right now, or when it will be again:
+//
+//   (a) HTTP 429 {error:{type:"usage_limit_reached", plan_type:"pro",
+//       resets_at:<epoch seconds>, resets_in_seconds:<n>}}
+//       -> the subscription quota is exhausted with an EXACT reset time.
+//   (b) HTTP 429 {error:{code:"model_cooldown",
+//       last_upstream_error:"usage_limit_reached: ..."}}
+//       -> every credential backing THIS model is in cooldown.
+//   plus 402 (the upstream wants money), 403 (credential refused) and 200 (fine).
+//
+// This module turns those signals into a per-model health catalog and mounts an
+// INTERNAL bearer-only endpoint that reports it. That endpoint is deliberately
+// NOT part of the x402 payment path: it never returns a 402/PAYMENT-REQUIRED
+// header, never journals a payment and never settles anything.
+//
+// A probe is exactly one loopback call with max_tokens:1 and the router's own
+// upstream key, so it can never cost the provider a generation and can never
+// bill a payer. No payment is mocked and no journal row is written: the payment
+// tables are not touched at all by this module.
+import { timingSafeEqual } from 'node:crypto';
+
+export const HEALTH_PATH = '/internal/health/credits';
+
+export const PROBE_STATUSES = Object.freeze({
+  healthy: 'healthy',
+  quota_subscription: 'quota_subscription',
+  quota_cooldown: 'quota_cooldown',
+  quota_unknown: 'quota_unknown',
+  payment_required: 'payment_required',
+  forbidden: 'forbidden',
+  unreachable: 'unreachable',
+  upstream_error: 'upstream_error',
+});
+
+const SEVERITY = Object.freeze({
+  healthy: 'ok',
+  quota_subscription: 'warn',
+  quota_cooldown: 'warn',
+  quota_unknown: 'warn',
+  payment_required: 'down',
+  forbidden: 'down',
+  unreachable: 'down',
+  upstream_error: 'down',
+});
+export const HEALTH_SEVERITIES = Object.freeze([...new Set(Object.values(SEVERITY))]);
+export const NEVER_PROBED = 'never_probed';
+
+export const PROBE_COST = '0 USDC (one loopback call, max_tokens:1, no payer)';
+const PROBE_BODY_BYTES = 65536;
+const BEARER_PATTERN = /^Bearer\s+([A-Za-z0-9._-]+)$/i;
+export const INTERNAL_BEARER_PATTERN = /^[A-Za-z0-9._-]{16,256}$/;
+
+const epochSeconds = value => {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return value;
+  if (typeof value === 'string' && /^(?:0|[1-9][0-9]{0,9})$/.test(value)) return Number(value);
+  return null;
+};
+
+/** The deepest error object of a probe payload, in any of the shapes the upstreams speak. */
+export function readProbeError(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+  const direct = payload.error;
+  if (direct && typeof direct === 'object' && !Array.isArray(direct)) return direct;
+  if (typeof direct === 'string' && direct.trim()) return { message: direct };
+  if (payload.type === 'error' && payload.error && typeof payload.error === 'object') return payload.error;
+  if ((payload.code || payload.type) && payload.message) return { code: payload.code, type: payload.type, message: payload.message };
+  return null;
+}
+
+/**
+ * Maps one raw upstream probe response to a health status. Pure: no state, no IO,
+ * so every quota signal the router must recognize is unit-testable in isolation.
+ */
+export function classifyProbe({ httpStatus, payload }) {
+  const status = typeof httpStatus === 'number' ? Math.trunc(httpStatus) : 0;
+  const error = readProbeError(payload);
+  if (status >= 200 && status < 300 && !error) {
+    return { status: PROBE_STATUSES.healthy, severity: SEVERITY.healthy, detail: 'upstream answered the probe' };
+  }
+  if (status === 429) {
+    if (error?.type === 'usage_limit_reached') {
+      // (a) The subscription quota, with the exact moment it resets.
+      const resetsAt = epochSeconds(error.resets_at);
+      const resetsIn = epochSeconds(error.resets_in_seconds);
+      return {
+        status: PROBE_STATUSES.quota_subscription, severity: SEVERITY.quota_subscription,
+        detail: `subscription quota reached${error.plan_type ? ` (plan ${error.plan_type})` : ''}`,
+        resets_at: resetsAt, resets_in_seconds: resetsIn,
+        plan_type: typeof error.plan_type === 'string' ? error.plan_type : null,
+      };
+    }
+    if (error?.code === 'model_cooldown') {
+      // (b) Every credential backing this model is cooling down.
+      return {
+        status: PROBE_STATUSES.quota_cooldown, severity: SEVERITY.quota_cooldown,
+        detail: 'all credentials for this model are in cooldown',
+        last_upstream_error: typeof error.last_upstream_error === 'string' ? error.last_upstream_error : null,
+      };
+    }
+    return { status: PROBE_STATUSES.quota_unknown, severity: SEVERITY.quota_unknown, detail: error?.message || 'rate limited' };
+  }
+  if (status === 402) return { status: PROBE_STATUSES.payment_required, severity: SEVERITY.payment_required, detail: error?.message || 'upstream demands payment' };
+  if (status === 403) return { status: PROBE_STATUSES.forbidden, severity: SEVERITY.forbidden, detail: error?.message || 'credential refused' };
+  if (error) return { status: PROBE_STATUSES.upstream_error, severity: SEVERITY.upstream_error, detail: error.message || 'upstream error' };
+  if (status >= 200 && status < 300) return { status: PROBE_STATUSES.upstream_error, severity: SEVERITY.upstream_error, detail: 'probe answered with an error object' };
+  return { status: PROBE_STATUSES.upstream_error, severity: SEVERITY.upstream_error, detail: `upstream http ${status}` };
+}
+
+/**
+ * One credit probe: a single loopback call with max_tokens:1. Nothing is settled,
+ * nothing is journaled and no payer is involved. `upstreamUrl` must already be the
+ * loopback inference endpoint the router validates at startup.
+ */
+export async function probeModel({ model, upstreamUrl, upstreamKey, timeoutMs = 8000 }) {
+  const started = Date.now();
+  const response = await fetch(upstreamUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${upstreamKey}` },
+    // One output token maximum: the probe must never cost a real generation.
+    body: JSON.stringify({ model, messages: [{ role: 'user', content: 'credit probe' }], max_tokens: 1, stream: false }),
+    redirect: 'error',
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const text = await response.text();
+  if (text.length > PROBE_BODY_BYTES) throw new Error('Oversized probe response');
+  let payload = null;
+  try { payload = text.length ? JSON.parse(text) : null; } catch { payload = null; }
+  const classified = classifyProbe({ httpStatus: response.status, payload });
+  return {
+    model, http_status: response.status, payload,
+    latency_ms: Date.now() - started,
+    unparsed_body: payload === null && text.length ? text.slice(0, 256) : null,
+    ...classified,
+  };
+}
+
+/**
+ * Per-model health catalog. Entries expire and then go stale, so an operator
+ * reading the internal endpoint always knows whether a status is current.
+ * Probes are deduplicated and concurrency-capped; a probe failure is recorded,
+ * never thrown, so the catalog is always answerable.
+ */
+export function createCreditHealthCatalog({ ttlMs = 60_000, staleMs = 300_000, minProbeIntervalMs = 5_000, maxConcurrentProbes = 4 } = {}) {
+  if (!Number.isInteger(ttlMs) || ttlMs < 1000) throw new Error('ttlMs must be at least 1000ms');
+  if (!Number.isInteger(staleMs) || staleMs < ttlMs) throw new Error('staleMs must be at least ttlMs');
+  if (!Number.isInteger(minProbeIntervalMs) || minProbeIntervalMs < 0) throw new Error('minProbeIntervalMs must be non-negative');
+  if (!Number.isInteger(maxConcurrentProbes) || maxConcurrentProbes < 1) throw new Error('maxConcurrentProbes must be at least 1');
+  const entries = new Map();
+  const inflight = new Map();
+  let seq = 0;
+  let running = 0;
+
+  const record = result => {
+    const now = Date.now();
+    const observed = {
+      model: result.model,
+      status: result.status,
+      severity: SEVERITY[result.status] ?? 'down',
+      http_status: result.http_status ?? null,
+      detail: result.detail ?? 'no detail',
+      observed_at: now,
+      expires_at: now + ttlMs,
+      stale_after: now + staleMs,
+      resets_at: result.resets_at ?? null,
+      resets_at_ms: result.resets_at !== undefined && result.resets_at !== null ? result.resets_at * 1000 : null,
+      resets_in_seconds: result.resets_in_seconds ?? null,
+      last_upstream_error: result.last_upstream_error ?? null,
+      plan_type: result.plan_type ?? null,
+      latency_ms: result.latency_ms ?? null,
+      probe_seq: ++seq,
+      cost: PROBE_COST,
+      unparsed_body: result.unparsed_body ?? null,
+    };
+    entries.set(observed.model, observed);
+    return observed;
+  };
+
+  /** Probes one model, or returns a fresh enough entry without calling the upstream. */
+  async function probe(model, ctx = {}) {
+    const existing = entries.get(model);
+    const now = Date.now();
+    if (existing && now - existing.observed_at < minProbeIntervalMs) return { ...existing, deduped: true };
+    const pending = inflight.get(model);
+    if (pending) return pending;
+    const run = (async () => {
+      if (running >= maxConcurrentProbes) {
+        // Capacity bound: keep the last known state rather than blocking the caller.
+        return existing ? { ...existing, deduped: true, reason: 'probe capacity reached' } : { model, status: NEVER_PROBED, severity: 'unknown', reason: 'probe capacity reached' };
+      }
+      running++;
+      try {
+        const result = await probeModel({ model, upstreamUrl: ctx.upstreamUrl, upstreamKey: ctx.upstreamKey, timeoutMs: ctx.timeoutMs });
+        return record(result);
+      } catch (error) {
+        return record({ model, status: PROBE_STATUSES.unreachable, http_status: null, latency_ms: Date.now() - now, detail: error.name === 'TimeoutError' || error.name === 'AbortError' ? 'probe timed out' : 'probe failed' });
+      } finally { running--; inflight.delete(model); }
+    })();
+    inflight.set(model, run);
+    return run;
+  }
+
+  /** Probes a model list with bounded concurrency; never rejects. */
+  async function probeAll(models, ctx = {}) {
+    const ids = [...new Set([...(models ?? [])].filter(id => typeof id === 'string' && id.length))];
+    const results = [];
+    for (let i = 0; i < ids.length; i += maxConcurrentProbes) {
+      results.push(...await Promise.all(ids.slice(i, i + maxConcurrentProbes).map(id => probe(id, ctx).catch(() => ({ model: id, status: NEVER_PROBED, severity: 'unknown' })))));
+    }
+    return results;
+  }
+
+  /** One entry, with live `stale`/`expired` flags; `null` when never observed. */
+  function get(model) {
+    const entry = entries.get(model);
+    if (!entry) return null;
+    const now = Date.now();
+    return { ...entry, expired: now > entry.expires_at, stale: now > entry.stale_after };
+  }
+
+  /** Catalog snapshot for a model list, including never-probed models. */
+  function snapshot(models) {
+    return [...(models ?? [])].map(model => {
+      const entry = get(model);
+      return entry ?? { model, status: NEVER_PROBED, severity: 'unknown', observed_at: null, cost: PROBE_COST };
+    });
+  }
+
+  /** Buckets the catalog; unknown holds the models that were never probed. */
+  function summary(models) {
+    // `unknown` holds the models that were never probed, so it is always reported.
+  const buckets = Object.fromEntries([...HEALTH_SEVERITIES, 'unknown'].map(severity => [severity, []]));
+    for (const entry of snapshot(models)) buckets[entry.severity]?.push(entry.model);
+    return { generated_at: Date.now(), counts: Object.fromEntries(Object.entries(buckets).map(([key, list]) => [key, list.length])), ...buckets };
+  }
+
+  // Drops a cached entry so the next probe re-reads the upstream on demand.
+  function forget(model) { return entries.delete(model); }
+  return { probe, probeAll, get, snapshot, summary, record, forget, get size() { return entries.size; } };
+}
+
+/** Constant-time bearer comparison; a missing or differently-sized token never matches. */
+export function bearerTokenMatches(received, expected) {
+  if (typeof received !== 'string' || typeof expected !== 'string' || received.length !== expected.length || received.length === 0) return false;
+  return timingSafeEqual(Buffer.from(received), Buffer.from(expected));
+}
+
+export function readBearerToken(req) {
+  const header = req.get('authorization');
+  if (typeof header !== 'string') return null;
+  const match = BEARER_PATTERN.exec(header.trim());
+  return match ? match[1] : null;
+}
+
+/**
+ * Mounts the INTERNAL credit-health endpoint. The route is only registered when an
+ * internal bearer is configured, so without one the surface does not exist at all.
+ * It answers no x402 challenge, journals nothing and settles nothing: a valid
+ * internal bearer grants access to health metadata ONLY and never to an answer.
+ * Must be registered before the app's 404 catch-all.
+ */
+export function mountCreditHealth(app, { catalog, modelIds, internalBearer, upstreamUrl, upstreamKey, probeTimeoutMs }) {
+  if (!app || typeof app.get !== 'function') throw new Error('mountCreditHealth requires an express app');
+  if (!catalog || typeof catalog.snapshot !== 'function') throw new Error('mountCreditHealth requires a credit health catalog');
+  if (!Array.isArray(modelIds) || !modelIds.length) throw new Error('mountCreditHealth requires the priced model ids');
+  if (!INTERNAL_BEARER_PATTERN.test(internalBearer ?? '')) throw new Error('Internal bearer must be 16–256 letters, digits, dots, underscores or hyphens');
+  const ids = [...modelIds];
+  const ctx = { upstreamUrl, upstreamKey, timeoutMs: probeTimeoutMs };
+  app.get(HEALTH_PATH, async (req, res) => {
+    // TTL-fresh entries are normally deduped; `force` re-probes on demand.
+    if (!bearerTokenMatches(readBearerToken(req), internalBearer)) return res.status(401).json({ error: 'Unauthorized' });
+    let models = ids;
+    if (typeof req.query.model === 'string' && req.query.model.length) {
+      if (!ids.includes(req.query.model)) return res.status(404).json({ error: 'Unknown model' });
+      models = [req.query.model];
+    }
+    let probed = null;
+    if (req.query.probe === '1') {
+      if (req.query.force === '1') for (const id of models) catalog.forget(id);
+      probed = await catalog.probeAll(models, ctx);
+      models = probed.map(entry => entry.model);
+    }
+    res.status(200).json({
+      status: 'ok',
+      surface: 'internal-bearer',
+      payment_required: false,
+      generated_at: Date.now(),
+      upstream: upstreamUrl ? new URL(upstreamUrl).host + new URL(upstreamUrl).pathname : null,
+      probed: probed ? probed.map(entry => ({ model: entry.model, status: entry.status, deduped: !!entry.deduped })) : null,
+      summary: catalog.summary(models),
+      models: catalog.snapshot(models),
+    });
+  });
+}
