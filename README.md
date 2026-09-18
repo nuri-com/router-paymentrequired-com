@@ -28,6 +28,7 @@ flowchart LR
 - **Paid path** `/v1/chat/completions`: answer-first — generate → meter actual usage → exact 402 invoice → settle via PayAI → release answer. Hard limits (20kb/16 msgs/512 tokens) protect against unpaid generations.
 - **Free path** `/v1/internal/chat/completions`: own bearer, real SSE streaming, 100mb, no limits. Never journals/settles/402.
 - **Credit filter**: both `/v1/models` surfaces list only models whose probe reports live credit (`ok`); `warn`/`down` hidden until reset.
+- **Live quota feedback**: a real non-2xx (429/402/403/5xx) from the upstream reclassifies the model in the health catalog instantly — it leaves `/v1/models` at once, not on the next 5-minute probe. So a model that 429s is never selectable again until it recovers.
 
 ## Bausteine (Code-Navigation)
 
@@ -109,6 +110,6 @@ Env: `UPSTREAM_KEY` (privater CPA-Key), `INTERNAL_BEARER` (Free-Path-Token), `PR
 ## Status
 
 - **Version:** `0.3.0` — 2026-09-18 — emino
-- Live: `https://router.paymentrequired.com` (Docker `llm-x402-direct:versioned`, yardimci `46.225.27.102`, Port 8404).
-- Deployed revision: `cpa-8317-versioned` (Commit `b46b686`). 19 Modelle; ohne Credit automatisch ausgeblendet.
+- Live: `https://router.paymentrequired.com` (Docker `llm-x402-direct:livefeed3`, yardimci `46.225.27.102`, Port 8404).
+- Deployed revision: `cpa-8317-livefeed3` (Commit `ae98cda`). 19 Modelle; ohne Credit/Live-Quota automatisch ausgeblendet.
 - Health: `GET /healthz` → `{version, built_at, built_by, revision}`.

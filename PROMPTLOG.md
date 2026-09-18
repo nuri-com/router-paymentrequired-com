@@ -6,6 +6,8 @@ Sammlung aller dauerhaften Aussagen, wer sie gesagt hat, destilliert auf ~10 Wö
 
 - **Regel:** Version + Timestamp + wer auf ALLEM (README, CHANGELOG, Release Notes, Website, App-Health). — `b46b686`
 - **Regel:** App `/healthz` liefert `version` + `built_at` + `built_by` + `revision`. — `b46b686`
+- **Regel:** echter 429 vom Upstream blendet Modell sofort aus — nicht erst beim 5-Min-Probe. — `ae98cda`
+- **Regel:** Modell das 429 wirft darf gar nicht erst anschreibbar sein. — `ae98cda`
 - **Modell:** README + CHANGELOG + PROMPTLOG — 3 Dateien, nie mehr.
 - **Regel:** docs nach JEDER Session automatisch syncen (Skill `/logs-update`).
 - **Regel:** immer fragen wer spricht, sonst keine saubere Promptlog-Quelle.
