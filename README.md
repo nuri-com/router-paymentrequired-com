@@ -53,7 +53,7 @@ sequenceDiagram
   H->>R: POST /v1/internal/chat/completions (stream)
   R->>C: POST /v1/chat/completions (loopback)
   C-->>R: SSE stream
-  R-->>H: SSE stream (reasoning_content→content)
+  R-->>H: SSE stream (Passthrough: content = Antwort, reasoning_content = Denken)
 ```
 
 **User flow (bezahlt, x402):**
@@ -70,16 +70,29 @@ sequenceDiagram
   R-->>B: Antwort + Receipt
 ```
 
-## Endpoints
+## API — HTTP Endpoints
 
-| Route | Wer | Rolle |
+| Route | Methode | Wer | Auth | Rolle |
+|---|---|---|---|---|
+| `/v1/models` | GET | public | — | Credit-gefilterter Katalog + Tarife + `context_length` |
+| `/v1/chat/completions` | POST | external | x402 `PAYMENT-SIGNATURE` | exact-after-answer, harte Limits (20kb/16 msgs/512 tokens) |
+| `/v1/internal/models` | GET | own | `Bearer INTERNAL_BEARER` | Credit-gefilterter Katalog |
+| `/v1/internal/chat/completions` | POST | own | `Bearer INTERNAL_BEARER` | frei, echtes SSE-Streaming, 100mb, keine Limits |
+| `/internal/health/credits` | GET | own | `Bearer INTERNAL_BEARER` | Probe-Status pro Modell (`?probe=1` re-probt) |
+| `/mcp` | POST | mixed | x402 (nur `chat`) | MCP Streamable-HTTP-Server |
+| `/healthz` | GET | public | — | Service-Status + Revision + Netzwerk |
+
+## API — MCP Tools
+
+MCP-Server (`/mcp`), drei Tools:
+
+| Tool | Kosten | Rolle |
 |---|---|---|
-| `GET /v1/models` | public | Credit-gefilterter Katalog + Tarife + `context_length` |
-| `POST /v1/chat/completions` | external, paid | x402 exact-after-answer, harte Limits |
-| `GET /v1/internal/models` | own bearer | Credit-gefilterter Katalog |
-| `POST /v1/internal/chat/completions` | own bearer | frei, Streaming, keine Limits |
-| `GET /internal/health/credits` | own bearer | Probe-Status pro Modell (`?probe=1` re-probt) |
-| `GET /healthz` | public | Service-Status + Revision |
+| `list_models` | free | die preislich erfassten Modelle + Payment-Anforderungen + Request-Limits |
+| `quote` | free | exakte PaymentRequired (network, asset, amount, payTo, timeout); exact-after-answer → non-payable Schätzung |
+| `chat` | paid | Completion über x402; Zahlung in `params._meta["x402/payment"]` |
+
+MCP-Zahlungsfluss: `chat` ohne `_meta["x402/payment"]` → PaymentRequired-Quote als `isError`. Identischen Call mit `_meta["x402/payment"] = PaymentPayload` wiederholen → Antwort. `request_id` macht Retries idempotent. Kein SSE, JSON-only, kein `stream:true` upstream (settlement-safe).
 
 ## Run
 
