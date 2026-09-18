@@ -4,8 +4,10 @@ Sammlung aller dauerhaften Aussagen, wer sie gesagt hat, destilliert auf ~10 Wö
 
 ## 2026-09-18 — emino
 
+- **Regel:** Version + Timestamp + wer auf ALLEM (README, CHANGELOG, Release Notes, Website, App-Health). — `b46b686`
+- **Regel:** App `/healthz` liefert `version` + `built_at` + `built_by` + `revision`. — `b46b686`
 - **Modell:** README + CHANGELOG + PROMPTLOG — 3 Dateien, nie mehr.
-- **Regel:** docs nach JEDER Session automatisch syncen (Skill `/log-update`).
+- **Regel:** docs nach JEDER Session automatisch syncen (Skill `/logs-update`).
 - **Regel:** immer fragen wer spricht, sonst keine saubere Promptlog-Quelle.
 - **Regel:** README = perfekte llms.txt — Mermaid-Architektur, Bausteine+Pfade, Flows/Journeys.
 - **Regel:** Promptlog = Sammlung aller Prompts, ~10 Wörter / 2–3 Bullets, mit Datum + wer.

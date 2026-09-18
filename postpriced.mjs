@@ -22,7 +22,7 @@ import { decodePaymentSignatureHeader, encodePaymentRequiredHeader, encodePaymen
 import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getAddress, isAddress } from 'viem';
@@ -42,6 +42,9 @@ const PATH = '/v1/chat/completions';
 const CEILING = BigInt(MAX_AUTHORIZED_ATOMIC);
 const IDEMPOTENCY_KEY = /^[A-Za-z0-9._-]{8,128}$/;
 const INVOICE_TOKEN = /^[0-9a-f]{48}$/;
+// App version, read from package.json so the health endpoint and the README never
+// drift apart. `built_at`/`built_by` come from the deploy env (see Dockerfile/run).
+const APP_VERSION = (() => { try { return JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version || 'unknown'; } catch { return 'unknown'; } })();
 // Context windows per model id, surfaced on /v1/models so OpenAI-compatible clients
 // (Hermes) stop probing-down to a fallback that is too small for long conversations.
 const MODEL_CONTEXT = {
@@ -346,7 +349,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   }
 
   app.use(express.json({ limit: '20kb', strict: true }));
-  app.get('/healthz', (_req, res) => res.json({ status: 'ok', revision, network: BASE_NETWORK, mode: POSTPRICED_MODE }));
+  app.get('/healthz', (_req, res) => res.json({ status: 'ok', version: APP_VERSION, built_at: process.env.BUILT_AT || null, built_by: process.env.BUILT_BY || null, revision, network: BASE_NETWORK, mode: POSTPRICED_MODE }));
   app.get('/v1/models', (_req, res) => res.json(servableModels()));
   app.post(PATH, async (req, res) => {
     const result = await executePaid({ body: req.body, paymentHeader: req.get('PAYMENT-SIGNATURE'), idempotencyKey: req.get('Idempotency-Key') });

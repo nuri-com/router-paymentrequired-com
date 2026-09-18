@@ -108,5 +108,7 @@ Env: `UPSTREAM_KEY` (privater CPA-Key), `INTERNAL_BEARER` (Free-Path-Token), `PR
 
 ## Status
 
-- Live: `https://router.paymentrequired.com` (Docker `llm-x402-direct:no-merge`, yardimci `46.225.27.102`, Port 8404).
-- Deployed revision: `cpa-8317-no-merge` (Commit `b46b686`). 19 Modelle; ohne Credit automatisch ausgeblendet.
+- **Version:** `0.3.0` — 2026-09-18 — emino
+- Live: `https://router.paymentrequired.com` (Docker `llm-x402-direct:versioned`, yardimci `46.225.27.102`, Port 8404).
+- Deployed revision: `cpa-8317-versioned` (Commit `b46b686`). 19 Modelle; ohne Credit automatisch ausgeblendet.
+- Health: `GET /healthz` → `{version, built_at, built_by, revision}`.
