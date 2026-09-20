@@ -216,10 +216,14 @@ export function createCreditHealthCatalog({ ttlMs = 60_000, staleMs = 300_000, m
   async function probeAll(models, ctx = {}) {
     const ids = [...new Set([...(models ?? [])].filter(id => typeof id === 'string' && id.length))];
     const results = [];
-    for (let i = 0; i < ids.length; i += maxConcurrentProbes) {
-      results.push(...await Promise.all(ids.slice(i, i + maxConcurrentProbes).map(id => probe(id, ctx).catch(() => ({ model: id, status: NEVER_PROBED, severity: 'unknown' })))));
+    const capacity = ctx.background ? Math.max(1, maxConcurrentProbes - 1) : maxConcurrentProbes;
+    for (const id of ids) {
+      // A requested health check must actually run, not return never_probed just
+      // because the background sweep currently owns the available slots.
+      while (running >= capacity && !inflight.has(id)) await Promise.race(inflight.values());
+      results.push(probe(id, ctx).catch(() => ({ model: id, status: NEVER_PROBED, severity: 'unknown' })));
     }
-    return results;
+    return Promise.all(results);
   }
 
   /** One entry, with live `stale`/`expired` flags; `null` when never observed. */

@@ -458,7 +458,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   // off by default so tests and bare deployments never fire background upstream calls.
   const creditProbeIntervalMs = Number(process.env.CREDIT_PROBE_INTERVAL_MS || 0);
   if (internalBearer != null && Number.isFinite(creditProbeIntervalMs) && creditProbeIntervalMs > 0) {
-    const probeCtx = { routeForModel, timeoutMs: probeTimeoutMs };
+    const probeCtx = { routeForModel, timeoutMs: probeTimeoutMs, background: true };
     let warming = false;
     const warmCredits = async () => {
       if (warming) return;

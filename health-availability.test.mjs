@@ -119,6 +119,28 @@ async function harness(t) {
   return { core, state, url, headers, catalog, probe, chat };
 }
 
+test('foreground exact-model checks run during a background sweep and wait instead of returning unknown', async t => {
+  const release = deferred();
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (_url, opts) => {
+    const model = JSON.parse(opts.body).model; calls.push(model);
+    if (model.startsWith('background')) await release.promise;
+    return Response.json(answer);
+  });
+  const health = createCreditHealthCatalog({ maxConcurrentProbes: 4 });
+  const ctx = { upstreamUrl: 'http://fixture.invalid', upstreamKey: 'fixture' };
+  const background = health.probeAll(['background-a', 'background-b', 'background-c', 'background-d'], { ...ctx, background: true });
+  const checked = await health.probeAll(['gpt-6-astra'], ctx);
+  assert.equal(checked[0].status, 'healthy');
+  assert.equal(health.get('gpt-6-astra').status, 'healthy');
+  assert.ok(calls.includes('gpt-6-astra'));
+  assert.ok(!calls.includes('background-d'), 'reserved foreground slot is not taken by the sweep');
+  release.resolve(); await background;
+  const one = createCreditHealthCatalog({ maxConcurrentProbes: 1 });
+  const results = await one.probeAll(['first', 'second'], ctx);
+  assert.deepEqual(results.map(r => r.status), ['healthy', 'healthy']);
+});
+
 test('free health uses its own route/key and catalogs filter/recover both kinds', async t => {
   const h = await harness(t);
   assert.deepEqual(await h.catalog(), []);
