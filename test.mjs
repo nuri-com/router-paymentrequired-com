@@ -791,7 +791,7 @@ test('upto startup binds the published facilitator address, signer list, ceiling
   await assert.rejects(createApp({ ...base, facilitator: supported({ facilitatorAddress: FACILITATOR_ADDRESS, minPaymentAmountAtomic: '2000000' }) }), /minimum exceeds the signed request ceiling/);
   await assert.rejects(createApp({ ...base, facilitator: supported({ facilitatorAddress: FACILITATOR_ADDRESS, minPaymentAmountAtomic: 'not-a-number' }) }), /Malformed facilitator minimum/);
   await assert.rejects(createApp({ ...base, facilitatorUrl: 'https://facilitator.payai.network' }), /payment-network policy/);
-  await assert.rejects(createApp({ ...base, facilitator: supported({ facilitatorAddress: FACILITATOR_ADDRESS }), modelIds: [] }), /1–32 model ids/);
+  await assert.rejects(createApp({ ...base, facilitator: supported({ facilitatorAddress: FACILITATOR_ADDRESS }), modelIds: [] }), /1–40 model ids/);
   await assert.rejects(createApp({ ...base, facilitator: supported({ facilitatorAddress: FACILITATOR_ADDRESS }), modelIds: [MODEL, MODEL] }), /Duplicate model id/);
   await assert.rejects(createApp({ ...base, facilitator: supported({ facilitatorAddress: FACILITATOR_ADDRESS }), modelIds: ['not a model'] }), /Invalid model id/);
 });

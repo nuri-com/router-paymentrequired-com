@@ -81,6 +81,14 @@ export function classifyProbe({ httpStatus, payload }) {
   if (status >= 200 && status < 300 && !error && typeof content === 'string' && content.trim()) {
     return { status: PROBE_STATUSES.healthy, severity: SEVERITY.healthy, detail: 'upstream answered the probe' };
   }
+  const finishReason = payload?.choices?.[0]?.finish_reason;
+  const completionTokens = Number(payload?.usage?.completion_tokens);
+  if (status >= 200 && status < 300 && !error && finishReason === 'length' && completionTokens > 0) {
+    // Reasoning upstreams burn a tiny probe budget on thinking and return empty
+    // content with finish_reason length. Token usage on a 2xx proves credit and
+    // reachability; real-request failures still reclassify the model live.
+    return { status: PROBE_STATUSES.healthy, severity: SEVERITY.healthy, detail: 'upstream answered the probe (reasoning consumed the probe budget)' };
+  }
   if (status === 429) {
     if (error?.type === 'usage_limit_reached') {
       // (a) The subscription quota, with the exact moment it resets.

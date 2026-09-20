@@ -81,6 +81,11 @@ test('402 and 403 are hard down states and 200 is healthy', () => {
   assert.equal(ok.severity, 'ok');
 });
 
+test('a 2xx length-capped reasoning probe with token usage is healthy', () => {
+  const verdict = classifyProbe({ httpStatus: 200, payload: { choices: [{ message: { role: 'assistant', content: '', reasoning_content: 'Got' }, finish_reason: 'length' }], usage: { completion_tokens: 1 } } });
+  assert.equal(verdict.status, 'healthy');
+});
+
 test('a 2xx body carrying an error object is never reported healthy', () => {
   assert.equal(classifyProbe({ httpStatus: 200, payload: { error: { message: 'wrapped failure' } } }).status, PROBE_STATUSES.upstream_error);
 });

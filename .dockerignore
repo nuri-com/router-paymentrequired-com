@@ -2,9 +2,7 @@
 !Dockerfile
 !package.json
 !package-lock.json
-!server.mjs
-!mcp.mjs
-!metering.mjs
+!*.mjs
 !deployment*.json
 !public/
 !public/**
