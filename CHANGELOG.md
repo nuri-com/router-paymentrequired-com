@@ -1,3 +1,10 @@
+## 2026-09-20 — StepFun-Upstream + Katalog-Cap 40 — emino
+- `223c2ec` StepFun (Subscription, api.stepfun.ai/step_plan/v1) als CPA openai-compatibility Upstream; 4 Chat-Modelle live: step-3.5-flash, step-3.5-flash-2603, step-3.7-flash, step-5-preview. Bare /v1 antwortet quota_exceeded — nur /step_plan/v1 nutzbar.
+- `223c2ec` normalizeModelIds Cap 32 → 40 (Katalog jetzt 36 paid + 20 free).
+- `223c2ec` classifyProbe: 2xx + finish_reason=length + completion_tokens>0 = healthy — Reasoning-Modelle (StepFun) liefern bei max_tokens:1-Probes leeren content, Token-Usage beweist Credit. +1 Test (140 grün).
+- Fix: .dockerignore whitelistet jetzt *.mjs — die alte Liste ließ postpriced.mjs weg, Container crashte mit ERR_MODULE_NOT_FOUND.
+- Deploy: router.paymentrequired.com (hermes-vps 46.225.27.102, Docker llm-x402-direct:stepfun-36c). Rollback-Handle: llm-x402-direct-rollback-stepfun (health-501d582). Proofs: healthz ok, unpaid 402, /v1/internal step-5-preview → OK, öffentlicher Katalog listet alle 4.
+
 ## 2026-09-18 — Live-Feedback: echter 429 blendet Modell sofort aus dem Katalog
 - `ae98cda` Free+Paid-Pfad reklassifizieren non-2xx Upstream sofort in den Health-Katalog (nicht erst beim 5-Min-Probe). Gemini-RPM-Limit flattert schneller als der Prober (1 Token, seriell) es sieht — Modell stand als ok, echter Request bekam 429, Hermes fiel auf Fallback. Jetzt verschwindet es sofort. Deploy: router.paymentrequired.com (yardimci 46.225.27.102, Docker llm-x402-direct:livefeed3, revision cpa-8317-livefeed3).
 - `ae98cda` classifyProbe erkennt numerischen `code:429` capacity-exhausted als quota_unknown (warn). +2 Tests (Shape + Live-Feedback entfernt Modell aus servable).

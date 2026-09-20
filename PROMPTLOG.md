@@ -1,5 +1,10 @@
 # Promptlog
 
+## 2026-09-20 — emino
+
+- "add stepfun.ai here in hermes and also to my router.paymentrequired.com" — Key XcAc…F2x (Subscription, /step_plan/v1).
+
+
 Sammlung aller dauerhaften Aussagen, wer sie gesagt hat, destilliert auf ~10 Wörter / 2–3 Bullets. Log, kein deduplizierter Regelsatz — alte Einträge bleiben, Widerrufe kriegen eine neue Zeile.
 
 ## 2026-09-18 — emino
