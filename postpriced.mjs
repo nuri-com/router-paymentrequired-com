@@ -30,6 +30,7 @@ import { MAX_AUTHORIZED_ATOMIC, RATES, TARIFF, billUsage, formatAtomic, readUsag
 import { billUsageForModel, modelTariffMap, ratesForModel, tariffForModel } from './tariff.mjs';
 import { INTERNAL_BEARER_PATTERN, bearerTokenMatches, classifyProbe, createCreditHealthCatalog, mountCreditHealth, readBearerToken } from './credit-health.mjs';
 import { mountMcp } from './mcp.mjs';
+import { observeSseHealth } from './stream-health.mjs';
 
 export const POSTPRICED_MODE = 'exact-after-answer';
 export const PAYAI_FACILITATOR = 'https://facilitator.payai.network';
@@ -115,6 +116,12 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   const openrouterEndpoint = openrouterKey != null
     ? (() => { const u = new URL('https://openrouter.ai/api/v1/chat/completions'); if (!/^sk-or-v1-/.test(openrouterKey)) throw new Error('OpenRouter key must be sk-or-v1-*'); return u; })()
     : null;
+  if (openrouterFree.length && !openrouterEndpoint) throw new Error('OpenRouter free models require an upstream key');
+  if (openrouterFree.some(id => !id.endsWith(':free') || pricedModels.some(p => p.toLowerCase() === id.toLowerCase()))) throw new Error('Free model ids must be :free and separate from priced models');
+  const allModels = [...pricedModels, ...openrouterFree];
+  const routeForModel = model => openrouterFree.includes(model)
+    ? { upstreamUrl: openrouterEndpoint, upstreamKey: openrouterKey }
+    : { upstreamUrl, upstreamKey };
   const mcpEndpoint = new URL('/mcp', publicUrl).href;
   const scheme = new ExactEvmScheme();
   const baseline = await scheme.parsePrice('$0.001', BASE_NETWORK);
@@ -156,11 +163,12 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   // reclassify that model in the health catalog immediately (not on the next 5-min probe)
   // so it leaves the /v1/models catalog at once. A `warn`/`down` classification hides the
   // model; a healthy one keeps it. Never throws — feedback is best-effort.
-  const noteUpstream = (model, httpStatus, text) => {
+  const noteUpstream = (model, httpStatus, text, previousSeq) => {
     try {
       let payload = null;
       try { payload = text?.length ? JSON.parse(text) : null; } catch { payload = null; }
       const classified = classifyProbe({ httpStatus, payload });
+      if (classified.severity === 'ok' && health.get(model)?.probe_seq !== previousSeq) return;
       health.record({ model, http_status: httpStatus, ...classified });
     } catch { /* best-effort */ }
   };
@@ -175,14 +183,12 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   }, limits })) });
   // Full catalog (all configured models) plus the credit-filtered view (only models
   // that still have credit — what OpenRouter-style clients should actually see).
-  // OpenRouter free models are appended to the free surface: they are always served
-  // (no credit concept) and carry no x402 payment block.
+  // Free routes can also fail or exhaust quota; use the same availability filter.
   const models = buildCatalog(pricedModels);
   const buildFreeCatalog = ids => ({ object: 'list', data: ids.map(id => ({ id, object: 'model', context_length: FREE_MODEL_CONTEXT[id] || 128000, free: true })) });
-  const freeModelsCatalog = buildFreeCatalog(openrouterFree);
   const servableModels = () => {
     const priced = buildCatalog(health.servable(pricedModels));
-    return { ...priced, data: [...priced.data, ...freeModelsCatalog.data] };
+    return { ...priced, data: [...priced.data, ...buildFreeCatalog(health.servable(openrouterFree)).data] };
   };
   if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(dbPath);
@@ -244,17 +250,23 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     if (generating >= MAX_CONCURRENT_GENERATIONS) return failure(429, 'Generation capacity reached; nothing was charged');
     generating++;
     const requestId = randomUUID();
+    const previousSeq = health.get(body.model)?.probe_seq;
     try {
       let completion;
+      let notedFailure = false;
       try {
         const response = await fetch(upstream, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${upstreamKey}` }, body: JSON.stringify({ ...body, stream: false }), redirect: 'error', signal: AbortSignal.timeout(180000) });
-        if (!response.ok) { const errText = await response.text().catch(() => ''); noteUpstream(body.model, response.status, errText); throw new Error('Upstream rejected'); }
+        if (!response.ok) { const errText = await response.text().catch(() => ''); noteUpstream(body.model, response.status, errText); notedFailure = true; throw new Error('Upstream rejected'); }
         completion = JSON.parse(await response.text());
         if (completion.error || completion.choices?.length !== 1 || typeof completion.choices[0]?.message?.content !== 'string' || !completion.choices[0].message.content.length) throw new Error('No valid upstream answer');
-      } catch { return failure(502, 'Upstream failed or returned an incomplete answer; nothing was charged', requestId); }
+      } catch {
+        if (!notedFailure) noteUpstream(body.model, 502, '');
+        return failure(502, 'Upstream failed or returned an incomplete answer; nothing was charged', requestId);
+      }
       let usage, atomic;
-      try { usage = readUsage(completion); atomic = billUsageForModel(body.model, usage); } catch (error) { return failure(502, `${error.message}; nothing was charged`, requestId); }
+      try { usage = readUsage(completion); atomic = billUsageForModel(body.model, usage); } catch (error) { noteUpstream(body.model, 502, ''); return failure(502, `${error.message}; nothing was charged`, requestId); }
       if (atomic > CEILING) return failure(502, `Reported usage bills ${formatAtomic(atomic)} USDC, above the ${TARIFF.max_authorized_usdc} USDC ceiling; nothing was charged`, requestId);
+      noteUpstream(body.model, 200, JSON.stringify(completion), previousSeq);
       const token = randomBytes(24).toString('hex');
       insertInvoice.run(token, hash(token), requestId, requestHash, keyHash, body.model, JSON.stringify(completion), JSON.stringify(usage), atomic.toString(), 'quoted', Date.now() + QUOTE_TTL_MS);
       return challenge(base, body.model, atomic.toString(), token);
@@ -379,6 +391,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
       const target = freeMatch ? openrouterEndpoint : upstream;
       const targetKey = freeMatch ? openrouterKey : upstreamKey;
       const routed = { ...body, model: match };
+      const previousSeq = health.get(match)?.probe_seq;
       try {
         const response = await fetch(target, {
           method: 'POST',
@@ -393,7 +406,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
         // client asked for a stream — the stream path only pipes when the upstream answered.
         if (!response.ok) {
           const text = await response.text();
-          if (!freeMatch) noteUpstream(match, response.status, text); // free models have no credit catalog
+          noteUpstream(match, response.status, text);
           res.status(response.status).type('application/json').send(text);
           return;
         }
@@ -404,12 +417,24 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
           res.set('Content-Type', response.headers.get('content-type') || 'text/event-stream');
           res.set('Cache-Control', 'no-store');
           res.flushHeaders();
-          Readable.fromWeb(response.body).pipe(res);
+          const source = Readable.fromWeb(response.body);
+          const observer = observeSseHealth({
+            failure: () => noteUpstream(match, 502, ''),
+            success: () => {
+              if (health.get(match)?.probe_seq === previousSeq) health.record({ model: match, status: 'healthy', detail: 'complete upstream stream' });
+            },
+          });
+          source.on('error', error => { noteUpstream(match, 502, ''); observer.destroy(); res.destroy(error); });
+          observer.on('error', error => { noteUpstream(match, 502, ''); source.destroy(); res.destroy(error); });
+          res.on('close', () => { if (!source.readableEnded) source.destroy(); observer.destroy(); });
+          source.pipe(observer).pipe(res);
           return;
         }
         const text = await response.text();
+        noteUpstream(match, response.status, text, previousSeq);
         res.status(response.status).type(response.headers.get('content-type') || 'application/json').send(text);
       } catch (error) {
+        noteUpstream(match, 502, '');
         res.status(502).json({ error: 'Upstream unreachable', detail: error.message });
       }
     });
@@ -423,18 +448,23 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     const result = await executePaid({ body: req.body, paymentHeader: req.get('PAYMENT-SIGNATURE'), idempotencyKey: req.get('Idempotency-Key') });
     res.status(result.status).set(result.headers).send(result.body);
   });
-  const core = { app, db, executePaid, getPaymentRequired, estimateQuote, models, mcpEndpoint, modelIds: pricedModels, pricing: { ...TARIFF }, tariffs: modelTariffMap(pricedModels), health, limits, paymentMode: POSTPRICED_MODE, network: BASE_NETWORK, asset: BASE_USDC, facilitatorUrl };
+  const core = { app, db, executePaid, getPaymentRequired, estimateQuote, models, availableModels: () => buildCatalog(health.servable(pricedModels)), mcpEndpoint, modelIds: pricedModels, pricing: { ...TARIFF }, tariffs: modelTariffMap(pricedModels), health, limits, paymentMode: POSTPRICED_MODE, network: BASE_NETWORK, asset: BASE_USDC, facilitatorUrl };
   mountMcp(app, core);
   // The internal credit-health endpoint is only mounted with a bearer, and never on
   // the payment path: it answers no 402, journals nothing and settles nothing.
-  if (internalBearer != null) mountCreditHealth(app, { catalog: health, modelIds: pricedModels, internalBearer, upstreamUrl, upstreamKey, probeTimeoutMs });
+  if (internalBearer != null) mountCreditHealth(app, { catalog: health, modelIds: allModels, internalBearer, upstreamUrl, upstreamKey, probeTimeoutMs, routeForModel });
   // Background credit prober: keeps the catalog warm so /v1/models only ever lists
   // models that still have credit. Opt-in via CREDIT_PROBE_INTERVAL_MS (production);
   // off by default so tests and bare deployments never fire background upstream calls.
   const creditProbeIntervalMs = Number(process.env.CREDIT_PROBE_INTERVAL_MS || 0);
   if (internalBearer != null && Number.isFinite(creditProbeIntervalMs) && creditProbeIntervalMs > 0) {
-    const probeCtx = { upstreamUrl, upstreamKey, timeoutMs: probeTimeoutMs };
-    const warmCredits = async () => { try { await health.probeAll(pricedModels, probeCtx); } catch {} };
+    const probeCtx = { routeForModel, timeoutMs: probeTimeoutMs };
+    let warming = false;
+    const warmCredits = async () => {
+      if (warming) return;
+      warming = true;
+      try { await health.probeAll(allModels, probeCtx); } catch {} finally { warming = false; }
+    };
     warmCredits();
     const creditTimer = setInterval(warmCredits, creditProbeIntervalMs);
     creditTimer.unref?.();

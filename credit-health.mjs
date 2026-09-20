@@ -18,10 +18,8 @@
 // NOT part of the x402 payment path: it never returns a 402/PAYMENT-REQUIRED
 // header, never journals a payment and never settles anything.
 //
-// A probe is exactly one loopback call with max_tokens:1 and the router's own
-// upstream key, so it can never cost the provider a generation and can never
-// bill a payer. No payment is mocked and no journal row is written: the payment
-// tables are not touched at all by this module.
+// Probes use the configured upstream and can consume its quota or credits.
+// They never bill a router customer or touch the payment journal.
 import { timingSafeEqual } from 'node:crypto';
 
 export const HEALTH_PATH = '/internal/health/credits';
@@ -50,7 +48,7 @@ const SEVERITY = Object.freeze({
 export const HEALTH_SEVERITIES = Object.freeze([...new Set(Object.values(SEVERITY))]);
 export const NEVER_PROBED = 'never_probed';
 
-export const PROBE_COST = '0 USDC (one loopback call, max_tokens:1, no payer)';
+export const PROBE_COST = 'No router payment; max_tokens:1 probe may consume upstream quota or credits';
 const PROBE_BODY_BYTES = 65536;
 const BEARER_PATTERN = /^Bearer\s+([A-Za-z0-9._-]+)$/i;
 export const INTERNAL_BEARER_PATTERN = /^[A-Za-z0-9._-]{16,256}$/;
@@ -79,7 +77,8 @@ export function readProbeError(payload) {
 export function classifyProbe({ httpStatus, payload }) {
   const status = typeof httpStatus === 'number' ? Math.trunc(httpStatus) : 0;
   const error = readProbeError(payload);
-  if (status >= 200 && status < 300 && !error) {
+  const content = payload?.choices?.[0]?.message?.content;
+  if (status >= 200 && status < 300 && !error && typeof content === 'string' && content.trim()) {
     return { status: PROBE_STATUSES.healthy, severity: SEVERITY.healthy, detail: 'upstream answered the probe' };
   }
   if (status === 429) {
@@ -116,12 +115,13 @@ export function classifyProbe({ httpStatus, payload }) {
  * nothing is journaled and no payer is involved. `upstreamUrl` must already be the
  * loopback inference endpoint the router validates at startup.
  */
-export async function probeModel({ model, upstreamUrl, upstreamKey, timeoutMs = 8000 }) {
+export async function probeModel({ model, upstreamUrl, upstreamKey, timeoutMs = 60000 }) {
   const started = Date.now();
+  try {
   const response = await fetch(upstreamUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${upstreamKey}` },
-    // One output token maximum: the probe must never cost a real generation.
+    // A small probe still consumes upstream resources; no customer is billed.
     body: JSON.stringify({ model, messages: [{ role: 'user', content: 'credit probe' }], max_tokens: 1, reasoning_effort: 'low', stream: false }),
     redirect: 'error',
     signal: AbortSignal.timeout(timeoutMs),
@@ -137,6 +137,11 @@ export async function probeModel({ model, upstreamUrl, upstreamKey, timeoutMs = 
     unparsed_body: payload === null && text.length ? text.slice(0, 256) : null,
     ...classified,
   };
+  } catch (error) {
+    return { model, status: PROBE_STATUSES.unreachable, severity: 'down', http_status: null,
+      latency_ms: Date.now() - started,
+      detail: error?.name === 'TimeoutError' || error?.name === 'AbortError' ? 'probe timed out' : 'probe failed' };
+  }
 }
 
 /**
@@ -184,22 +189,25 @@ export function createCreditHealthCatalog({ ttlMs = 60_000, staleMs = 300_000, m
   async function probe(model, ctx = {}) {
     const existing = entries.get(model);
     const now = Date.now();
-    if (existing && now - existing.observed_at < minProbeIntervalMs) return { ...existing, deduped: true };
+    if (!ctx.force && existing && now - existing.observed_at < minProbeIntervalMs) return { ...existing, deduped: true };
     const pending = inflight.get(model);
     if (pending) return pending;
-    const run = (async () => {
-      if (running >= maxConcurrentProbes) {
+    if (running >= maxConcurrentProbes) {
         // Capacity bound: keep the last known state rather than blocking the caller.
         return existing ? { ...existing, deduped: true, reason: 'probe capacity reached' } : { model, status: NEVER_PROBED, severity: 'unknown', reason: 'probe capacity reached' };
-      }
-      running++;
+    }
+    running++;
+    const run = Promise.resolve().then(async () => {
       try {
-        const result = await probeModel({ model, upstreamUrl: ctx.upstreamUrl, upstreamKey: ctx.upstreamKey, timeoutMs: ctx.timeoutMs });
+        const route = ctx.routeForModel ? ctx.routeForModel(model) : ctx;
+        const result = await probeModel({ model, upstreamUrl: route.upstreamUrl, upstreamKey: route.upstreamKey, timeoutMs: ctx.timeoutMs });
+        // An in-flight probe must not erase newer real-request failure feedback.
+        if (entries.get(model) !== existing) return entries.get(model);
         return record(result);
       } catch (error) {
-        return record({ model, status: PROBE_STATUSES.unreachable, http_status: null, latency_ms: Date.now() - now, detail: error.name === 'TimeoutError' || error.name === 'AbortError' ? 'probe timed out' : 'probe failed' });
+        return record({ model, status: PROBE_STATUSES.unreachable, http_status: null, latency_ms: Date.now() - now, detail: error?.name === 'TimeoutError' || error?.name === 'AbortError' ? 'probe timed out' : 'probe failed' });
       } finally { running--; inflight.delete(model); }
-    })();
+    });
     inflight.set(model, run);
     return run;
   }
@@ -241,16 +249,12 @@ export function createCreditHealthCatalog({ ttlMs = 60_000, staleMs = 300_000, m
   // Drops a cached entry so the next probe re-reads the upstream on demand.
   function forget(model) { return entries.delete(model); }
 
-  /** Model ids with live credit. Only `ok` entries pass (warn = quota exhausted or
-   *  unknown → hide); never-probed models pass too (fail-open so a freshly booted
-   *  router shows a full catalog until the prober classifies them). Expiry does not
-   *  change severity: an expired `warn` is still "no credit", an expired `ok` still
-   *  has credit. */
+  /** Advertise only fresh successful observations. Unknown or stale is not proof
+   *  of availability; a failed model cannot reappear merely because time passed. */
   function servable(models) {
     return [...(models ?? [])].filter(model => {
       const entry = get(model);
-      if (!entry) return true;             // never probed — surface it until classified
-      return entry.severity === 'ok';
+      return entry?.severity === 'ok' && !entry.stale;
     });
   }
 
@@ -277,13 +281,13 @@ export function readBearerToken(req) {
  * internal bearer grants access to health metadata ONLY and never to an answer.
  * Must be registered before the app's 404 catch-all.
  */
-export function mountCreditHealth(app, { catalog, modelIds, internalBearer, upstreamUrl, upstreamKey, probeTimeoutMs }) {
+export function mountCreditHealth(app, { catalog, modelIds, internalBearer, upstreamUrl, upstreamKey, probeTimeoutMs, routeForModel }) {
   if (!app || typeof app.get !== 'function') throw new Error('mountCreditHealth requires an express app');
   if (!catalog || typeof catalog.snapshot !== 'function') throw new Error('mountCreditHealth requires a credit health catalog');
   if (!Array.isArray(modelIds) || !modelIds.length) throw new Error('mountCreditHealth requires the priced model ids');
   if (!INTERNAL_BEARER_PATTERN.test(internalBearer ?? '')) throw new Error('Internal bearer must be 16–256 letters, digits, dots, underscores or hyphens');
   const ids = [...modelIds];
-  const ctx = { upstreamUrl, upstreamKey, timeoutMs: probeTimeoutMs };
+  const ctx = { upstreamUrl, upstreamKey, timeoutMs: probeTimeoutMs, routeForModel };
   app.get(HEALTH_PATH, async (req, res) => {
     // TTL-fresh entries are normally deduped; `force` re-probes on demand.
     if (!bearerTokenMatches(readBearerToken(req), internalBearer)) return res.status(401).json({ error: 'Unauthorized' });
@@ -294,8 +298,7 @@ export function mountCreditHealth(app, { catalog, modelIds, internalBearer, upst
     }
     let probed = null;
     if (req.query.probe === '1') {
-      if (req.query.force === '1') for (const id of models) catalog.forget(id);
-      probed = await catalog.probeAll(models, ctx);
+      probed = await catalog.probeAll(models, { ...ctx, force: req.query.force === '1' });
       models = probed.map(entry => entry.model);
     }
     res.status(200).json({

@@ -25,8 +25,9 @@ const UPSTREAM = 'http://127.0.0.1:8317/v1/chat/completions';
 const BEARER = 'internal-fixture-bearer-token';
 const RESETS_AT = 1900000000;
 
-test('PROBE_COST states the probe is free of payment and generation cost', () => {
-  assert.match(PROBE_COST, /0 USDC/);
+test('PROBE_COST distinguishes customer payment from upstream cost', () => {
+  assert.match(PROBE_COST, /No router payment/);
+  assert.match(PROBE_COST, /may consume upstream quota or credits/);
   assert.match(PROBE_COST, /max_tokens:1/);
 });
 
@@ -426,6 +427,7 @@ test('modelTariffMap lists one entry per model with rates and a sample bill', ()
 
 test('the app catalog exposes the per-model tariff map alongside the shared ceiling', async t => {
   const h = await harness(t);
+  await h.core.health.probeAll(PRICED_TARIFF_MODELS, { upstreamUrl: h.upstream.url, upstreamKey: 'fixture-key' });
   const catalog = await (await fetch(`${h.url}/v1/models`)).json();
   assert.deepEqual(catalog.tariffs.map(e => e.model), PRICED_TARIFF_MODELS);
   assert.equal(catalog.tariffs.length, PRICED_TARIFF_MODELS.length);

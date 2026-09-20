@@ -71,7 +71,7 @@ const paidOutputSchema = z.object({
 
 const modelListSchema = z.object({
   object: z.literal('list'),
-  data: z.array(z.object({ id: z.string().min(1) }).passthrough()).min(1),
+  data: z.array(z.object({ id: z.string().min(1) }).passthrough()),
 }).passthrough();
 
 const errorResult = text => ({ content: [{ type: 'text', text }], isError: true });
@@ -92,7 +92,12 @@ export function createMcpServer(core) {
   // Every configured model id is selectable; the SDK schema rejects an unpriced
   // model before the handler can reach a payment or a settlement.
   const pricedModels = core.models.data.map(model => model.id).filter(id => typeof id === 'string' && id.length);
-  const modelSchema = z.enum(pricedModels);
+  // Configured IDs remain accepted for paid-answer recovery, but are not an
+  // availability recommendation. Only list_models publishes the current subset.
+  const modelSchema = core.availableModels
+    ? z.string().refine(id => pricedModels.includes(id), 'Unknown model; call list_models')
+    : z.enum(pricedModels);
+  const defaultNote = core.availableModels ? '; select a model from list_models explicitly' : ` (default ${priced.id})`;
   const limits = { ...FALLBACK_LIMITS, ...(priced.limits ?? {}) };
   const pricing = core.models.pricing;
   const priceText = pricing
@@ -104,7 +109,7 @@ export function createMcpServer(core) {
   const resourceUrl = createToolResourceUrl(PAID_TOOL, core.mcpEndpoint);
 
   const chatInputSchema = z.object({
-    model: modelSchema.optional(),
+    model: core.availableModels ? modelSchema : modelSchema.optional(),
     messages: z.array(z.object({
       role: z.enum(['system', 'user', 'assistant']),
       content: z.string().min(1),
@@ -115,7 +120,9 @@ export function createMcpServer(core) {
 
   const server = new McpServer(
     { name: 'llm-x402-router', version: '0.1.0' },
-    { instructions: `Paid completion over x402. Priced models: ${pricedModels.join(', ')} (pass model to choose one; it defaults to ${priced.id}). Free tools: ${FREE_TOOLS.join(', ')}. Call ${PAID_TOOL} without _meta["x402/payment"] to get the PaymentRequired quote as an isError result, then repeat the identical call with _meta["x402/payment"] = PaymentPayload.` },
+    { instructions: core.availableModels
+      ? 'Call list_models for currently available models. Pass an explicit model to chat and repeat that same model for paid recovery. Empty list means no fresh availability evidence; do not infer availability from accepted request IDs.'
+      : `Paid completion over x402. Priced models: ${pricedModels.join(', ')} (pass model to choose one; it defaults to ${priced.id}). Free tools: ${FREE_TOOLS.join(', ')}. Call ${PAID_TOOL} without _meta["x402/payment"] to get the PaymentRequired quote as an isError result, then repeat the identical call with _meta["x402/payment"] = PaymentPayload.` },
   );
 
   server.registerTool('list_models', {
@@ -123,22 +130,28 @@ export function createMcpServer(core) {
     description: 'Free. The models this router prices, with payment requirements and request limits.',
     outputSchema: modelListSchema,
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  }, () => ({ content: jsonText(core.models), structuredContent: core.models }));
+  }, () => {
+    const available = core.availableModels ? core.availableModels() : core.models;
+    return { content: jsonText(available), structuredContent: available };
+  });
 
   server.registerTool('quote', {
     title: 'Free payment quote',
-    description: `Free. The exact PaymentRequired (network, asset, amount, payTo, timeout) for the paid chat tool, for the selected model (default ${priced.id}). In the exact-after-answer mode this returns a non-payable estimate instead: the exact amount can only be quoted after the answer has been generated and metered. Calling this never charges anything.`,
+    description: `Free. The exact PaymentRequired (network, asset, amount, payTo, timeout) for the paid chat tool, for the selected model${defaultNote}. In the exact-after-answer mode this returns a non-payable estimate instead: the exact amount can only be quoted after the answer has been generated and metered. Calling this never charges anything.`,
     inputSchema: z.object({ model: modelSchema.optional() }).strict(),
     outputSchema: quoteOutputSchema,
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, args => {
-    const quote = core.estimateQuote ? core.estimateQuote(args.model ?? priced.id) : core.getPaymentRequired(resourceUrl, args.model ?? priced.id);
+    const available = core.availableModels?.().data.map(model => model.id);
+    const selected = args.model ?? (available ? available[0] : priced.id);
+    if (available && !available.includes(selected)) return errorResult('Model unavailable; call list_models for fresh availability');
+    const quote = core.estimateQuote ? core.estimateQuote(selected) : core.getPaymentRequired(resourceUrl, selected);
     return { content: jsonText(quote), structuredContent: quote };
   });
 
   server.registerTool(PAID_TOOL, {
     title: 'Paid chat completion',
-    description: `Paid: ${priceText} for the selected model (default ${priced.id}). Text-only messages, no streaming. Call with no _meta["x402/payment"] to receive the PaymentRequired quote as an isError result; repeat the identical call with _meta["x402/payment"] = PaymentPayload. Pass request_id to make retries idempotent: the same request_id returns the same answer and receipt with X-Charged-USDC 0 and no second settlement.`,
+    description: `Paid: ${priceText} for the selected model${defaultNote}. Text-only messages, no streaming. Call with no _meta["x402/payment"] to receive the PaymentRequired quote as an isError result; repeat the identical call with _meta["x402/payment"] = PaymentPayload. Pass request_id to make retries idempotent: the same request_id returns the same answer and receipt with X-Charged-USDC 0 and no second settlement.`,
     inputSchema: chatInputSchema,
     outputSchema: paidOutputSchema,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },

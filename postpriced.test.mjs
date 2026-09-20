@@ -109,6 +109,7 @@ const header = payment => ({ 'PAYMENT-SIGNATURE': encodePaymentSignatureHeader(p
 
 test('catalog advertises exact-after-answer billing on Base with the shared tariff', async t => {
   const h = await harness(t);
+  for (const model of MODEL_IDS) h.core.health.record({ model, status: 'healthy' });
   const catalog = await (await fetch(`${h.url}/v1/models`)).json();
   const payment = catalog.data[0].payment;
   assert.equal(payment.scheme, 'exact');
@@ -364,6 +365,7 @@ test('concurrent unsigned generations are capped at two', async t => {
 test('MCP quote is a non-payable estimate and chat prepares the answer as a native PaymentRequired', async t => {
   const h = await harness(t);
   const client = await h.connect();
+  h.core.health.record({ model: MODEL_IDS[0], status: 'healthy' });
   const estimate = (await client.callTool({ name: 'quote', arguments: {} })).structuredContent;
   assert.equal(estimate.payable, false);
   assert.equal(estimate.max_cost_usdc, '1');
@@ -431,7 +433,8 @@ test('the pinned startup policy rejects a mismatched facilitator and the legacy 
 test('a real 429 from the upstream instantly removes the model from the servable catalog', async t => {
   const internalBearer = '0123456789abcdef0123456789abcdef'; // 32 chars, valid pattern
   const h = await harness(t, { internalBearer });
-  // Model is servable before any upstream failure.
+  // Explicit successful observations precede the upstream failure.
+  for (const model of MODEL_IDS) h.core.health.record({ model, status: 'healthy' });
   assert.ok(h.core.health.servable(MODEL_IDS).includes(MODEL_IDS[0]), 'model starts servable');
   // A real request through the free internal endpoint hits a 429 upstream.
   h.state.upstreamStatus = 429;

@@ -1,0 +1,193 @@
+// Offline regressions: local HTTP fixtures only; no provider, wallet or payment calls.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import express from 'express';
+import { once } from 'node:events';
+import { createApp } from './server.mjs';
+import { classifyProbe, createCreditHealthCatalog, probeModel } from './credit-health.mjs';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+
+const BEARER = 'fixture-internal-health-bearer';
+const PAID = 'atria-dawn-preview';
+const FREE = 'fixture/model:free';
+const answer = { choices: [{ message: { content: 'ok' } }], usage: { prompt_tokens: 10, completion_tokens: 1 } };
+const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
+async function listen(t, app) {
+  const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); return new Promise(r => server.close(r)); });
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+test('availability is fail-closed on boot, stale success, expiry and forgotten failure', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const health = createCreditHealthCatalog({ ttlMs: 1000, staleMs: 2000 });
+  assert.deepEqual(health.servable([PAID]), []);
+  health.record({ model: PAID, status: 'healthy' });
+  assert.deepEqual(health.servable([PAID]), [PAID]);
+  now = 3001;
+  assert.deepEqual(health.servable([PAID]), []);
+  health.record({ model: PAID, status: 'quota_unknown' });
+  now = 10000;
+  assert.deepEqual(health.servable([PAID]), []);
+  health.forget(PAID);
+  assert.deepEqual(health.servable([PAID]), []);
+});
+
+test('200 is not health evidence without a usable answer', () => {
+  for (const payload of [null, {}, { choices: [] }, { choices: [{ message: { content: null, reasoning_content: 'thinking' } }] }, { choices: [{ message: { content: '  ' } }] }]) {
+    assert.equal(classifyProbe({ httpStatus: 200, payload }).severity, 'down');
+  }
+});
+
+test('direct and catalog probes contain header and response-body timeouts', async t => {
+  const app = express();
+  app.post('/headers', () => {});
+  app.post('/body', (_req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.write('{'); });
+  const url = await listen(t, app);
+  for (const path of ['/headers', '/body']) {
+    const ctx = { upstreamUrl: url + path, upstreamKey: 'fixture', timeoutMs: 40 };
+    const result = await probeModel({ model: PAID, ...ctx });
+    assert.equal(result.status, 'unreachable');
+    assert.equal(result.detail, 'probe timed out');
+    const health = createCreditHealthCatalog();
+    assert.equal((await health.probe(PAID, ctx)).status, 'unreachable');
+    assert.deepEqual(health.servable([PAID]), []);
+  }
+});
+
+test('late successful probe cannot overwrite a real failure recorded in flight', async t => {
+  const started = deferred(), release = deferred();
+  t.mock.method(globalThis, 'fetch', async () => { started.resolve(); await release.promise; return Response.json(answer); });
+  const health = createCreditHealthCatalog();
+  const pending = health.probe(PAID, { upstreamUrl: 'http://fixture.invalid', upstreamKey: 'fixture' });
+  await started.promise;
+  health.record({ model: PAID, ...classifyProbe({ httpStatus: 429, payload: { error: 'limited' } }) });
+  release.resolve(); await pending;
+  assert.equal(health.get(PAID).status, 'quota_unknown');
+  assert.deepEqual(health.servable([PAID]), []);
+});
+
+test('capacity rejection does not cache an inflight promise forever', async t => {
+  const release = deferred(); let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => { if (++calls === 1) await release.promise; return Response.json(answer); });
+  const health = createCreditHealthCatalog({ maxConcurrentProbes: 1, minProbeIntervalMs: 0 });
+  const ctx = { upstreamUrl: 'http://fixture.invalid', upstreamKey: 'fixture' };
+  const pending = health.probe('one', ctx);
+  assert.equal((await health.probe('two', ctx)).status, 'never_probed');
+  release.resolve(); await pending;
+  assert.equal((await health.probe('two', ctx)).status, 'healthy');
+  assert.equal(calls, 2);
+});
+
+async function harness(t) {
+  const app = express(); app.use(express.json());
+  const state = { status: 200, payload: answer, streamError: false, freeCalls: [], paidCalls: [] };
+  app.post('/v1/chat/completions', (req, res) => {
+    state.paidCalls.push({ body: req.body, auth: req.get('Authorization') });
+    if (state.streamText) return res.type('text/event-stream').send(state.streamText);
+    if (state.streamError) {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write('data: {"choices":[{"delta":{"content":"hi"}}]}\n\n');
+      setTimeout(() => res.destroy(), 20); return;
+    }
+    res.status(state.status).json(state.payload);
+  });
+  const upstream = await listen(t, app);
+  const realFetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    if (String(url) === 'https://openrouter.ai/api/v1/chat/completions') {
+      state.freeCalls.push({ body: JSON.parse(opts.body), auth: opts.headers.Authorization });
+      return Response.json(state.payload, { status: state.status });
+    }
+    return realFetch(url, opts);
+  });
+  const core = await createApp({
+    paymentMode: 'exact-after-answer', network: 'eip155:8453',
+    sellerAddress: '0xb36322bF12b2d0260d2700fdDf7328774f88722E', endpoint: 'https://fixture.invalid/v1/chat/completions',
+    upstreamUrl: upstream + '/v1/chat/completions', upstreamKey: 'fixture-cpa', dbPath: ':memory:',
+    modelIds: [PAID], internalBearer: BEARER, openrouterFreeModelIds: [FREE], openrouterKey: 'sk-or-v1-fixture',
+    facilitator: { getSupported: async () => ({ kinds: [{ x402Version: 2, scheme: 'exact', network: 'eip155:8453' }] }),
+      verify: () => assert.fail('no verification expected'), settle: () => assert.fail('no settlement expected') },
+  });
+  const url = await listen(t, core.app); t.after(() => core.db.close());
+  const headers = { Authorization: `Bearer ${BEARER}`, 'Content-Type': 'application/json' };
+  const catalog = async () => (await (await fetch(url + '/v1/models')).json()).data.map(m => m.id);
+  const probe = async query => (await fetch(url + '/internal/health/credits?probe=1' + (query || ''), { headers })).json();
+  const chat = (model, stream = false) => fetch(url + '/v1/internal/chat/completions', { method: 'POST', headers, body: JSON.stringify({ model, stream, messages: [{ role: 'user', content: 'fixture' }] }) });
+  return { core, state, url, headers, catalog, probe, chat };
+}
+
+test('free health uses its own route/key and catalogs filter/recover both kinds', async t => {
+  const h = await harness(t);
+  assert.deepEqual(await h.catalog(), []);
+  const probed = await h.probe();
+  assert.deepEqual(probed.models.map(m => m.model), [PAID, FREE]);
+  assert.deepEqual(await h.catalog(), [PAID, FREE]);
+  assert.equal(h.state.freeCalls[0].auth, 'Bearer sk-or-v1-fixture');
+  assert.equal(h.state.freeCalls[0].body.model, FREE);
+  assert.equal(h.state.paidCalls[0].auth, 'Bearer fixture-cpa');
+  assert.equal(h.state.paidCalls[0].body.model, PAID);
+  h.state.status = 429; h.state.payload = { error: { message: 'temporary limit' } };
+  assert.equal((await h.chat(FREE, true)).status, 429);
+  assert.deepEqual(await h.catalog(), [PAID]);
+  assert.equal((await h.chat(PAID)).status, 429);
+  assert.deepEqual(await h.catalog(), []);
+  const internal = await (await fetch(h.url + '/v1/internal/models', { headers: h.headers })).json();
+  assert.deepEqual(internal.data, []);
+  h.state.status = 200; h.state.payload = answer;
+  await h.probe('&force=1');
+  assert.deepEqual(await h.catalog(), [PAID, FREE]);
+  assert.equal(h.core.db.prepare('SELECT count(*) n FROM postpriced_invoices').get().n, 0);
+});
+
+test('paid incomplete answers and buffered internal errors invalidate health immediately', async t => {
+  const h = await harness(t); await h.probe();
+  h.state.payload = { choices: [{ message: { content: null } }] };
+  const result = await h.core.executePaid({ body: { model: PAID, messages: [{ role: 'user', content: 'fixture' }] } });
+  assert.equal(result.status, 502);
+  assert.deepEqual(await h.catalog(), [FREE]);
+  await h.chat(FREE);
+  assert.deepEqual(await h.catalog(), []);
+});
+
+test('upstream stream failure is handled, removes model and keeps server alive', async t => {
+  const h = await harness(t); await h.probe();
+  h.state.streamError = true;
+  const res = await h.chat(PAID, true);
+  await assert.rejects(res.text());
+  assert.deepEqual(await h.catalog(), [FREE]);
+  assert.equal((await fetch(h.url + '/healthz')).status, 200);
+});
+
+test('MCP model discovery permits empty availability and never leaks known-down routes', async t => {
+  const h = await harness(t);
+  const client = new Client({ name: 'fixture-health', version: '0' });
+  await client.connect(new StreamableHTTPClientTransport(new URL(h.url + '/mcp'))); t.after(() => client.close());
+  assert.deepEqual((await client.callTool({ name: 'list_models' })).structuredContent.data, []);
+  await h.probe();
+  assert.deepEqual((await client.callTool({ name: 'list_models' })).structuredContent.data.map(m => m.id), [PAID]);
+  h.core.health.record({ model: PAID, status: 'forbidden' });
+  assert.deepEqual((await client.callTool({ name: 'list_models' })).structuredContent.data, []);
+  const tools = await client.listTools();
+  assert.ok(!JSON.stringify(tools).includes(PAID), 'no failed model enum or default in tool discovery');
+  assert.equal((await client.callTool({ name: 'quote', arguments: { model: PAID } })).isError, true);
+});
+
+test('HTTP-200 SSE semantic errors and incomplete endings hide models without rewriting bytes', async t => {
+  const h = await harness(t);
+  for (const text of [
+    'data: {"error":{"code":429,"message":"quota exhausted"}}\n\ndata: [DONE]\n\n',
+    'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n',
+  ]) {
+    h.core.health.record({ model: PAID, status: 'healthy' });
+    h.state.streamText = text;
+    assert.equal(await (await h.chat(PAID, true)).text(), text);
+    assert.deepEqual(await h.catalog(), []);
+  }
+  const text = 'data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n';
+  h.state.streamText = text;
+  assert.equal(await (await h.chat(PAID, true)).text(), text);
+  assert.deepEqual(await h.catalog(), [PAID]);
+});

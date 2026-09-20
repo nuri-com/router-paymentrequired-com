@@ -1,0 +1,47 @@
+[
+  {
+    "mutation": "cold/stale filter",
+    "exit_code": 1,
+    "evidence": "not ok 1 - availability is fail-closed on boot, stale success, expiry and forgotten failure\nnot ok 6 - free health uses its own route/key and catalogs filter/recover both kinds\nnot ok 9 - MCP model discovery permits empty availability and never leaks known-down routes\n# tests 9\n# pass 6\n# fail 3"
+  },
+  {
+    "mutation": "late-probe race",
+    "exit_code": 1,
+    "evidence": "not ok 4 - late successful probe cannot overwrite a real failure recorded in flight\n# tests 9\n# pass 8\n# fail 1"
+  },
+  {
+    "mutation": "probe timeout containment",
+    "exit_code": 1,
+    "evidence": "not ok 3 - direct and catalog probes contain header and response-body timeouts\n# tests 9\n# pass 8\n# fail 1"
+  },
+  {
+    "mutation": "free feedback",
+    "exit_code": 1,
+    "evidence": "not ok 6 - free health uses its own route/key and catalogs filter/recover both kinds\n# tests 9\n# pass 8\n# fail 1"
+  },
+  {
+    "mutation": "SSE error containment",
+    "exit_code": 1,
+    "evidence": "not ok 8 - upstream stream failure is handled, removes model and keeps server alive\n# tests 9\n# pass 8\n# fail 1"
+  },
+  {
+    "mutation": "MCP stale catalog",
+    "exit_code": 1,
+    "evidence": "not ok 9 - MCP model discovery permits empty availability and never leaks known-down routes\n# tests 9\n# pass 8\n# fail 1"
+  },
+  {
+    "restored_run": 1,
+    "exit_code": 0,
+    "evidence": "# tests 137\n# pass 137\n# fail 0"
+  },
+  {
+    "restored_run": 2,
+    "exit_code": 0,
+    "evidence": "# tests 137\n# pass 137\n# fail 0"
+  },
+  {
+    "restored_run": 3,
+    "exit_code": 0,
+    "evidence": "# tests 137\n# pass 137\n# fail 0"
+  }
+]
