@@ -100,7 +100,7 @@ const limits = { requestBytes: null, outputTokens: null, messages: null, streami
  * Builds the exact-after-answer core. `validateBody`/`normalizeModelIds` are the
  * shared server.mjs validators passed in by createApp (no import cycle).
  */
-export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath = '.state/postpriced.sqlite', modelIds, network, facilitatorUrl = PAYAI_FACILITATOR, facilitator, revision = 'development', validateBody, normalizeModelIds, internalBearer, probeTimeoutMs, openrouterKey, openrouterFreeModelIds }) {
+export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath = '.state/postpriced.sqlite', modelIds, network, facilitatorUrl = PAYAI_FACILITATOR, facilitator, revision = 'development', validateBody, normalizeModelIds, internalBearer, probeTimeoutMs, openrouterKey, openrouterFreeModelIds, adaptiveThinkingModelIds }) {
   if (facilitatorUrl !== PAYAI_FACILITATOR || (network !== undefined && network !== BASE_NETWORK)) throw new Error('Unsupported or mismatched payment-network policy');
   if (!isAddress(sellerAddress) || !upstreamKey || typeof validateBody !== 'function' || typeof normalizeModelIds !== 'function') throw new Error('Seller, private upstream key and shared validators required');
   if (internalBearer != null && !INTERNAL_BEARER_PATTERN.test(internalBearer)) throw new Error('Internal bearer must be 16–256 letters, digits, dots, underscores or hyphens');
@@ -113,6 +113,22 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   // internal path (never billed). A model id in `openrouterFreeModelIds` routes to
   // OpenRouter instead of the loopback CPA. Present only when a key is configured.
   const openrouterFree = (openrouterFreeModelIds ?? []).length ? normalizeModelIds(openrouterFreeModelIds) : [];
+  // Adaptive-thinking models (e.g. claude-fable-5-1) cannot have thinking disabled:
+  // the upstream ignores `thinking.type.disabled` and rejects `reasoning_effort`. Left
+  // unconstrained they autonomously allocate a thinking budget that scales with
+  // max_tokens and can consume the whole budget, returning empty `content` (and no
+  // `reasoning_content` to show for it). Inject a sane default
+  // (`output_config.effort: "low"`) for these models unless the caller already sent a
+  // thinking control, so the answer always survives the thinking phase. Deepseek-style
+  // reasoning models are unaffected: they already emit `reasoning_content`, which the
+  // internal path passes through verbatim.
+  const adaptiveThinking = new Set(((adaptiveThinkingModelIds ?? []).length ? normalizeModelIds(adaptiveThinkingModelIds) : []).map(id => id.toLowerCase()));
+  const withDefaultThinkingControls = body => {
+    if (!body || typeof body !== 'object') return body;
+    if (!adaptiveThinking.has(String(body.model ?? '').toLowerCase())) return body;
+    if (body.output_config != null || body.thinking != null || body.reasoning_effort != null) return body;
+    return { ...body, output_config: { effort: 'low' } };
+  };
   const openrouterEndpoint = openrouterKey != null
     ? (() => { const u = new URL('https://openrouter.ai/api/v1/chat/completions'); if (!/^sk-or-v1-/.test(openrouterKey)) throw new Error('OpenRouter key must be sk-or-v1-*'); return u; })()
     : null;
@@ -255,7 +271,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
       let completion;
       let notedFailure = false;
       try {
-        const response = await fetch(upstream, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${upstreamKey}` }, body: JSON.stringify({ ...body, stream: false }), redirect: 'error', signal: AbortSignal.timeout(180000) });
+        const response = await fetch(upstream, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${upstreamKey}` }, body: JSON.stringify(withDefaultThinkingControls({ ...body, stream: false })), redirect: 'error', signal: AbortSignal.timeout(180000) });
         if (!response.ok) { const errText = await response.text().catch(() => ''); noteUpstream(body.model, response.status, errText); notedFailure = true; throw new Error('Upstream rejected'); }
         completion = JSON.parse(await response.text());
         if (completion.error || completion.choices?.length !== 1 || typeof completion.choices[0]?.message?.content !== 'string' || !completion.choices[0].message.content.length) throw new Error('No valid upstream answer');
@@ -390,7 +406,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
       if (!match) return res.status(404).json({ error: 'Unknown model' });
       const target = freeMatch ? openrouterEndpoint : upstream;
       const targetKey = freeMatch ? openrouterKey : upstreamKey;
-      const routed = { ...body, model: match };
+      const routed = withDefaultThinkingControls({ ...body, model: match });
       const previousSeq = health.get(match)?.probe_seq;
       try {
         const response = await fetch(target, {
@@ -452,13 +468,13 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   mountMcp(app, core);
   // The internal credit-health endpoint is only mounted with a bearer, and never on
   // the payment path: it answers no 402, journals nothing and settles nothing.
-  if (internalBearer != null) mountCreditHealth(app, { catalog: health, modelIds: allModels, internalBearer, upstreamUrl, upstreamKey, probeTimeoutMs, routeForModel });
+  if (internalBearer != null) mountCreditHealth(app, { catalog: health, modelIds: allModels, internalBearer, upstreamUrl, upstreamKey, probeTimeoutMs, routeForModel, adaptiveThinking });
   // Background credit prober: keeps the catalog warm so /v1/models only ever lists
   // models that still have credit. Opt-in via CREDIT_PROBE_INTERVAL_MS (production);
   // off by default so tests and bare deployments never fire background upstream calls.
   const creditProbeIntervalMs = Number(process.env.CREDIT_PROBE_INTERVAL_MS || 0);
   if (internalBearer != null && Number.isFinite(creditProbeIntervalMs) && creditProbeIntervalMs > 0) {
-    const probeCtx = { routeForModel, timeoutMs: probeTimeoutMs, background: true };
+    const probeCtx = { routeForModel, timeoutMs: probeTimeoutMs, background: true, adaptiveThinking };
     let warming = false;
     const warmCredits = async () => {
       if (warming) return;

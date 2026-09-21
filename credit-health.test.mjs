@@ -138,6 +138,18 @@ test('probeModel sends max_tokens:1 and reads the quota signal over loopback', a
   assert.equal((await probeModel({ model: 'subs/gpt-5.5-flash', upstreamUrl: upstream.url, upstreamKey: 'fixture-key' })).status, PROBE_STATUSES.payment_required);
 });
 
+test('an adaptive-thinking model is probed with output_config.effort low and a real budget, not reasoning_effort', async t => {
+  const upstream = await upstreamFixture();
+  t.after(upstream.close);
+  const ok = await probeModel({ model: 'claude-fable-5-1', upstreamUrl: upstream.url, upstreamKey: 'fixture-key', adaptiveThinking: true });
+  assert.equal(ok.status, PROBE_STATUSES.healthy);
+  const sent = upstream.state.received.at(-1);
+  assert.deepEqual(sent.output_config, { effort: 'low' });
+  assert.equal(sent.max_tokens, 16, 'adaptive thinking needs a budget that can actually produce content');
+  assert.equal(sent.reasoning_effort, undefined, 'reasoning_effort is the wrong control for adaptive thinking');
+  assert.equal(sent.stream, false);
+});
+
 test('an unparsable probe body is still classified and its head is kept', async t => {
   const upstream = await upstreamFixture();
   t.after(upstream.close);

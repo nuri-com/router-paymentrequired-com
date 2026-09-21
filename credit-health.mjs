@@ -123,14 +123,20 @@ export function classifyProbe({ httpStatus, payload }) {
  * nothing is journaled and no payer is involved. `upstreamUrl` must already be the
  * loopback inference endpoint the router validates at startup.
  */
-export async function probeModel({ model, upstreamUrl, upstreamKey, timeoutMs = 60000 }) {
+export async function probeModel({ model, upstreamUrl, upstreamKey, timeoutMs = 60000, adaptiveThinking = false }) {
   const started = Date.now();
   try {
+  const probeBody = adaptiveThinking
+    // Adaptive-thinking models cannot disable thinking; `reasoning_effort` is ignored
+    // and a 1-token budget is consumed entirely by thinking. Use the model's own
+    // control (`output_config.effort`) plus a budget that can actually produce content.
+    ? { model, messages: [{ role: 'user', content: 'credit probe' }], max_tokens: 16, output_config: { effort: 'low' }, stream: false }
+    : { model, messages: [{ role: 'user', content: 'credit probe' }], max_tokens: 1, reasoning_effort: 'low', stream: false };
   const response = await fetch(upstreamUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${upstreamKey}` },
     // A small probe still consumes upstream resources; no customer is billed.
-    body: JSON.stringify({ model, messages: [{ role: 'user', content: 'credit probe' }], max_tokens: 1, reasoning_effort: 'low', stream: false }),
+    body: JSON.stringify(probeBody),
     redirect: 'error',
     signal: AbortSignal.timeout(timeoutMs),
   });
@@ -208,7 +214,7 @@ export function createCreditHealthCatalog({ ttlMs = 60_000, staleMs = 300_000, m
     const run = Promise.resolve().then(async () => {
       try {
         const route = ctx.routeForModel ? ctx.routeForModel(model) : ctx;
-        const result = await probeModel({ model, upstreamUrl: route.upstreamUrl, upstreamKey: route.upstreamKey, timeoutMs: ctx.timeoutMs });
+        const result = await probeModel({ model, upstreamUrl: route.upstreamUrl, upstreamKey: route.upstreamKey, timeoutMs: ctx.timeoutMs, adaptiveThinking: ctx.adaptiveThinking?.has?.(model) ?? false });
         // An in-flight probe must not erase newer real-request failure feedback.
         if (entries.get(model) !== existing) return entries.get(model);
         return record(result);
@@ -293,13 +299,13 @@ export function readBearerToken(req) {
  * internal bearer grants access to health metadata ONLY and never to an answer.
  * Must be registered before the app's 404 catch-all.
  */
-export function mountCreditHealth(app, { catalog, modelIds, internalBearer, upstreamUrl, upstreamKey, probeTimeoutMs, routeForModel }) {
+export function mountCreditHealth(app, { catalog, modelIds, internalBearer, upstreamUrl, upstreamKey, probeTimeoutMs, routeForModel, adaptiveThinking }) {
   if (!app || typeof app.get !== 'function') throw new Error('mountCreditHealth requires an express app');
   if (!catalog || typeof catalog.snapshot !== 'function') throw new Error('mountCreditHealth requires a credit health catalog');
   if (!Array.isArray(modelIds) || !modelIds.length) throw new Error('mountCreditHealth requires the priced model ids');
   if (!INTERNAL_BEARER_PATTERN.test(internalBearer ?? '')) throw new Error('Internal bearer must be 16–256 letters, digits, dots, underscores or hyphens');
   const ids = [...modelIds];
-  const ctx = { upstreamUrl, upstreamKey, timeoutMs: probeTimeoutMs, routeForModel };
+  const ctx = { upstreamUrl, upstreamKey, timeoutMs: probeTimeoutMs, routeForModel, adaptiveThinking };
   app.get(HEALTH_PATH, async (req, res) => {
     // TTL-fresh entries are normally deduped; `force` re-probes on demand.
     if (!bearerTokenMatches(readBearerToken(req), internalBearer)) return res.status(401).json({ error: 'Unauthorized' });
