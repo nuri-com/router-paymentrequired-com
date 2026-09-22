@@ -123,15 +123,22 @@ export function classifyProbe({ httpStatus, payload }) {
  * nothing is journaled and no payer is involved. `upstreamUrl` must already be the
  * loopback inference endpoint the router validates at startup.
  */
-export async function probeModel({ model, upstreamUrl, upstreamKey, timeoutMs = 60000, adaptiveThinking = false }) {
+export async function probeModel({ model, upstreamUrl, upstreamKey, timeoutMs = 60000, adaptiveThinking = false, thinkingConsuming = null, answerable = null }) {
   const started = Date.now();
   try {
-  const probeBody = adaptiveThinking
-    // Adaptive-thinking models cannot disable thinking; `reasoning_effort` is ignored
-    // and a 1-token budget is consumed entirely by thinking. Use the model's own
-    // control (`output_config.effort`) plus a budget that can actually produce content.
-    ? { model, messages: [{ role: 'user', content: 'credit probe' }], max_tokens: 16, output_config: { effort: 'low' }, stream: false }
-    : { model, messages: [{ role: 'user', content: 'credit probe' }], max_tokens: 1, reasoning_effort: 'low', stream: false };
+  // Answer-shaping rules, applied to the probe body exactly like a real request:
+  // (a) answerable models must produce content, so thinking is switched off with the
+  //     upstream's own switch and a real token budget is granted;
+  // (b) adaptive-thinking models cannot disable thinking, so their own effort control
+  //     plus a budget that can still emit content is used;
+  // (c) everything else gets the classic 1-token shape.
+  const isAnswerable = answerable instanceof Set && answerable.has(String(model).toLowerCase());
+
+  const probeBody = isAnswerable
+    ? { model, messages: [{ role: 'user', content: 'credit probe' }], max_tokens: 64, thinking: { type: 'disabled' }, stream: false }
+    : adaptiveThinking
+      ? { model, messages: [{ role: 'user', content: 'credit probe' }], max_tokens: 16, output_config: { effort: 'low' }, stream: false }
+      : { model, messages: [{ role: 'user', content: 'credit probe' }], max_tokens: 1, reasoning_effort: 'low', stream: false };
   const response = await fetch(upstreamUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${upstreamKey}` },

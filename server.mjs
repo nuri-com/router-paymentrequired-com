@@ -55,12 +55,12 @@ export function validateBody(body, modelIds = [MODEL]) {
   return body;
 }
 
-export async function createApp({ sellerAddress, testPayer, endpoint, upstreamKey, upstreamUrl = 'http://127.0.0.1:4001/v1/chat/completions', dbPath = '.state/payments.sqlite', network: requestedNetwork = NETWORK, facilitatorUrl, facilitator, revision = 'development', modelIds, paymentMode, internalBearer, probeTimeoutMs, openrouterKey, openrouterFreeModelIds, adaptiveThinkingModelIds }) {
+export async function createApp({ sellerAddress, testPayer, endpoint, upstreamKey, upstreamUrl = 'http://127.0.0.1:4001/v1/chat/completions', dbPath = '.state/payments.sqlite', network: requestedNetwork = NETWORK, facilitatorUrl, facilitator, revision = 'development', modelIds, paymentMode, internalBearer, probeTimeoutMs, openrouterKey, openrouterFreeModelIds, adaptiveThinkingModelIds, thinkingConsumingModelIds, answerableModelIds }) {
   // Explicit response-first mode: the answer is generated and metered first, then
   // billed as an exact x402 invoice for the ACTUAL amount (PayAI facilitator). The
   // legacy exact canaries and the upto metered policy are untouched and defaulted.
   if (paymentMode === POSTPRICED_MODE) {
-    return createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath, modelIds, network: requestedNetwork, facilitatorUrl, facilitator, revision, validateBody, normalizeModelIds, internalBearer, probeTimeoutMs, openrouterKey, openrouterFreeModelIds, adaptiveThinkingModelIds });
+    return createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath, modelIds, network: requestedNetwork, facilitatorUrl, facilitator, revision, validateBody, normalizeModelIds, internalBearer, probeTimeoutMs, openrouterKey, openrouterFreeModelIds, adaptiveThinkingModelIds, thinkingConsumingModelIds, answerableModelIds });
   }
   const policy = NETWORK_POLICIES[requestedNetwork];
   if (!policy || (facilitatorUrl !== undefined && facilitatorUrl !== policy.facilitatorUrl)) throw new Error('Unsupported or mismatched payment-network policy');
@@ -285,7 +285,7 @@ export async function createApp({ sellerAddress, testPayer, endpoint, upstreamKe
           // Metered streaming is only billable with reported usage, so the upstream is
           // asked for the usage record; without it the answer is returned to no one.
           const upstreamBody = METERED && body.stream ? { ...body, stream_options: { include_usage: true } } : body;
-          const response = await fetch(upstream, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${upstreamKey}` }, body: JSON.stringify(upstreamBody), redirect: 'error', signal: AbortSignal.timeout(180000) });
+          const response = await fetch(upstream, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${upstreamKey}` }, body: JSON.stringify(upstreamBody), redirect: 'error', signal: AbortSignal.timeout((body.model||"").startsWith("devin-") ? 900000 : 180000) });
           if (!response.ok || !response.body) { await response.body?.cancel(); throw new Error('Upstream rejected'); }
           const chunks = [];
           let bytes = 0;
@@ -403,7 +403,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (!policy || config.facilitatorUrl !== policy.facilitatorUrl || !priceOk) throw new Error('Payment policy mismatch');
     port = policy.port;
   }
-  const { app } = await createApp({ ...config, upstreamKey: process.env.UPSTREAM_KEY, dbPath: process.env.DB_PATH || '.state/payments.sqlite', revision: process.env.BUILD_SHA || 'development', internalBearer: process.env.INTERNAL_BEARER, probeTimeoutMs: Number(process.env.PROBE_TIMEOUT_MS || 60000), openrouterKey: process.env.OPENROUTER_KEY, openrouterFreeModelIds: config.openrouterFreeModelIds });
+  const { app } = await createApp({ ...config, upstreamKey: process.env.UPSTREAM_KEY, dbPath: process.env.DB_PATH || '.state/payments.sqlite', revision: process.env.BUILD_SHA || 'development', internalBearer: process.env.INTERNAL_BEARER, probeTimeoutMs: Number(process.env.PROBE_TIMEOUT_MS || 60000), openrouterKey: process.env.OPENROUTER_KEY, openrouterFreeModelIds: config.openrouterFreeModelIds, thinkingConsumingModelIds: config.thinkingConsumingModelIds, answerableModelIds: config.answerableModelIds });
   const server = app.listen(port, '127.0.0.1', () => console.log(JSON.stringify({ listening: `127.0.0.1:${port}`, network: config.network, paymentMode: config.paymentMode ?? 'legacy-exact-or-upto' })));
   server.requestTimeout = 200000;
   server.headersTimeout = 10000;
