@@ -38,7 +38,7 @@ const sameAddress = (a, b) => typeof a === 'string' && b !== undefined && a.toLo
 // Model ids are the only per-deployment configuration for the metered policy.
 export function normalizeModelIds(modelIds) {
   const list = modelIds === undefined ? [MODEL] : modelIds;
-  if (!Array.isArray(list) || list.length < 1 || list.length > 40) throw new Error('modelIds must be an array of 1–40 model ids');
+  if (!Array.isArray(list) || list.length < 1 || list.length > 40) throw new Error('modelIds must be an array of 1–64 model ids');
   for (const id of list) if (typeof id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._/:-]{0,63}$/.test(id)) throw new Error('Invalid model id');
   if (new Set(list).size !== list.length) throw new Error('Duplicate model id');
   return [...list];
