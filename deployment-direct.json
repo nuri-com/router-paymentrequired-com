@@ -24,6 +24,7 @@
     "atria-dawn-preview",
     "claude-sonnet-5",
     "claude-opus-5",
+    "claude-opus-5-5",
     "claude-fable-5-1",
     "claude-opus-4-8",
     "claude-haiku-4-5-20251001",
@@ -41,7 +42,14 @@
     "step-3.5-flash",
     "step-3.5-flash-2603",
     "step-3.7-flash",
-    "step-5-preview"
+    "step-5-preview",
+    "devin-fusion",
+    "devin-fable-5-1-high",
+    "mimo-v2.6-pro",
+    "mimo-v2.6-flash"
+  ],
+  "adaptiveThinkingModelIds": [
+    "claude-fable-5-1"
   ],
   "openrouterFreeModelIds": [
     "cohere/north-mini-code:free",
@@ -68,5 +76,13 @@
   "task": "https://github.com/nuri-com/router-paymentrequired-com/issues/5",
   "l402IssuerModule": "./l402-issuer-spark.mjs",
   "l402MinSats": 1,
-  "upstreamUrl": "http://127.0.0.1:8317/v1/chat/completions"
+  "upstreamUrl": "http://127.0.0.1:8317/v1/chat/completions",
+  "thinkingConsumingModelIds": [
+    "mimo-v2.6-pro",
+    "mimo-v2.6-flash"
+  ],
+  "answerableModelIds": [
+    "mimo-v2.6-pro",
+    "mimo-v2.6-flash"
+  ]
 }

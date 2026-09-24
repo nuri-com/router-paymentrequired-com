@@ -47,7 +47,7 @@ async function listen(app) {
 // facilitator and a loopback upstream. Nothing here reaches a chain or a wallet.
 async function harness(t, opts = {}) {
   const counters = { verify: 0, settle: 0, inference: 0 };
-  const state = { upstreamStatus: 200, upstreamBody: undefined, usage: BASE_USAGE, gate: null, inflight: 0, maxInflight: 0 };
+  const state = { upstreamStatus: 200, upstreamBody: undefined, usage: BASE_USAGE, gate: null, inflight: 0, maxInflight: 0, lastUpstreamBody: null };
   const seen = { verify: [], settle: [] };
   const payer = privateKeyToAccount(generatePrivateKey()); // fixture payer, unfunded
   const seller = privateKeyToAccount(generatePrivateKey()).address; // fixture seller
@@ -59,6 +59,7 @@ async function harness(t, opts = {}) {
     try {
       assert.equal(req.get('PAYMENT-SIGNATURE'), undefined, 'the x402 envelope must never leak upstream');
       assert.equal(req.body.stream, false);
+      state.lastUpstreamBody = req.body;
       if (state.gate) await state.gate;
       if (state.upstreamStatus !== 200) return res.status(state.upstreamStatus).json({ error: { code: 429, message: 'You have exhausted your capacity on this model. Reset in 00:00:59' } });
       if (state.upstreamBody !== undefined) return res.type('application/json').send(typeof state.upstreamBody === 'string' ? state.upstreamBody : JSON.stringify(state.upstreamBody));
@@ -74,7 +75,7 @@ async function harness(t, opts = {}) {
       return { success: true, payer: payment.payload.authorization.from, network: NETWORK_BASE, transaction: TRANSACTION, amount: requirements.amount };
     },
   };
-  const core = await createApp({ paymentMode: 'exact-after-answer', network: NETWORK_BASE, sellerAddress: seller, endpoint: ENDPOINT, upstreamKey: 'unit-fixture-key', upstreamUrl: `${upstreamHost.url}/v1/chat/completions`, dbPath: ':memory:', modelIds: MODEL_IDS, facilitator, internalBearer: opts.internalBearer });
+  const core = await createApp({ paymentMode: 'exact-after-answer', network: NETWORK_BASE, sellerAddress: seller, endpoint: ENDPOINT, upstreamKey: 'unit-fixture-key', upstreamUrl: `${upstreamHost.url}/v1/chat/completions`, dbPath: ':memory:', modelIds: MODEL_IDS, facilitator, internalBearer: opts.internalBearer, adaptiveThinkingModelIds: opts.adaptiveThinkingModelIds, thinkingConsumingModelIds: opts.thinkingConsumingModelIds, answerableModelIds: opts.answerableModelIds });
   const gate = await listen(core.app);
   t.after(async () => {
     await new Promise(r => gate.server.close(r));
@@ -448,4 +449,61 @@ test('a real 429 from the upstream instantly removes the model from the servable
   assert.ok(!h.core.health.servable(MODEL_IDS).includes(MODEL_IDS[0]), '429 model is no longer servable');
   // The other model is untouched.
   assert.ok(h.core.health.servable(MODEL_IDS).includes(MODEL_IDS[1]), 'other model still servable');
+});
+
+test('adaptive-thinking models get a default output_config.effort low on the paid path, never overriding the caller', async t => {
+  const h = await harness(t, { adaptiveThinkingModelIds: [MODEL_IDS[0]] });
+  // An unsigned request for the adaptive model injects the default effort.
+  await h.unpaid(MODEL_IDS[0]);
+  assert.deepEqual(h.state.lastUpstreamBody.output_config, { effort: 'low' });
+  // The non-adaptive sibling is left exactly as the caller sent it.
+  await h.unpaid(MODEL_IDS[1]);
+  assert.equal(h.state.lastUpstreamBody.output_config, undefined);
+  // A caller-provided thinking control is never overridden.
+  await h.send({ ...body(MODEL_IDS[0]), output_config: { effort: 'high' } });
+  assert.deepEqual(h.state.lastUpstreamBody.output_config, { effort: 'high' });
+});
+
+test('an answerable model gets thinking disabled on the paid path so a small budget still yields content', async t => {
+  const h = await harness(t, { answerableModelIds: [MODEL_IDS[0]], thinkingConsumingModelIds: [MODEL_IDS[0]] });
+  await h.unpaid(MODEL_IDS[0]);
+  assert.deepEqual(h.state.lastUpstreamBody.thinking, { type: 'disabled' }, 'thinking must be switched off before a small budget is spent on reasoning');
+  // A caller-provided thinking control is never overridden.
+  await h.send({ ...body(MODEL_IDS[0]), thinking: { type: 'adaptive' } });
+  assert.deepEqual(h.state.lastUpstreamBody.thinking, { type: 'adaptive' });
+  // The sibling model is untouched.
+  await h.unpaid(MODEL_IDS[1]);
+  assert.equal(h.state.lastUpstreamBody.thinking, undefined);
+});
+
+test('the internal free path shapes answerable models exactly like the paid path', async t => {
+  const internalBearer = '0123456789abcdef0123456789abcdef';
+  const h = await harness(t, { internalBearer, answerableModelIds: [MODEL_IDS[0]], thinkingConsumingModelIds: [MODEL_IDS[0]] });
+  const call = payload => fetch(`${h.url}/v1/internal/chat/completions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${internalBearer}` },
+    body: JSON.stringify(payload),
+  });
+  await call({ model: MODEL_IDS[0], messages, max_tokens: 8, stream: false });
+  assert.deepEqual(h.state.lastUpstreamBody.thinking, { type: 'disabled' }, 'a 1-token budget must not be spent entirely on thinking');
+  await call({ model: MODEL_IDS[0], messages, max_tokens: 8, thinking: { type: 'adaptive' }, stream: false });
+  assert.deepEqual(h.state.lastUpstreamBody.thinking, { type: 'adaptive' }, 'explicit caller control passes through');
+  await call({ model: MODEL_IDS[1], messages, max_tokens: 8, stream: false });
+  assert.equal(h.state.lastUpstreamBody.thinking, undefined, 'non-answerable sibling is untouched');
+});
+
+test('the internal free path injects the adaptive-thinking default and preserves reasoning passthrough', async t => {
+  const internalBearer = '0123456789abcdef0123456789abcdef';
+  const h = await harness(t, { internalBearer, adaptiveThinkingModelIds: [MODEL_IDS[0]] });
+  const call = payload => fetch(`${h.url}/v1/internal/chat/completions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${internalBearer}` },
+    body: JSON.stringify(payload),
+  });
+  await call({ model: MODEL_IDS[0], messages, max_tokens: 1500, stream: false });
+  assert.deepEqual(h.state.lastUpstreamBody.output_config, { effort: 'low' }, 'default effort injected without caller controls');
+  await call({ model: MODEL_IDS[0], messages, max_tokens: 1500, output_config: { effort: 'high' }, stream: false });
+  assert.deepEqual(h.state.lastUpstreamBody.output_config, { effort: 'high' }, 'explicit caller effort passes through unchanged');
+  await call({ model: MODEL_IDS[0], messages, max_tokens: 1500, reasoning_effort: 'low', stream: false });
+  assert.equal(h.state.lastUpstreamBody.output_config, undefined, 'an alternate thinking control suppresses the default');
 });

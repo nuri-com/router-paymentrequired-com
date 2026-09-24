@@ -138,6 +138,30 @@ test('probeModel sends max_tokens:1 and reads the quota signal over loopback', a
   assert.equal((await probeModel({ model: 'subs/gpt-5.5-flash', upstreamUrl: upstream.url, upstreamKey: 'fixture-key' })).status, PROBE_STATUSES.payment_required);
 });
 
+test('an adaptive-thinking model is probed with output_config.effort low and a real budget, not reasoning_effort', async t => {
+  const upstream = await upstreamFixture();
+  t.after(upstream.close);
+  const ok = await probeModel({ model: 'claude-fable-5-1', upstreamUrl: upstream.url, upstreamKey: 'fixture-key', adaptiveThinking: true });
+  assert.equal(ok.status, PROBE_STATUSES.healthy);
+  const sent = upstream.state.received.at(-1);
+  assert.deepEqual(sent.output_config, { effort: 'low' });
+  assert.equal(sent.max_tokens, 16, 'adaptive thinking needs a budget that can actually produce content');
+  assert.equal(sent.reasoning_effort, undefined, 'reasoning_effort is the wrong control for adaptive thinking');
+  assert.equal(sent.stream, false);
+});
+
+test('an answerable model is probed with the upstream thinking switch and a real budget', async t => {
+  const upstream = await upstreamFixture();
+  t.after(upstream.close);
+  const ok = await probeModel({ model: 'mimo-v2.6-pro', upstreamUrl: upstream.url, upstreamKey: 'fixture-key', answerable: new Set(['mimo-v2.6-pro']) });
+  assert.equal(ok.status, PROBE_STATUSES.healthy);
+  const sent = upstream.state.received.at(-1);
+  assert.deepEqual(sent.thinking, { type: 'disabled' }, 'answerable models must have thinking switched off to emit content');
+  assert.ok(sent.max_tokens >= 64, 'a budget of 1 is spent entirely on thinking by this upstream');
+  assert.equal(sent.reasoning_effort, undefined, 'reasoning_effort is ignored by this upstream');
+  assert.equal(sent.stream, false);
+});
+
 test('an unparsable probe body is still classified and its head is kept', async t => {
   const upstream = await upstreamFixture();
   t.after(upstream.close);
