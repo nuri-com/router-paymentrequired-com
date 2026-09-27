@@ -148,11 +148,12 @@ npm run test:inspector
 
 `npm test` uses local fixtures. `test:inspector` runs the official **MCP Inspector 2.8.0** against loopback fixtures: initialization, strict schemas, discovery, Codex quote, unpaid challenge, fixture payment, free recovery, and invalid input. It downloads the pinned Inspector via `npx` if needed. No real wallet or settlement is used.
 
-Preview the Solarized website without inference or payment:
+Preview the Solarized layout with real production metadata, without inference or payment:
 
 ```sh
 node scripts/preview.mjs
-# Open http://127.0.0.1:8405 — model/status data are explicitly local fixtures.
+# Open http://127.0.0.1:8405 — read-only production status, never simulated.
+# Public model-test POSTs are disabled in this local preview.
 ```
 
 Free live Inspector check:

@@ -158,8 +158,14 @@ export function initSite(doc = document, fetcher = globalThis.fetch) {
   function renderModels() {
     const matches = filterModels(models, search.value, filter.value);
     const time = value => {
-      const node = element('time', new Date(value).toLocaleString());
-      node.setAttribute('datetime', new Date(value).toISOString());
+      const date = new Date(value), today = new Date();
+      const options = { hour: '2-digit', minute: '2-digit' };
+      if (date.toDateString() !== today.toDateString()) Object.assign(options, { month: '2-digit', day: '2-digit' });
+      if (date.getFullYear() !== today.getFullYear()) options.year = 'numeric';
+      const node = element('time', date.toLocaleString(undefined, options));
+      node.setAttribute('datetime', date.toISOString());
+      node.setAttribute('title', date.toLocaleString());
+      node.setAttribute('aria-label', date.toLocaleString());
       return node;
     };
     get('model-status-table').hidden = matches.length === 0;
@@ -169,16 +175,19 @@ export function initSite(doc = document, fetcher = globalThis.fetch) {
       name.setAttribute('scope', 'row');
       const availability = model.availability;
       const [kind, label] = availabilityStatus(availability, unconfirmed);
-      const status = element('td', label);
+      const status = element('td', kind === 'waiting' ? 'Waiting' : label);
       status.setAttribute('data-status', kind);
+      status.setAttribute('title', label);
+      status.setAttribute('aria-label', label);
       const checked = element('td', 'Unknown');
       if (validTime(availability?.checked_at)) checked.replaceChildren(time(availability.checked_at));
       const reset = element('td', 'Unknown');
       if (validTime(availability?.resets_at_ms)) {
         const remaining = availability.resets_at_ms - Date.now();
         reset.replaceChildren(time(availability.resets_at_ms), element('small', remaining <= 0
-          ? 'Due / awaiting recheck; recovery unconfirmed'
-          : `About ${Math.ceil(remaining / 60000)} minute(s) remaining`));
+          ? 'Recheck due'
+          : `~${Math.ceil(remaining / 60000)} min`));
+        reset.setAttribute('title', remaining <= 0 ? 'Reset due; recovery remains unconfirmed until a new check' : 'Estimated time remaining until the provider reset');
       }
       row.append(name, status, checked, reset);
       return row;

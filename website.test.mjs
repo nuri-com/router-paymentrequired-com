@@ -64,6 +64,9 @@ test('status table includes unavailable models, safe labels, observations and du
   const data = statuses.map(status => ({ id: status, availability: {
     status, stale: false, checked_at: now, resets_at_ms: status === 'quota_subscription' ? now + 90000 : status === 'quota_cooldown' ? now - 1000 : null,
   } }));
+  const previousYear = new Date(now);
+  previousYear.setFullYear(previousYear.getFullYear() - 1);
+  data.find(model => model.id === 'forbidden').availability.checked_at = previousYear.getTime();
   const doc = documentFixture();
   await initSite(doc, async path => response(path === '/v1/model-tests' ? { data } : { status: 'ok' }));
   const rows = doc.getElementById('model-status-rows').children;
@@ -74,11 +77,17 @@ test('status table includes unavailable models, safe labels, observations and du
   assert.equal(row('forbidden').children[1].textContent, 'Unavailable');
   assert.equal(row('never_probed').children[1].textContent, 'Unknown / stale');
   assert.equal(row('private-error').children[1].textContent, 'Unknown / stale');
-  assert.match(row('quota_subscription').textContent, /2 minute\(s\) remaining/);
-  assert.match(row('quota_cooldown').textContent, /Waiting for reset \/ cooldown.*Due \/ awaiting recheck; recovery unconfirmed/);
+  assert.match(row('quota_subscription').textContent, /~2 min/);
+  assert.match(row('quota_cooldown').textContent, /Waiting.*Recheck due/);
+  assert.equal(row('quota_cooldown').children[1].attributes['aria-label'], 'Waiting for reset / cooldown');
+  assert.match(row('quota_cooldown').children[3].attributes.title, /recovery remains unconfirmed/);
   assert.equal(row('quota_unknown').children[3].textContent, 'Unknown');
   assert.equal(row('healthy').children[0].attributes.scope, 'row');
-  assert.equal(row('healthy').children[2].children[0].attributes.datetime, new Date(now).toISOString());
+  const checked = row('healthy').children[2].children[0];
+  assert.equal(checked.attributes.datetime, new Date(now).toISOString());
+  assert.equal(checked.textContent, new Date(now).toLocaleString(undefined, { hour: '2-digit', minute: '2-digit' }));
+  assert.equal(checked.attributes['aria-label'], new Date(now).toLocaleString());
+  assert.equal(row('forbidden').children[2].children[0].textContent, previousYear.toLocaleString(undefined, { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }));
   assert.deepEqual(availabilityStatus({ status: 'healthy', checked_at: now, stale: true }), ['unknown', 'Unknown / stale']);
   assert.deepEqual(availabilityStatus({ status: 'healthy', checked_at: null, stale: false }), ['unknown', 'Unknown / stale']);
 });
