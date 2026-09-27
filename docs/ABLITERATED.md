@@ -17,7 +17,10 @@ npm run gpu -- stop --confirm-delete
 ```
 
 Start enables the endpoint and sends one fixed, short inference test. The CLI
-waits for a nonempty model answer while printing status to stderr. It does not
+waits up to 30 minutes for a nonempty model answer while printing status to stderr.
+A real trial loaded the model after 18 minutes, but the native benchmark was still
+running when the former 20-minute request deadline aborted it. This startup
+limit is separate from the 21-minute idle threshold. It does not
 automatically repeat failed paid starts. Stop blocks restarts, destroys the
 endpoint's workers and temporary storage, and reads back removal. Unique files
 must not be kept on disposable workers.
@@ -88,7 +91,7 @@ cycle has not been completed. Existing expert and Kimi changes were preserved.
 A separate explicitly approved paid acceptance run can use:
 
 ```sh
-GPU_TEST_MINUTES=20 node clients/check-gpu-live.mjs --confirm-paid-trial
+GPU_TEST_MINUTES=30 node clients/check-gpu-live.mjs --confirm-paid-trial
 ```
 
 This test starts one fixed response probe and calls destructive Off in `finally`.

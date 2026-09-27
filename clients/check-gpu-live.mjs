@@ -4,7 +4,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { setTimeout as delay } from 'node:timers/promises';
 
 if (!process.argv.includes('--confirm-paid-trial')) throw new Error('Requires --confirm-paid-trial');
-const minutes = Number(process.env.GPU_TEST_MINUTES ?? 20);
+const minutes = Number(process.env.GPU_TEST_MINUTES ?? 30);
 if (!Number.isInteger(minutes) || minutes < 1 || minutes > 30) throw new Error('GPU_TEST_MINUTES must be an integer from 1 to 30.');
 const client = new Client({ name: 'gpu-owner-acceptance', version: '1.0.0' });
 await client.connect(new StdioClientTransport({ command: process.execPath, args: [new URL('./abliterated.mjs', import.meta.url).pathname, 'mcp'], stderr: 'inherit' }));

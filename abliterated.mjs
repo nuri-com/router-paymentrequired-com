@@ -212,7 +212,8 @@ export function createAbliterated({ db, config, api, now = Date.now }) {
     if (requests.size >= 2) return res.status(429).json({ error: { message: 'Abliterated request capacity reached' } });
     const controller = new AbortController();
     requests.add(controller);
-    const timeout = setTimeout(() => controller.abort(), 20 * 60_000);
+    // An uncached 27B download plus native benchmarking exceeded the former 20-minute limit.
+    const timeout = setTimeout(() => controller.abort(), 30 * 60_000);
     const disconnected = () => { if (!res.writableEnded) controller.abort(); };
     res.on('close', disconnected);
     state.lastUsed = now(); save();

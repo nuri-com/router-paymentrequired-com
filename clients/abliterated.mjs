@@ -62,7 +62,7 @@ export function createGpuClient({ key, origin = ORIGIN }) {
     boot = call('/v1/internal/chat/completions', {
       model: 'abliterated/qwen3.8-27b', messages: [{ role: 'user', content: 'Reply with exactly GPU_OK.' }],
       max_tokens: 32, stream: false,
-    }, 1250000, cancellation.signal).then(answer => {
+    }, 1850000, cancellation.signal).then(answer => {
       if (!answer.choices?.some(choice => choice.message?.content?.trim())) throw new Error('Model returned no text.');
       verification = { state: 'verified', percent: 100 };
     }).catch(async () => {
