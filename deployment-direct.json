@@ -46,7 +46,11 @@
     "devin-fusion",
     "devin-fable-5-1-high",
     "mimo-v2.6-pro",
-    "mimo-v2.6-flash"
+    "mimo-v2.6-flash",
+    "k3",
+    "k3-256k",
+    "kimi-for-coding",
+    "kimi-for-coding-highspeed"
   ],
   "expertModelIds": [
     "claude-opus-5-5",

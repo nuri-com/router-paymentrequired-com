@@ -51,7 +51,10 @@ const INVOICE_TOKEN = /^[0-9a-f]{48}$/;
 const APP_VERSION = (() => { try { return JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version || 'unknown'; } catch { return 'unknown'; } })();
 // Context windows per model id, surfaced on /v1/models so OpenAI-compatible clients
 // (Hermes) stop probing-down to a fallback that is too small for long conversations.
+// Confirmed by the authenticated Kimi Coding /v1/models catalog.
+const KIMI_CONTEXT = { k3: 1048576, 'k3-256k': 262144, 'kimi-for-coding': 1048576, 'kimi-for-coding-highspeed': 262144 };
 const MODEL_CONTEXT = {
+  ...KIMI_CONTEXT,
   'gemini-3.7-flash-high': 1000000, 'gemini-3.8-flash-high': 1000000,
   'gemini-3.6-flash-high': 1000000, 'gemini-3.1-pro-low': 1000000, 'gemini-3-flash': 1000000,
   'gemini-3.1-flash-image': 1000000, 'gemini-3.5-flash-lite': 1000000, 'gemini-3.1-flash-lite': 1000000,
@@ -103,7 +106,7 @@ const limits = { requestBytes: null, outputTokens: null, messages: null, streami
  * Builds the exact-after-answer core. `validateBody`/`normalizeModelIds` are the
  * shared server.mjs validators passed in by createApp (no import cycle).
  */
-export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath = '.state/postpriced.sqlite', modelIds, network, facilitatorUrl = PAYAI_FACILITATOR, facilitator, revision = 'development', validateBody, normalizeModelIds, internalBearer, expertBearer, expertModelIds, probeTimeoutMs, openrouterKey, openrouterFreeModelIds, adaptiveThinkingModelIds, thinkingConsumingModelIds, answerableModelIds }) {
+export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath = '.state/postpriced.sqlite', modelIds, network, facilitatorUrl = PAYAI_FACILITATOR, facilitator, revision = 'development', validateBody, normalizeModelIds, internalBearer, expertBearer, expertModelIds, probeTimeoutMs, openrouterKey, kimiKey, openrouterFreeModelIds, adaptiveThinkingModelIds, thinkingConsumingModelIds, answerableModelIds }) {
   if (facilitatorUrl !== PAYAI_FACILITATOR || (network !== undefined && network !== BASE_NETWORK)) throw new Error('Unsupported or mismatched payment-network policy');
   if (!isAddress(sellerAddress) || !upstreamKey || typeof validateBody !== 'function' || typeof normalizeModelIds !== 'function') throw new Error('Seller, private upstream key and shared validators required');
   if (internalBearer != null && !INTERNAL_BEARER_PATTERN.test(internalBearer)) throw new Error('Internal bearer must be 16–256 letters, digits, dots, underscores or hyphens');
@@ -112,6 +115,8 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   const upstream = new URL(upstreamUrl);
   if (upstream.protocol !== 'http:' || upstream.hostname !== '127.0.0.1' || upstream.pathname !== PATH) throw new Error('Upstream must be loopback inference endpoint');
   const pricedModels = normalizeModelIds(modelIds);
+  const kimiModels = pricedModels.filter(id => Object.hasOwn(KIMI_CONTEXT, id));
+  if (kimiModels.length && (typeof kimiKey !== 'string' || !/^[A-Za-z0-9._-]{16,512}$/.test(kimiKey))) throw new Error('Configured Kimi Coding models require a valid KIMI_API_KEY');
   if (expertBearer != null && !INTERNAL_BEARER_PATTERN.test(expertBearer)) throw new Error('Expert bearer must be 16–256 letters, digits, dots, underscores or hyphens');
   const expertModels = expertModelIds === undefined
     ? ['claude-opus-5-5', 'gpt-5.5'].filter(id => pricedModels.includes(id))
@@ -139,6 +144,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   const answerable = new Set(((answerableModelIds ?? []).length ? normalizeModelIds(answerableModelIds) : []).map(id => id.toLowerCase()));
   const withDefaultThinkingControls = body => {
     if (!body || typeof body !== 'object') return body;
+    if (kimiModels.includes(body.model) && body.reasoning_effort == null && body.thinking == null && body.output_config == null) return { ...body, reasoning_effort: 'low' };
     if (!adaptiveThinking.has(String(body.model ?? '').toLowerCase())) return body;
     if (body.output_config != null || body.thinking != null || body.reasoning_effort != null) return body;
     return { ...body, output_config: { effort: 'low' } };
@@ -163,9 +169,11 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   if (openrouterFree.length && !openrouterEndpoint) throw new Error('OpenRouter free models require an upstream key');
   if (openrouterFree.some(id => !id.endsWith(':free') || pricedModels.some(p => p.toLowerCase() === id.toLowerCase()))) throw new Error('Free model ids must be :free and separate from priced models');
   const allModels = [...pricedModels, ...openrouterFree];
-  const routeForModel = model => openrouterFree.includes(model)
-    ? { upstreamUrl: openrouterEndpoint, upstreamKey: openrouterKey }
-    : { upstreamUrl, upstreamKey };
+  const routeForModel = model => kimiModels.includes(model)
+    ? { upstreamUrl: 'https://api.kimi.com/coding/v1/chat/completions', upstreamKey: kimiKey }
+    : openrouterFree.includes(model)
+      ? { upstreamUrl: openrouterEndpoint, upstreamKey: openrouterKey }
+      : { upstreamUrl, upstreamKey };
   const mcpEndpoint = new URL('/mcp', publicUrl).href;
   const scheme = new ExactEvmScheme();
   const baseline = await scheme.parsePrice('$0.001', BASE_NETWORK);
@@ -306,7 +314,8 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
       let completion;
       let notedFailure = false;
       try {
-        const response = await fetch(upstream, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${upstreamKey}` }, body: JSON.stringify(withAnswerableBody({ ...body, stream: false })), redirect: 'error', signal: AbortSignal.timeout((body.model||"").startsWith("devin-") ? 900000 : 180000) });
+        const route = routeForModel(body.model);
+        const response = await fetch(route.upstreamUrl, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${route.upstreamKey}` }, body: JSON.stringify(withAnswerableBody({ ...body, stream: false })), redirect: 'error', signal: AbortSignal.timeout((body.model||"").startsWith("devin-") ? 900000 : 180000) });
         if (!response.ok) { const errText = await response.text().catch(() => ''); noteUpstream(body.model, response.status, errText); notedFailure = true; throw new Error('Upstream rejected'); }
         completion = JSON.parse(await response.text());
         if (completion.error || completion.choices?.length !== 1 || typeof completion.choices[0]?.message?.content !== 'string' || !completion.choices[0].message.content.length) throw new Error('No valid upstream answer');
@@ -477,14 +486,13 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
       const body = req.body ?? {};
       if (!body || typeof body !== 'object') return res.status(404).json({ error: 'Unknown model' });
       if (abliterated && body.model === ABL_MODEL) return abliterated.complete(req, res);
-      // Route by model: OpenRouter free ids go to OpenRouter, everything else to the
-      // loopback CPA. Both are matched case-insensitively against the configured ids.
+      // Match configured IDs case-insensitively, then use the same provider route
+      // as paid inference, expert calls and health probes.
       const freeMatch = openrouterFree.find(id => typeof id === 'string' && id.toLowerCase() === String(body.model).toLowerCase());
       const pricedMatch = pricedModels.find(id => typeof id === 'string' && id.toLowerCase() === String(body.model).toLowerCase());
       const match = freeMatch ?? pricedMatch;
       if (!match) return res.status(404).json({ error: 'Unknown model' });
-      const target = freeMatch ? openrouterEndpoint : upstream;
-      const targetKey = freeMatch ? openrouterKey : upstreamKey;
+      const { upstreamUrl: target, upstreamKey: targetKey } = routeForModel(match);
       const routed = withAnswerableBody({ ...body, model: match });
       const previousSeq = health.get(match)?.probe_seq;
       try {
