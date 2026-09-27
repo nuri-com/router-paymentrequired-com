@@ -4,5 +4,6 @@
 !package-lock.json
 !*.mjs
 !deployment*.json
+!abliterated.config.json
 !public/
 !public/**
