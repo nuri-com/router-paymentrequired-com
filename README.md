@@ -104,6 +104,11 @@ Internal streaming, model shaping, optional OpenRouter free-model routing, and i
 
 ## Private Abliterated GPU
 
+**Experimental; leave Off.** On 2026-09-27, controls and removal were verified,
+but the model worker reported `RuntimeError: Engine` and a replacement stayed
+in image loading. No streamed answer or Pi tool round trip has succeeded.
+The final provider read-back confirmed zero instances and owned endpoints.
+
 The optional [GPU control page](https://router.paymentrequired.com/abliterated/)
 uses the existing internal router bearer, kept only in browser memory. Set
 `ABLITERATED_CONFIG=./abliterated.config.json` and inject
@@ -130,6 +135,13 @@ The existing router server remains separately billed even when the GPU is off.
 Do not use disposable workers to store unique work. Model/runtime compatibility
 and final removal must be verified with a bounded real session before claiming
 end-to-end readiness.
+
+The pinned private template source is `docs/abliterated-vast-template.json`.
+Create it in the intended Vast account and set its hash in
+`abliterated.config.json`; the provided hash belongs to the owner's account.
+The template, not a workergroup `--image` override, selects the actual image.
+It uses a pinned model revision, a 32768-token context and eager execution to
+avoid graph compilation during disposable-worker startup.
 
 The implementation reuses native Vast Serverless rather than the old SSH wake
 script. `abliterated_state` is separate from payment tables. Keep this router
