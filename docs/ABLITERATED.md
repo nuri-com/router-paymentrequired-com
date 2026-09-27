@@ -80,13 +80,18 @@ different model is not required merely to fix that disk-capacity failure.
 
 ## Verification boundary
 
-[The 2026-09-27 evidence](abliterated-verification-2026-09-27.json) records real
-MCP worker creation, passive status and confirmed deletion. The corrected worker
-had a verified 200 GB disk and reached model loading, but the authorized trial
-window ended before a model answer. **Inference is not yet verified.** Final
-inventory contained zero workers, owned endpoints and owned workergroups.
+[The successful chat trial](abliterated-chat-verification-2026-09-27.json) verified
+MCP startup, a real streamed model answer and immediate full deletion. Cold start
+took about 15 minutes. Asked for 17 times 23, the model answered 391 through the
+private router endpoint in 24 content chunks. Final independent inventory contained
+zero instances, owned endpoints and owned workergroups. Inference while manually
+Off returned HTTP 409 without waking compute.
+
 The 21-minute threshold passed clock-based tests; a full 21-minute live idle
-cycle has not been completed. Existing expert and Kimi changes were preserved.
+cycle and a Pi tool round trip have not been completed. This remains owner-only,
+not a public paid model. Existing expert and Kimi changes were preserved.
+[Earlier startup-only evidence](abliterated-verification-2026-09-27.json) remains
+as historical evidence, not the current inference verdict.
 
 A separate explicitly approved paid acceptance run can use:
 
