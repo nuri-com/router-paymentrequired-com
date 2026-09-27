@@ -16,6 +16,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { decodePaymentRequiredHeader, decodePaymentResponseHeader, encodePaymentSignatureHeader } from '@x402/core/http';
 import { attachPaymentResponseToMeta, createToolResourceUrl, extractPaymentFromMeta } from '@x402/mcp';
 import { z } from 'zod';
+import { readBearerToken } from './credit-health.mjs';
 
 export const MCP_PATH = '/mcp';
 export const PAID_TOOL = 'chat';
@@ -83,7 +84,7 @@ const jsonText = value => [{ type: 'text', text: JSON.stringify(value) }];
  * Arguments are validated against the declared schemas by the SDK before the
  * handler runs, so an invalid call can never reach a settlement.
  */
-export function createMcpServer(core) {
+export function createMcpServer(core, { expertOnly = false, tokenAccess = false } = {}) {
   for (const member of ['executePaid', 'getPaymentRequired', 'models', 'mcpEndpoint']) {
     if (!core?.[member]) throw new Error(`createMcpServer requires core.${member}`);
   }
@@ -122,11 +123,14 @@ export function createMcpServer(core) {
 
   const server = new McpServer(
     { name: 'llm-x402-router', version: core.version ?? '0.1.0' },
-    { instructions: core.availableModels
+    { instructions: core.askExpert
+      ? 'Use ask_expert when you are uncertain, stuck, or need a stronger LLM to check your work. Supply one self-contained question with relevant context, never credentials. The router selects an available expert. Token access does not charge the caller; otherwise the client wallet handles x402 within its spending policy. Retain request_id across retries; never pay again after an ambiguous outcome.'
+      : core.availableModels
       ? 'Call list_models for currently available models. Pass an explicit model to chat and repeat that same model for paid recovery. Empty list means no fresh availability evidence; do not infer availability from accepted request IDs.'
       : `Paid completion over x402. Priced models: ${pricedModels.join(', ')} (pass model to choose one; it defaults to ${priced.id}). Free tools: ${FREE_TOOLS.join(', ')}. Call ${PAID_TOOL} without _meta["x402/payment"] to get the PaymentRequired quote as an isError result, then repeat the identical call with _meta["x402/payment"] = PaymentPayload.` },
   );
 
+  if (!expertOnly) {
   server.registerTool('list_models', {
     title: 'List priced models',
     description: 'Free. The models this router prices, with payment requirements and request limits.',
@@ -174,6 +178,21 @@ export function createMcpServer(core) {
     });
     return toToolResult(result);
   });
+  }
+
+  if (core.askExpert) server.registerTool('ask_expert', {
+    title: 'Ask a stronger LLM',
+    description: 'Get help from a stronger LLM when uncertain, stuck, or checking a solution. Put your task and relevant context in question; never include credentials. Model selection is automatic. With an access token the caller is not charged; otherwise your client handles x402. request_id is optional private recovery metadata managed by the client, not something you need to invent.',
+    inputSchema: z.object({ question: z.string().min(1).max(32768).refine(value => !!value.trim(), 'Question must not be blank'), request_id: z.string().uuid().optional() }).strict(),
+    outputSchema: paidOutputSchema.extend({ answer: z.string().optional(), model: z.string().optional(), payment_mode: z.enum(['token', 'x402']).optional(), charged_usdc: z.string().optional(), request_id: z.string().optional(), replayed: z.boolean().optional() }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  }, async (args, extra) => {
+    const payment = extractPaymentFromMeta(extra);
+    const result = await core.askExpert({ question: args.question, requestId: args.request_id, tokenAccess, paymentHeader: payment ? encodePaymentSignatureHeader(payment) : undefined });
+    const toolResult = toToolResult(result, true);
+    if (result.headers?.['X-Expert-Request-ID']) toolResult._meta = { ...toolResult._meta, 'nuri/request-id': result.headers['X-Expert-Request-ID'] };
+    return toolResult;
+  });
 
   return server;
 }
@@ -184,7 +203,9 @@ export function createMcpServer(core) {
  */
 export function mountMcp(app, core) {
   const handler = async (req, res) => {
-    const server = createMcpServer(core);
+    const tokenAccess = !!core.authorizeExpert?.(readBearerToken(req));
+    if (core.askExpert && req.get('Authorization') && !tokenAccess) return res.status(401).json({ error: 'Invalid access token; no paid fallback' });
+    const server = createMcpServer(core, { expertOnly: req.path === '/mcp/expert', tokenAccess });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on('close', () => {
       transport.close().catch(() => {});
@@ -198,6 +219,10 @@ export function mountMcp(app, core) {
       await transport.close().catch(() => {});
     }
   };
+  if (core.askExpert) {
+    app.post('/mcp/expert', handler);
+    app.all('/mcp/expert', (_req, res) => res.status(405).set('Allow', 'POST').json({ error: 'MCP accepts POST only' }));
+  }
   app.post(MCP_PATH, handler);
   app.all(MCP_PATH, (_req, res) => res.status(405).set('Allow', 'POST').json({ jsonrpc: '2.0', error: { code: -32600, message: 'MCP streamable HTTP endpoint accepts POST only' }, id: null }));
   return app;
@@ -211,9 +236,9 @@ function paymentRequiredResult(paymentRequired) {
 
 // Maps the shared core's HTTP-style result onto MCP. Never calls the core twice,
 // so a failure here can never create a second payment.
-function toToolResult(result) {
+function toToolResult(result, expert = false) {
   const { status, headers = {}, body } = result ?? {};
-  if (status === 200) return settledResult(headers, body);
+  if (status === 200) return settledResult(headers, body, expert);
   if (status === 402 && headers['PAYMENT-REQUIRED']) {
     const decoded = decodePaymentRequiredHeader(headers['PAYMENT-REQUIRED']);
     const error = typeof body === 'object' && body !== null ? body.error : undefined;
@@ -228,14 +253,14 @@ function toToolResult(result) {
   return errorResult(`${error ?? 'Request rejected'} (HTTP ${status}${requestId ? `, request_id ${requestId}` : ''}). No new payment is requested; do not retry with a fresh payment until the request is fixed.`);
 }
 
-function settledResult(headers, body) {
+function settledResult(headers, body, expert = false) {
   let completion;
   try {
     completion = JSON.parse(typeof body === 'string' ? body : JSON.stringify(body));
   } catch {
     return errorResult('The charged response was not valid JSON; the answer and receipt are retained for reconciliation. Do not pay again.');
   }
-  const answer = completion?.choices?.[0]?.message?.content;
+  const answer = expert ? completion?.answer : completion?.choices?.[0]?.message?.content;
   if (typeof answer !== 'string' || answer.length === 0) {
     return errorResult('The charged response contained no answer; it is retained for reconciliation. Do not pay again.');
   }

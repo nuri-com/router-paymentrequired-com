@@ -12,6 +12,41 @@ async function listen(t, app) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 
+test('GET lists every configured model with sanitized resets and performs no tests or writes', async t => {
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  const health = createCreditHealthCatalog();
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  health.record({ model: 'relative', status: 'quota_subscription', resets_in_seconds: 90, plan_type: 'private-plan', detail: 'private-key' });
+  health.record({ model: 'past', status: 'quota_cooldown', resets_at: Math.floor(now / 1000) - 60, last_upstream_error: 'private-account' });
+  health.record({ model: 'funding', status: 'payment_required' });
+  health.record({ model: 'available', status: 'healthy' });
+  const models = { data: ['relative', 'past', 'funding', 'available', 'unknown'].map(id => ({ id })) };
+  const displayModels = { data: [...models.data, { id: 'configured-free:free', free: true }] };
+  const app = express();
+  mountPublicModelTests(app, { db, models, displayModels, health, routeForModel: () => assert.fail('GET must not contact a provider') });
+  const url = await listen(t, app);
+  for (let i = 0; i < 2; i++) {
+    const result = await fetch(url + '/v1/model-tests');
+    assert.equal(result.status, 200);
+    assert.equal(result.headers.get('Cache-Control'), 'no-store');
+    assert.equal(result.headers.get('PAYMENT-REQUIRED'), null);
+    const body = await result.json();
+    assert.deepEqual(body.data.map(model => model.id), displayModels.data.map(model => model.id));
+    assert.doesNotMatch(JSON.stringify(body), /private|plan_type|last_upstream_error|detail/);
+    assert.equal(body.data[0].availability.resets_at_ms, now + 90000);
+    assert.equal(body.data[1].availability.status, 'quota_cooldown');
+    assert.ok(body.data[1].availability.resets_at_ms < now);
+    assert.equal(body.data[2].availability.resets_at_ms, null);
+    assert.deepEqual(body.data[4].availability, { status: 'never_probed', checked_at: null, stale: true, resets_at_ms: null });
+  }
+  const denied = await fetch(url + '/v1/model-tests', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: 'configured-free:free' }),
+  });
+  assert.equal(denied.status, 400, 'displaying extra models does not expand the public test allowlist');
+  assert.equal(db.prepare('SELECT count(*) AS count FROM public_model_tests').get().count, 0);
+});
+
 test('public checks enforce fixed prompts, safe output, deduplication and a durable rolling budget', async t => {
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
   const health = createCreditHealthCatalog();

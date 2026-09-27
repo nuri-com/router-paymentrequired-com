@@ -1,6 +1,6 @@
 # Nuri Router
 
-**Your wallet. Your model. An exact invoice per answer.**
+**One question. A stronger LLM. Token access or an exact x402 invoice.**
 
 [Website](https://router.paymentrequired.com/) · [Available models and prices](https://router.paymentrequired.com/v1/models) · [MCP endpoint](https://router.paymentrequired.com/mcp) · [Agent guide](https://router.paymentrequired.com/llms.txt)
 
@@ -8,7 +8,29 @@ Nuri Router exposes a private model upstream through public MCP and OpenAI-style
 
 > This branch preserves the running service's model IDs, upstream, $1 authorization ceiling, health filtering, internal streaming, and existing invoice hashes. GitHub `main` contains a different deployment with Gateway and Lightning code. Those rails are **not enabled by this runtime**. Do not deploy one branch's configuration onto the other.
 
-## Start with free discovery
+## Simplest path: ask an expert
+
+Give a small model just one tool:
+
+```text
+ask_expert({"question":"Check my solution. Here are the task, code, and error: …"})
+```
+
+The router chooses the first available configured expert (`claude-opus-5-5`, then `gpt-5.5`). It can switch once after a confirmed unpaid upstream failure, never after issuing an invoice or submitting payment. Responses contain the answer, model, payment mode, actual charge, and private recovery ID. Questions are limited to 32,768 characters and answers request at most 2,048 output tokens.
+
+**With an access token:** connect to `https://router.paymentrequired.com/mcp/expert` with `Authorization: Bearer …`. This endpoint exposes only `ask_expert`. The token is transport configuration, never a tool argument. The caller is not charged, but provider credits are consumed. An invalid token fails closed; it never triggers paid fallback.
+
+```sh
+# Set ASK_EXPERT_TOKEN through your host's secret manager, not in chat.
+codex mcp add nuri-expert --url https://router.paymentrequired.com/mcp/expert \
+  --bearer-token-env-var ASK_EXPERT_TOKEN
+```
+
+**For automatic x402 payments:** run the included [stdio bridge](clients/README.md) as `node /absolute/path/to/clients/ask-expert.mjs`. Its owner configures a dedicated wallet and explicit per-call/total spending caps once. The model sees only `question`; the bridge signs, records the request privately, validates receipts, and recovers without paying again. The bridge also supports token access. It returns the answer as plain tool text and reuses the saved answer for an identical question.
+
+A generic MCP connection alone does not add a wallet. Use the bridge or an x402-aware MCP client for paid expert calls. Native clients should retain `request_id`; the bridge manages it automatically. Allow slightly more than 400 seconds for a bridge call.
+
+## Advanced: explicit model discovery
 
 ```sh
 curl -fsS https://router.paymentrequired.com/v1/models
@@ -76,16 +98,18 @@ Expected: HTTP `402`, not an answer. Do not paste a real invoice token, payment,
 | --- | --- |
 | `GET /v1/models` | Health-filtered model IDs, per-model prices, payment metadata |
 | `GET /healthz` | Process/build metadata; not a guarantee every provider is available |
-| `GET /v1/model-tests` | All configured paid models, prices, and sanitized provider observations, including unavailable models |
+| `GET /v1/model-tests` | All configured paid and token-only models, prices where published, sanitized status and reset timestamps |
 | `POST /v1/model-tests` | Fixed mini-test; send only `{"model":"MODEL_ID"}`. Free for visitors; consumes operator provider credits |
 | `POST /v1/chat/completions` | Buffered JSON answer with exact-after-answer x402 billing |
 | `POST /mcp` | Stateless Streamable HTTP MCP with JSON responses |
+| `POST /mcp/expert` | Only `ask_expert`: automatic model choice, token access or native x402 |
 | `GET /llms.txt` | Short integration guide |
 
 MCP tools:
 
 | Tool | Behavior |
 | --- | --- |
+| `ask_expert` | One required `question`; automatic expert selection. Token access or x402, with optional private UUIDv4 `request_id` |
 | `list_models` | Free current discovery; an empty list means no fresh availability evidence |
 | `quote` | Free **non-payable** estimate for a currently available model; no inference |
 | `chat` | Text messages, explicit model, optional `max_tokens` and private `request_id`; invoice followed by paid answer |
@@ -135,7 +159,11 @@ The implementation reuses native Vast Serverless rather than the old SSH wake
 script. `abliterated_state` is separate from payment tables. Keep this router
 single-process; its lifecycle serialization is not a distributed lock.
 
-## Public model tests
+## Live status and public model tests
+
+The website refreshes read-only status metadata every 30 seconds while visible. The table includes unavailable models, last observation time, reset time and remaining time when reported. Unknown resets remain unknown; reaching a reset time does not turn a model green until a new healthy observation arrives. Failed refreshes mark retained data unconfirmed. Token-only models appear in the table, but their public mini-test button is disabled.
+
+Status refresh does not run inference. Existing operator/background probes supply the observations. Configured model IDs are authoritative: never invent a Kimi alias or reset time from another deployment's model list.
 
 The website's **Test selected model** button sends only `Reply with exactly OK.` with a 64-token limit and a 20-second timeout. It does not connect a wallet, issue an invoice, or charge a customer. Empty responses are not successful text answers; a failed tiny test is not proof that a larger request cannot work.
 
@@ -153,11 +181,12 @@ npm run test:inspector
 
 `npm test` uses local fixtures. `test:inspector` runs the official **MCP Inspector 2.8.0** against loopback fixtures: initialization, strict schemas, discovery, Codex quote, unpaid challenge, fixture payment, free recovery, and invalid input. It downloads the pinned Inspector via `npx` if needed. No real wallet or settlement is used.
 
-Preview the Solarized website without inference or payment:
+Preview the Solarized layout with real production metadata, without inference or payment:
 
 ```sh
 node scripts/preview.mjs
-# Open http://127.0.0.1:8405 — model/status data are explicitly local fixtures.
+# Open http://127.0.0.1:8405 — read-only production status, never simulated.
+# Public model-test POSTs are disabled in this local preview.
 ```
 
 Free live Inspector check:
@@ -176,12 +205,14 @@ To start the actual router, supply `UPSTREAM_KEY` through your runtime secret st
 CONFIG_FILE=./deployment-direct.json node server.mjs
 ```
 
-Additional environment names: `DB_PATH`, `BUILD_SHA`, `BUILT_AT`, `BUILT_BY`, `INTERNAL_BEARER`, `PROBE_TIMEOUT_MS`, `CREDIT_PROBE_INTERVAL_MS`, `OPENROUTER_KEY`. Background probing is opt-in and uses provider compute. Without fresh health evidence the public catalog starts empty.
+Additional environment names: `DB_PATH`, `BUILD_SHA`, `BUILT_AT`, `BUILT_BY`, `INTERNAL_BEARER`, `EXPERT_BEARER`, `PROBE_TIMEOUT_MS`, `CREDIT_PROBE_INTERVAL_MS`, `OPENROUTER_KEY`. Background probing is opt-in and uses provider compute. Without fresh health evidence the public catalog starts empty.
+
+The owner can set a separate `EXPERT_BEARER` for expert-only token access. If omitted, the existing internal bearer is accepted for trusted operator clients. Do not distribute the broader internal bearer to untrusted clients. Configure one or two `expertModelIds` in the deployment JSON. The additive `expert_requests` table pins model selection and stores free-answer recovery; existing payment hashes/tables remain unchanged.
 
 ## Deployment boundary
 
 The observed router host is **`ubuntu-4gb-nbg1-1` / `46.225.27.102`**, container `llm-x402-direct`, loopback port `8404`, upstream loopback `8317`. The root `paymentrequired.com` service is a different machine. Never replace its services as part of a router release.
 
-Before deployment: confirm DNS and the current image, back up the SQLite journal, check in-flight/uncertain payments, retain a rollback image, and obtain explicit approval. Preserve runtime secret injection, configured model IDs and shaping lists, private internal routes, and the state volume. Do not run historical deployment commands blindly: the observed live revision `opus55-37` is not a Git SHA.
+Before deployment: confirm DNS and the current image, back up the SQLite journal, check in-flight/uncertain payments, retain a rollback image, and obtain explicit approval. Preserve runtime secret injection, configured model IDs and shaping lists, private internal routes, and the state volume. Do not run historical deployment commands blindly. The earlier `opus55-37` snapshot was not a Git SHA; read the current `/healthz` revision and container image before every release.
 
 [Verification notes](docs/VERIFICATION.md) · [Changelog](CHANGELOG.md) · [Credit-health contract](docs/CREDIT-HEALTH.md)

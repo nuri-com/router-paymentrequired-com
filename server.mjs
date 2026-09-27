@@ -55,12 +55,12 @@ export function validateBody(body, modelIds = [MODEL]) {
   return body;
 }
 
-export async function createApp({ sellerAddress, testPayer, endpoint, upstreamKey, upstreamUrl = 'http://127.0.0.1:4001/v1/chat/completions', dbPath = '.state/payments.sqlite', network: requestedNetwork = NETWORK, facilitatorUrl, facilitator, revision = 'development', modelIds, paymentMode, internalBearer, probeTimeoutMs, openrouterKey, openrouterFreeModelIds, adaptiveThinkingModelIds, thinkingConsumingModelIds, answerableModelIds }) {
+export async function createApp({ sellerAddress, testPayer, endpoint, upstreamKey, upstreamUrl = 'http://127.0.0.1:4001/v1/chat/completions', dbPath = '.state/payments.sqlite', network: requestedNetwork = NETWORK, facilitatorUrl, facilitator, revision = 'development', modelIds, paymentMode, internalBearer, expertBearer, expertModelIds, probeTimeoutMs, openrouterKey, openrouterFreeModelIds, adaptiveThinkingModelIds, thinkingConsumingModelIds, answerableModelIds }) {
   // Explicit response-first mode: the answer is generated and metered first, then
   // billed as an exact x402 invoice for the ACTUAL amount (PayAI facilitator). The
   // legacy exact canaries and the upto metered policy are untouched and defaulted.
   if (paymentMode === POSTPRICED_MODE) {
-    return createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath, modelIds, network: requestedNetwork, facilitatorUrl, facilitator, revision, validateBody, normalizeModelIds, internalBearer, probeTimeoutMs, openrouterKey, openrouterFreeModelIds, adaptiveThinkingModelIds, thinkingConsumingModelIds, answerableModelIds });
+    return createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath, modelIds, network: requestedNetwork, facilitatorUrl, facilitator, revision, validateBody, normalizeModelIds, internalBearer, expertBearer, expertModelIds, probeTimeoutMs, openrouterKey, openrouterFreeModelIds, adaptiveThinkingModelIds, thinkingConsumingModelIds, answerableModelIds });
   }
   const policy = NETWORK_POLICIES[requestedNetwork];
   if (!policy || (facilitatorUrl !== undefined && facilitatorUrl !== policy.facilitatorUrl)) throw new Error('Unsupported or mismatched payment-network policy');
@@ -403,7 +403,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (!policy || config.facilitatorUrl !== policy.facilitatorUrl || !priceOk) throw new Error('Payment policy mismatch');
     port = policy.port;
   }
-  const { app } = await createApp({ ...config, upstreamKey: process.env.UPSTREAM_KEY, dbPath: process.env.DB_PATH || '.state/payments.sqlite', revision: process.env.BUILD_SHA || 'development', internalBearer: process.env.INTERNAL_BEARER, probeTimeoutMs: Number(process.env.PROBE_TIMEOUT_MS || 60000), openrouterKey: process.env.OPENROUTER_KEY, openrouterFreeModelIds: config.openrouterFreeModelIds, thinkingConsumingModelIds: config.thinkingConsumingModelIds, answerableModelIds: config.answerableModelIds });
+  const { app } = await createApp({ ...config, upstreamKey: process.env.UPSTREAM_KEY, dbPath: process.env.DB_PATH || '.state/payments.sqlite', revision: process.env.BUILD_SHA || 'development', internalBearer: process.env.INTERNAL_BEARER, expertBearer: process.env.EXPERT_BEARER, probeTimeoutMs: Number(process.env.PROBE_TIMEOUT_MS || 60000), openrouterKey: process.env.OPENROUTER_KEY, openrouterFreeModelIds: config.openrouterFreeModelIds, thinkingConsumingModelIds: config.thinkingConsumingModelIds, answerableModelIds: config.answerableModelIds });
   const server = app.listen(port, '127.0.0.1', () => console.log(JSON.stringify({ listening: `127.0.0.1:${port}`, network: config.network, paymentMode: config.paymentMode ?? 'legacy-exact-or-upto' })));
   server.requestTimeout = 200000;
   server.headersTimeout = 10000;

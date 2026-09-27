@@ -4,6 +4,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 COPY *.mjs deployment*.json abliterated.config.json ./
 COPY public ./public
+COPY clients ./clients
 ARG BUILD_SHA
 ENV NODE_ENV=production DB_PATH=/state/payments.sqlite BUILD_SHA=${BUILD_SHA}
 LABEL org.opencontainers.image.revision=${BUILD_SHA}
