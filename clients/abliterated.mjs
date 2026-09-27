@@ -2,7 +2,7 @@
 // Owner-only controls. No Vast key, wallet, public paid route, or automatic retry.
 import { request as httpsRequest } from 'node:https';
 import { request as httpRequest } from 'node:http';
-import { constants, openSync, fstatSync, readFileSync, closeSync } from 'node:fs';
+import { constants, openSync, fstatSync, readFileSync, closeSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -99,18 +99,32 @@ export function createGpuMcp(client) {
   return server;
 }
 
+export function formatStatus(state) {
+  if (!state.enabled && state.zero_resources_verified) return 'Aus. Worker und temporärer Speicher: Entfernung bestätigt.';
+  const percent = state.boot_check?.percent ?? state.progress?.percent;
+  const progress = percent == null ? 'Prozent nicht messbar' : `${percent}% (${state.boot_check?.percent === 100 ? 'Modellantwort geprüft' : state.progress?.scope})`;
+  const idle = state.idle_remaining_seconds == null ? 'pausiert' : `${state.idle_remaining_seconds}s`;
+  return `${state.progress?.phase ?? state.state} | ${progress} | Automatik: ${state.enabled ? 'an' : 'aus'} | Leerlauf-Frist: ${idle}`;
+}
+
 async function main() {
   const [action, ...flags] = process.argv.slice(2);
-  if (!['status', 'start', 'stop', 'mcp'].includes(action) || flags.some(flag => !['--watch', '--confirm-paid', '--confirm-delete'].includes(flag))) throw new Error('Usage: abliterated.mjs status [--watch] | start --confirm-paid | stop --confirm-delete | mcp');
+  if (!['status', 'start', 'stop', 'mcp'].includes(action) || flags.some(flag => !['--watch', '--json', '--confirm-paid', '--confirm-delete'].includes(flag))) throw new Error('Usage: abliterated.mjs status [--watch] | start --confirm-paid | stop --confirm-delete | mcp');
   const client = createGpuClient({ key: credential() });
+  const display = state => flags.includes('--json') ? JSON.stringify(state) : formatStatus(state);
   if (action === 'mcp') return createGpuMcp(client).connect(new StdioServerTransport());
   try {
     if (action === 'start') {
       await client.start(flags.includes('--confirm-paid'));
-      const timer = setInterval(() => client.status().then(state => console.error(JSON.stringify(state))).catch(() => {}), 5000);
-      try { console.log(JSON.stringify(await client.wait())); } finally { clearInterval(timer); }
-    } else if (action === 'stop') console.log(JSON.stringify(await client.stop(flags.includes('--confirm-delete'))));
-    else do { console.log(JSON.stringify(await client.status())); if (flags.includes('--watch')) await delay(5000); } while (flags.includes('--watch'));
+      let previous, polling = false;
+      const timer = setInterval(() => {
+        if (polling) return;
+        polling = true;
+        client.status().then(state => { const line = display(state); if (line !== previous) console.error(line); previous = line; }).catch(() => {}).finally(() => { polling = false; });
+      }, 5000);
+      try { console.log(display(await client.wait())); } finally { clearInterval(timer); }
+    } else if (action === 'stop') console.log(display(await client.stop(flags.includes('--confirm-delete'))));
+    else do { console.log(display(await client.status())); if (flags.includes('--watch')) await delay(5000); } while (flags.includes('--watch'));
   } finally { client.close(); }
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) main().catch(error => { console.error(error.message); process.exitCode = 1; });
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) main().catch(error => { console.error(error.message); process.exitCode = 1; });

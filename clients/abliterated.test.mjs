@@ -2,9 +2,24 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
+import { mkdtempSync, symlinkSync, unlinkSync, rmdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { createGpuClient, createGpuMcp } from './abliterated.mjs';
+import { createGpuClient, createGpuMcp, formatStatus } from './abliterated.mjs';
+
+test('installed symlink executes the CLI entry point', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'gpu-cli-'));
+  const link = join(directory, 'abliterated');
+  try {
+    symlinkSync(new URL('./abliterated.mjs', import.meta.url).pathname, link);
+    const result = spawnSync(process.execPath, [link], { encoding: 'utf8' });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Usage:/);
+  } finally { unlinkSync(link); rmdirSync(directory); }
+});
 
 test('CLI/MCP share authenticated controls; only approved start probes; stop verifies deletion', async t => {
   let enabled = false, ready = false, probes = 0, redirect = false;
@@ -36,6 +51,8 @@ test('CLI/MCP share authenticated controls; only approved start probes; stop ver
   await assert.rejects(gpu.stop(false), /Confirm deletion/);
   assert.equal((await gpu.status()).enabled, false);
   assert.equal(writes.length, 0);
+  assert.match(formatStatus({ enabled: false, zero_resources_verified: true }), /Entfernung bestätigt/);
+  assert.match(formatStatus({ enabled: true, state: 'on_demand', progress: { phase: 'loading_model', percent: null } }), /Prozent nicht messbar/);
   const server = createGpuMcp(gpu);
   const client = new Client({ name: 'gpu-fixture', version: '1.0.0' });
   const [left, right] = InMemoryTransport.createLinkedPair();

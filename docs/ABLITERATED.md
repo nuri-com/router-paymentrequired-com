@@ -1,11 +1,16 @@
 # Owner GPU controls
 
-Run from this repository with its existing dependencies installed. Credentials
+Run from this repository with its existing dependencies installed. The owner's
+local installation also provides `abliterated status`,
+`abliterated start --confirm-paid` and `abliterated stop --confirm-delete`
+through `~/.local/bin`.
+Credentials
 come from `ABLITERATED_ROUTER_KEY` or the private, owner-only file
 `~/.pi/agent/abliterated-router.key`. Never supply the Vast account key.
 
 ```sh
 npm run gpu -- status
+npm run gpu -- status --json
 npm run gpu -- start --confirm-paid
 npm run gpu -- status --watch
 npm run gpu -- stop --confirm-delete
@@ -69,3 +74,23 @@ reconstruction. The original 100 GB temporary disk was insufficient for image,
 weights and download staging. The template and workergroup now request 200 GB.
 This remains temporary storage, removed with the worker. A runtime change or a
 different model is not required merely to fix that disk-capacity failure.
+
+## Verification boundary
+
+[The 2026-09-27 evidence](abliterated-verification-2026-09-27.json) records real
+MCP worker creation, passive status and confirmed deletion. The corrected worker
+had a verified 200 GB disk and reached model loading, but the authorized trial
+window ended before a model answer. **Inference is not yet verified.** Final
+inventory contained zero workers, owned endpoints and owned workergroups.
+The 21-minute threshold passed clock-based tests; a full 21-minute live idle
+cycle has not been completed. Existing expert and Kimi changes were preserved.
+
+A separate explicitly approved paid acceptance run can use:
+
+```sh
+GPU_TEST_MINUTES=20 node clients/check-gpu-live.mjs --confirm-paid-trial
+```
+
+This test starts one fixed response probe and calls destructive Off in `finally`.
+It is deliberately excluded from `npm test`. Keep an independent provider/server
+safety deadline for a paid trial; a killed client process cannot guarantee cleanup.
