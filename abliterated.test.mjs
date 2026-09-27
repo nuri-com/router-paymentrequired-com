@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { ABL_MODEL, createAbliterated } from './abliterated.mjs';
 import { createApp } from './server.mjs';
 import { once } from 'node:events';
+import { Writable } from 'node:stream';
 
 function setup() {
   const db = new DatabaseSync(':memory:');
@@ -67,6 +68,35 @@ test('idle cleanup deletes instead of stopping and keeps auto mode armed', async
   assert(s.calls.some(([path]) => path === '/instances/456/?owner=me'));
   assert(!s.calls.some(([, method]) => method === 'PUT'));
   s.db.close();
+});
+
+test('streaming uses the verified proxy path and active requests prevent idle deletion', async () => {
+  const s = setup();
+  await s.controller.start();
+  const originalFetch = globalThis.fetch;
+  let release, reached;
+  const started = new Promise(resolve => { reached = resolve; });
+  const hold = new Promise(resolve => { release = resolve; });
+  globalThis.fetch = async url => {
+    assert.equal(url, 'https://openai.vast.ai/test-abliterated/chat/completions');
+    reached(); await hold;
+    return new Response('data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+  };
+  const chunks = [];
+  const res = new Writable({ write(chunk, _encoding, callback) { chunks.push(chunk); callback(); } });
+  res.status = () => res; res.set = () => res; res.flushHeaders = () => { res.headersSent = true; };
+  try {
+    const request = s.controller.complete({ body: { messages: [{}], stream: true } }, res, 'fixture');
+    await started;
+    s.advance(1000); await s.controller.tick();
+    assert.equal(s.controller.status().active_requests, 1);
+    assert.equal(s.controller.status().endpoint_id, 123);
+    release(); await request;
+    assert.equal(Buffer.concat(chunks).toString(), 'data: [DONE]\n\n');
+    assert.equal(s.controller.status().active_requests, 0);
+    s.advance(599); await s.controller.tick();
+    assert.equal(s.controller.status().endpoint_id, 123);
+  } finally { release(); globalThis.fetch = originalFetch; s.db.close(); }
 });
 
 test('failed destruction never reports off; manual off survives restart and cleanup retries', async () => {

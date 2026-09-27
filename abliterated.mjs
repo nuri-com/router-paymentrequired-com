@@ -171,7 +171,7 @@ export function createAbliterated({ db, config, api, now = Date.now }) {
       controller.signal.throwIfAborted();
       const body = { chat_template_kwargs: { enable_thinking: false }, ...req.body, model: config.servedModel };
       delete body.parallel_tool_calls; // The Vast OpenAI proxy does not support it.
-      const response = await fetch(`https://openai.vast.ai/${config.endpointName}/v1/chat/completions`, {
+      const response = await fetch(`https://openai.vast.ai/${config.endpointName}/chat/completions`, {
         method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
         body: JSON.stringify(body), signal: controller.signal, redirect: 'error',
       });
