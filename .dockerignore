@@ -7,3 +7,5 @@
 !abliterated.config.json
 !public/
 !public/**
+!clients/
+!clients/**
