@@ -1,115 +1,154 @@
-# LLM x402 router
+# Nuri Router
 
-Payment router in front of a private LLM upstream. Two surfaces: a **paid x402 path** (exact-after-answer, Base mainnet) for external callers, and a **free internal path** (own bearer) that is a 1:1 OpenRouter-style passthrough for our own machines. Live at `https://router.paymentrequired.com`. Task history: `nuri-com/biletci`.
+**Your wallet. Your model. An exact invoice per answer.**
 
-## Logs
+[Website](https://router.paymentrequired.com/) · [Available models and prices](https://router.paymentrequired.com/v1/models) · [MCP endpoint](https://router.paymentrequired.com/mcp) · [Agent guide](https://router.paymentrequired.com/llms.txt)
 
-- [CHANGELOG.md](CHANGELOG.md) — Code-Änderungen, Entscheidungen, Releases (SHA + Datum)
-- [PROMPTLOG.md](PROMPTLOG.md) — wer was gesagt hat, destilliert (Datum + Quelle)
+Nuri Router exposes a private model upstream through public MCP and OpenAI-style chat-completions HTTP. Discovery needs no account or API key. Paid answers use **Base USDC, x402 v2 `exact`, and the PayAI facilitator**. Your wallet approves the actual invoice; the router does not hold a customer balance.
 
-## Architektur
+> This branch preserves the running service's model IDs, upstream, $1 authorization ceiling, health filtering, internal streaming, and existing invoice hashes. GitHub `main` contains a different deployment with Gateway and Lightning code. Those rails are **not enabled by this runtime**. Do not deploy one branch's configuration onto the other.
 
-```mermaid
-flowchart LR
-  subgraph External
-    A[Buyer / x402 client]
-  end
-  subgraph Internal
-    H[Hermes / our machines]
-  end
-  A -->|PAYMENT-SIGNATURE| R
-  H -->|INTERNAL_BEARER, free| R
-  R[router<br/>postpriced.mjs] -->|loopback :8317| C[CPA CLIProxyAPI]
-  C --> S[Subscriptions<br/>Gemini · Claude · Codex · Muse · Atria]
-  R --> F[PayAI facilitator<br/>exact x402]
-  R --> D[(SQLite state<br/>postpriced_invoices)]
+## Start with free discovery
+
+```sh
+curl -fsS https://router.paymentrequired.com/v1/models
 ```
 
-- **Paid path** `/v1/chat/completions`: answer-first — generate → meter actual usage → exact 402 invoice → settle via PayAI → release answer. Hard limits (20kb/16 msgs/512 tokens) protect against unpaid generations.
-- **Free path** `/v1/internal/chat/completions`: own bearer, real SSE streaming, 100mb, no limits. Never journals/settles/402.
-- **Credit filter**: both `/v1/models` surfaces list only models whose probe reports live credit (`ok`); `warn`/`down` hidden until reset.
-- **Live quota feedback**: a real non-2xx (429/402/403/5xx) from the upstream reclassifies the model in the health catalog instantly — it leaves `/v1/models` at once, not on the next 5-minute probe. So a model that 429s is never selectable again until it recovers.
+Use an exact `data[].id` from that response. Availability changes with upstream health; a configured model is not necessarily available. Read each model's `payment.pricing`, not a historical model count or a guessed provider name.
 
-## Bausteine (Code-Navigation)
+### Connect Codex
 
-| Baustein | Datei | Rolle |
-|---|---|---|
-| Router-Kern | `postpriced.mjs` | exact-after-answer Billing, Free Endpoint, Katalog, Credit-Prober |
-| Server/Validierung | `server.mjs` | `createApp`, `validateBody`, Netzwerk-Policies |
-| Credit-Health | `credit-health.mjs` | Probe-Katalog (`/internal/health/credits`), `servable()` Filter |
-| Metering | `metering.mjs` | usage → atomare USDC-Rechnung, `readUsage`, `billUsage` |
-| Tarife | `tariff.mjs` | Per-Model-Raten (`billUsageForModel`, `tariffForModel`) |
-| MCP | `mcp.mjs` | MCP-Tool `/mcp`, Paid-Tool |
-| Deployment | `deployment-direct.json` | Base mainnet Config (seller, modelIds, upstream) |
-| Checks | `check-unpaid.mjs`, `check-conversation.mjs` | Manuelle Endpoint-Proben |
-
-## Flows
-
-**Agent flow (Hermes → Modell):**
-```mermaid
-sequenceDiagram
-  participant H as Hermes
-  participant R as Router
-  participant C as CPA
-  H->>R: POST /v1/internal/chat/completions (stream)
-  R->>C: POST /v1/chat/completions (loopback)
-  C-->>R: SSE stream
-  R-->>H: SSE stream (Passthrough: content = Antwort, reasoning_content = Denken)
+```sh
+codex mcp add nuri-router --url https://router.paymentrequired.com/mcp
 ```
 
-**User flow (bezahlt, x402):**
-```mermaid
-sequenceDiagram
-  participant B as Buyer
-  participant R as Router
-  participant F as PayAI
-  B->>R: POST /v1/chat/completions (kein Payment)
-  R->>R: generiere Antwort, meter usage
-  R-->>B: 402 + exakte Rechnung
-  B->>F: settle (signierte Zahlung)
-  F-->>R: settlement ok
-  R-->>B: Antwort + Receipt
+This connects the **Codex client** to the router's MCP tools. `list_models` and `quote` are free. Paying for `chat` still requires an x402-capable wallet/signing integration; adding the endpoint does not give Codex payment support.
+
+The **model ID** `codex-auto-review` is already configured and was advertised by the live service during verification. Use it only while `list_models` includes it. It is a router alias, not a claim about an underlying OpenAI model version. Native `/v1/responses` compatibility is not provided.
+
+For other Streamable HTTP MCP clients:
+
+```json
+{
+  "mcpServers": {
+    "nuri-router": {
+      "type": "http",
+      "url": "https://router.paymentrequired.com/mcp"
+    }
+  }
+}
 ```
 
-## API — HTTP Endpoints
+Client configuration formats vary; select Streamable HTTP, not legacy SSE.
 
-| Route | Methode | Wer | Auth | Rolle |
-|---|---|---|---|---|
-| `/v1/models` | GET | public | — | Credit-gefilterter Katalog + Tarife + `context_length` |
-| `/v1/chat/completions` | POST | external | x402 `PAYMENT-SIGNATURE` | exact-after-answer, harte Limits (20kb/16 msgs/512 tokens) |
-| `/v1/internal/models` | GET | own | `Bearer INTERNAL_BEARER` | Credit-gefilterter Katalog |
-| `/v1/internal/chat/completions` | POST | own | `Bearer INTERNAL_BEARER` | frei, echtes SSE-Streaming, 100mb, keine Limits |
-| `/internal/health/credits` | GET | own | `Bearer INTERNAL_BEARER` | Probe-Status pro Modell (`?probe=1` re-probt) |
-| `/mcp` | POST | mixed | x402 (nur `chat`) | MCP Streamable-HTTP-Server |
-| `/healthz` | GET | public | — | Service-Status + Revision + Netzwerk |
+## Payment flow
 
-## API — MCP Tools
+1. Choose an available model and create a private random UUID for `Idempotency-Key` (HTTP) or `request_id` (MCP).
+2. Submit the request without payment. The router generates and retains the answer, meters actual provider usage, and returns an exact invoice. **The buyer is not charged, but this consumes provider compute.**
+3. Have your wallet inspect and sign the returned x402 requirements. Verify network, asset, seller, and amount. Keep the private invoice URL unchanged.
+4. Repeat the identical request with the same recovery key and payment. The router verifies and settles once before returning the retained answer and receipt.
 
-MCP-Server (`/mcp`), drei Tools:
+HTTP carries the invoice in `PAYMENT-REQUIRED`, payment in `PAYMENT-SIGNATURE`, and receipt in `PAYMENT-RESPONSE`. MCP returns the invoice as an `isError` tool result with structured content; submit its payment payload through `params._meta["x402/payment"]`.
 
-| Tool | Kosten | Rolle |
-|---|---|---|
-| `list_models` | free | die preislich erfassten Modelle + Payment-Anforderungen + Request-Limits |
-| `quote` | free | exakte PaymentRequired (network, asset, amount, payTo, timeout); exact-after-answer → non-payable Schätzung |
-| `chat` | paid | Completion über x402; Zahlung in `params._meta["x402/payment"]` |
+Example **unsigned** request; choose a currently available model first:
 
-MCP-Zahlungsfluss: `chat` ohne `_meta["x402/payment"]` → PaymentRequired-Quote als `isError`. Identischen Call mit `_meta["x402/payment"] = PaymentPayload` wiederholen → Antwort. `request_id` macht Retries idempotent. Kein SSE, JSON-only, kein `stream:true` upstream (settlement-safe).
+```sh
+REQUEST_ID="$(node -e 'console.log(crypto.randomUUID())')"
+curl -i https://router.paymentrequired.com/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -H "Idempotency-Key: $REQUEST_ID" \
+  -d '{"model":"codex-auto-review","messages":[{"role":"user","content":"Explain a safe retry in one sentence."}],"max_tokens":64}'
+```
 
-## Run
+Expected: HTTP `402`, not an answer. Do not paste a real invoice token, payment, recovery key, or prompt into a public issue.
 
-Node 22.22.3; deps gelockt in `package-lock.json`; Docker-Base per Digest gepinnt.
+### Prices and recovery
+
+- Model-level tariffs are published in `/v1/models`. The default tariff is **1 USDC/M input tokens + 3 USDC/M output tokens + 0.002 USDC per answer**. Per-model overrides are supported.
+- **1 USDC is the maximum invoice allowed by this deployment, not a flat price.** The wallet signs the exact invoice amount. Over-ceiling usage is refused without settlement.
+- Unpaid x402 invoices expire after **10 minutes**. Completed answers can be recovered using the same body and private recovery key, without a new payment. Recovery is supported for at least 24 hours; this runtime does not automatically purge completed journal rows.
+- Identical concurrent keyed generations are refused with `409` until the first finishes. Retry with the same body/key. Competing payment nonces cannot both claim one invoice.
+- On `settlement_unknown`, retain the request ID and original payment for reconciliation. **Do not sign a fresh payment.** There is no automatic refund or atomic pay-and-deliver guarantee.
+
+## Public API
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /v1/models` | Health-filtered model IDs, per-model prices, payment metadata |
+| `GET /healthz` | Process/build metadata; not a guarantee every provider is available |
+| `GET /v1/model-tests` | All configured paid models, prices, and sanitized provider observations, including unavailable models |
+| `POST /v1/model-tests` | Fixed mini-test; send only `{"model":"MODEL_ID"}`. Free for visitors; consumes operator provider credits |
+| `POST /v1/chat/completions` | Buffered JSON answer with exact-after-answer x402 billing |
+| `POST /mcp` | Stateless Streamable HTTP MCP with JSON responses |
+| `GET /llms.txt` | Short integration guide |
+
+MCP tools:
+
+| Tool | Behavior |
+| --- | --- |
+| `list_models` | Free current discovery; an empty list means no fresh availability evidence |
+| `quote` | Free **non-payable** estimate for a currently available model; no inference |
+| `chat` | Text messages, explicit model, optional `max_tokens` and private `request_id`; invoice followed by paid answer |
+
+The paid HTTP path preserves supported upstream fields, while MCP is text-only. Provider capabilities differ: accepting HTTP fields does not guarantee every model supports images or tools. Paid responses are buffered JSON; `stream:true` does not enable paid SSE. HTTP JSON parsing is capped at 100 MB; models retain their own context/output limits. Two concurrent unpaid generations and eight outstanding unexpired quotes bound admission, not total provider spending.
+
+## Internal operations
+
+These routes exist only when `INTERNAL_BEARER` is configured and require that bearer:
+
+- `/v1/internal/models`: health-filtered internal catalog.
+- `/v1/internal/chat/completions`: upstream passthrough, including realtime SSE; no router payment. This is **not public free inference** and can consume provider credits.
+- `/internal/health/credits`: cached provider health. `?probe=1` performs inference; do not treat it as a read-only check.
+
+Internal streaming, model shaping, optional OpenRouter free-model routing, and immediate quota feedback are preserved. Private credentials never belong in the public config, repository, screenshots, or logs.
+
+## Public model tests
+
+The website's **Test selected model** button sends only `Reply with exactly OK.` with a 64-token limit and a 20-second timeout. It does not connect a wallet, issue an invoice, or charge a customer. Empty responses are not successful text answers; a failed tiny test is not proof that a larger request cannot work.
+
+Public checks share a durable limit of **20 new tests per rolling hour**, two simultaneous tests, and a **60-second result cache**. Cached results show their original timestamp and duration. Repeated clicks cannot change the prompt or token budget. Operator/background probes have their existing separate limits. Page loading performs no inference.
+
+## Develop and verify
+
+Use Node **22.22.3** (or a compatible newer version). Dependencies are pinned in `package-lock.json`.
 
 ```sh
 npm ci --ignore-scripts
 npm test
-node --env-file=.env server.mjs
+npm run test:inspector
 ```
 
-Env: `UPSTREAM_KEY` (privater CPA-Key), `INTERNAL_BEARER` (Free-Path-Token), `PROBE_TIMEOUT_MS` (60000), `CREDIT_PROBE_INTERVAL_MS` (300000), `SPARK_WALLET_MNEMONIC` (Seller-Signing). Seller-Key in 1Password. `deployment-direct.json` = öffentliche Config. Caddy terminiert HTTPS. Upstream nur loopback.
+`npm test` uses local fixtures. `test:inspector` runs the official **MCP Inspector 2.8.0** against loopback fixtures: initialization, strict schemas, discovery, Codex quote, unpaid challenge, fixture payment, free recovery, and invalid input. It downloads the pinned Inspector via `npx` if needed. No real wallet or settlement is used.
 
-## Status
+Preview the Solarized website without inference or payment:
 
-- **Version:** `0.3.0` — 2026-09-18 — emino
-- Live: `https://router.paymentrequired.com` (Docker `llm-x402-direct:livefeed3`, yardimci `46.225.27.102`, Port 8404).
-- Deployed revision: `cpa-8317-livefeed3` (Commit `ae98cda`). 19 Modelle; ohne Credit/Live-Quota automatisch ausgeblendet.
-- Health: `GET /healthz` → `{version, built_at, built_by, revision}`.
+```sh
+node scripts/preview.mjs
+# Open http://127.0.0.1:8405 — model/status data are explicitly local fixtures.
+```
+
+Free live Inspector check:
+
+```sh
+npx @modelcontextprotocol/inspector@2.8.0 --cli \
+  https://router.paymentrequired.com/mcp --transport http \
+  --stored-auth-only --method tools/list --strict --format json
+```
+
+For the Inspector web UI, run `npx @modelcontextprotocol/inspector@2.8.0`, choose Streamable HTTP, and connect to the MCP URL. Calling `chat` consumes inference; do not attach a funded signer without explicit spending approval.
+
+To start the actual router, supply `UPSTREAM_KEY` through your runtime secret store and select the correct public config:
+
+```sh
+CONFIG_FILE=./deployment-direct.json node server.mjs
+```
+
+Additional environment names: `DB_PATH`, `BUILD_SHA`, `BUILT_AT`, `BUILT_BY`, `INTERNAL_BEARER`, `PROBE_TIMEOUT_MS`, `CREDIT_PROBE_INTERVAL_MS`, `OPENROUTER_KEY`. Background probing is opt-in and uses provider compute. Without fresh health evidence the public catalog starts empty.
+
+## Deployment boundary
+
+The observed router host is **`ubuntu-4gb-nbg1-1` / `46.225.27.102`**, container `llm-x402-direct`, loopback port `8404`, upstream loopback `8317`. The root `paymentrequired.com` service is a different machine. Never replace its services as part of a router release.
+
+Before deployment: confirm DNS and the current image, back up the SQLite journal, check in-flight/uncertain payments, retain a rollback image, and obtain explicit approval. Preserve runtime secret injection, configured model IDs and shaping lists, private internal routes, and the state volume. Do not run historical deployment commands blindly: the observed live revision `opus55-37` is not a Git SHA.
+
+[Verification notes](docs/VERIFICATION.md) · [Changelog](CHANGELOG.md) · [Credit-health contract](docs/CREDIT-HEALTH.md)

@@ -31,6 +31,7 @@ import { billUsageForModel, modelTariffMap, ratesForModel, tariffForModel } from
 import { INTERNAL_BEARER_PATTERN, bearerTokenMatches, classifyProbe, createCreditHealthCatalog, mountCreditHealth, readBearerToken } from './credit-health.mjs';
 import { mountMcp } from './mcp.mjs';
 import { observeSseHealth } from './stream-health.mjs';
+import { mountPublicModelTests } from './public-model-tests.mjs';
 
 export const POSTPRICED_MODE = 'exact-after-answer';
 export const PAYAI_FACILITATOR = 'https://facilitator.payai.network';
@@ -178,11 +179,12 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   };
   const invoiceUrl = (base, token) => `${base}?invoice=${token}`;
   const challenge = async (base, model, atomic, token, error = 'payment_required') => {
+    const pricing = tariffForModel(model);
     const paymentRequired = {
       x402Version: 2,
-      resource: { url: invoiceUrl(base, token), description: `mainnet Base LLM; exact ${formatAtomic(atomic)} USDC invoice for the answer already generated and metered from the provider's reported usage (${TARIFF.input_per_million}/M input + ${TARIFF.output_per_million}/M output + ${TARIFF.request_fee} request fee); direct USDC via x402 exact (EIP-3009); no Gateway deposit; keep this private invoice URL for the paid retry`, mimeType: 'application/json' },
+      resource: { url: invoiceUrl(base, token), description: `mainnet Base LLM; exact ${formatAtomic(atomic)} USDC invoice for the answer already generated and metered from the provider's reported usage (${pricing.input_per_million}/M input + ${pricing.output_per_million}/M output + ${pricing.request_fee} request fee); direct USDC via x402 exact (EIP-3009); no Gateway deposit; keep this private invoice URL for the paid retry`, mimeType: 'application/json' },
       accepts: [await requirementsFor(atomic)],
-      model, pricing: { ...TARIFF }, max_cost_usdc: TARIFF.max_authorized_usdc, flow: 'prepare_answer_then_exact_invoice',
+      model, pricing, max_cost_usdc: pricing.max_authorized_usdc, flow: 'prepare_answer_then_exact_invoice',
     };
     return { status: 402, headers: { 'PAYMENT-REQUIRED': encodePaymentRequiredHeader(paymentRequired) }, body: { error, ...(model ? { model } : {}) } };
   };
@@ -239,9 +241,12 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   const insertInvoice = db.prepare('INSERT INTO postpriced_invoices(token,token_hash,request_id,request_hash,key_hash,model,response,usage,atomic,state,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)');
   const reserveNonce = db.prepare("INSERT OR IGNORE INTO postpriced_nonces(nonce,invoice_hash,request_id,state) VALUES(?,?,?,'settling')");
   const setInvoice = db.prepare('UPDATE postpriced_invoices SET state=?, receipt=? WHERE token=?');
+  const claimInvoice = db.prepare("UPDATE postpriced_invoices SET state='settlement_unknown' WHERE token=? AND state='quoted' AND expires_at>?");
   const setNonce = db.prepare('UPDATE postpriced_nonces SET state=?, receipt=? WHERE nonce=?');
   const prune = () => db.prepare("DELETE FROM postpriced_invoices WHERE state='quoted' AND expires_at<?").run(Date.now());
   let generating = 0;
+  // ponytail: one process owns this journal; use durable generation claims before adding workers.
+  const pendingKeys = new Set();
 
   const failure = (status, error, requestId, headers = {}) => ({ status, headers, body: { error, ...(requestId ? { requestId } : {}) } });
   const invoiceOf = (row, replay) => ({
@@ -281,10 +286,13 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
         return failure(409, 'This Idempotency-Key already produced an answer; reuse its private invoice URL or wait for it to expire', existing.request_id);
       }
     }
+    const pendingKey = keyHash ? `${keyHash}:${requestHash}` : null;
+    if (pendingKey && pendingKeys.has(pendingKey)) return failure(409, 'This request is already generating; retry with the same Idempotency-Key; nothing was charged');
     const outstanding = db.prepare("SELECT COUNT(*) AS n FROM postpriced_invoices WHERE state='quoted' AND expires_at>?").get(Date.now()).n;
-    if (outstanding >= MAX_OUTSTANDING_QUOTES) return failure(429, `Too many unpaid quotes outstanding (${MAX_OUTSTANDING_QUOTES}); nothing was charged`);
+    if (outstanding + generating >= MAX_OUTSTANDING_QUOTES) return failure(429, `Too many unpaid quotes outstanding (${MAX_OUTSTANDING_QUOTES}); nothing was charged`);
     if (generating >= MAX_CONCURRENT_GENERATIONS) return failure(429, 'Generation capacity reached; nothing was charged');
     generating++;
+    if (pendingKey) pendingKeys.add(pendingKey);
     const requestId = randomUUID();
     const previousSeq = health.get(body.model)?.probe_seq;
     try {
@@ -306,7 +314,10 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
       const token = randomBytes(24).toString('hex');
       insertInvoice.run(token, hash(token), requestId, requestHash, keyHash, body.model, JSON.stringify(completion), JSON.stringify(usage), atomic.toString(), 'quoted', Date.now() + QUOTE_TTL_MS);
       return challenge(base, body.model, atomic.toString(), token);
-    } finally { generating--; }
+    } finally {
+      generating--;
+      if (pendingKey) pendingKeys.delete(pendingKey);
+    }
   }
 
   // Paid retry: the private invoice URL selects the withheld answer; the exact
@@ -350,15 +361,19 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     if (verification?.isValid !== true) return failure(402, verification?.invalidReason || 'invalid_payment');
     const payer = verification.payer ?? auth.from;
     if (!sameAddress(payer, auth.from)) return failure(402, 'unexpected_verified_payer');
-    // Reserve the nonce ONLY after a valid verify. INSERT OR IGNORE is atomic, so a
-    // concurrent or replayed identical authorization can never settle twice.
-    if (!reserveNonce.run(nonce, tokenHash, row.request_id).changes) {
-      const raced = byNonce.get(nonce);
-      if (raced?.state === 'completed' && raced.invoice_hash === tokenHash) return success(row, true);
-      return failure(409, 'Payment already pending for this nonce; do not pay again', row.request_id);
-    }
-    // Persist the uncertain marker BEFORE the external settlement side effect.
-    setInvoice.run('settlement_unknown', null, token);
+    // Verification awaits a remote service. Atomically recheck the invoice AND
+    // claim the nonce afterwards, including when two different nonces race.
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (!claimInvoice.run(token, Date.now()).changes || !reserveNonce.run(nonce, tokenHash, row.request_id).changes) {
+        db.exec('ROLLBACK');
+        const raced = byNonce.get(nonce);
+        if (raced?.state === 'completed' && raced.invoice_hash === tokenHash) return success(byToken.get(tokenHash), true);
+        return failure(409, 'Invoice expired or payment already pending; do not pay again', row.request_id);
+      }
+      // The uncertain state is durable before any external settlement side effect.
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
     let settlement;
     try { settlement = await facilitator.settle(payment, requirements); }
     catch { setNonce.run('settlement_unknown', null, nonce); return failure(503, 'Settlement outcome unknown; answer retained for reconciliation; do not pay again', row.request_id); }
@@ -379,8 +394,17 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
       return failure(502, 'Unexpected payment receipt; retained for reconciliation; do not pay again', row.request_id);
     }
     const receipt = JSON.stringify(settlement);
-    setInvoice.run('completed', receipt, token); // receipt saved BEFORE the answer is released
-    setNonce.run('completed', receipt, nonce);
+    let writingReceipt = false;
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      writingReceipt = true;
+      setInvoice.run('completed', receipt, token);
+      setNonce.run('completed', receipt, nonce);
+      db.exec('COMMIT');
+    } catch {
+      if (writingReceipt) db.exec('ROLLBACK');
+      return failure(503, 'Payment settled but its receipt could not be persisted; retained for reconciliation; do not pay again', row.request_id);
+    }
     return success(byToken.get(tokenHash), false);
   }
 
@@ -477,6 +501,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     app.use('/v1/internal', internal);
   }
 
+  mountPublicModelTests(app, { db, models, health, routeForModel, adaptiveThinking, answerable, origin: publicUrl.origin });
   app.use(express.json({ limit: '100mb', strict: true }));
   app.get('/healthz', (_req, res) => res.json({ status: 'ok', version: APP_VERSION, built_at: process.env.BUILT_AT || null, built_by: process.env.BUILT_BY || null, revision, network: BASE_NETWORK, mode: POSTPRICED_MODE }));
   app.get('/v1/models', (_req, res) => res.json(servableModels()));
@@ -484,7 +509,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     const result = await executePaid({ body: req.body, paymentHeader: req.get('PAYMENT-SIGNATURE'), idempotencyKey: req.get('Idempotency-Key') });
     res.status(result.status).set(result.headers).send(result.body);
   });
-  const core = { app, db, executePaid, getPaymentRequired, estimateQuote, models, availableModels: () => buildCatalog(health.servable(pricedModels)), mcpEndpoint, modelIds: pricedModels, pricing: { ...TARIFF }, tariffs: modelTariffMap(pricedModels), health, limits, paymentMode: POSTPRICED_MODE, network: BASE_NETWORK, asset: BASE_USDC, facilitatorUrl };
+  const core = { app, db, version: APP_VERSION, executePaid, getPaymentRequired, estimateQuote, models, availableModels: () => buildCatalog(health.servable(pricedModels)), mcpEndpoint, modelIds: pricedModels, pricing: { ...TARIFF }, tariffs: modelTariffMap(pricedModels), health, limits, paymentMode: POSTPRICED_MODE, network: BASE_NETWORK, asset: BASE_USDC, facilitatorUrl };
   mountMcp(app, core);
   // The internal credit-health endpoint is only mounted with a bearer, and never on
   // the payment path: it answers no 402, journals nothing and settles nothing.

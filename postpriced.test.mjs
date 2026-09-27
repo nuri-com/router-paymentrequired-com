@@ -304,6 +304,93 @@ test('a retried or concurrent payment settles at most once', async t => {
   assert.equal(charged.filter(amount => amount === USDC).length, 1, 'only one response charges');
 });
 
+test('concurrent unsigned retries reserve their private key before generation', async t => {
+  const h = await harness(t);
+  let release;
+  h.state.gate = new Promise(resolve => { release = resolve; });
+  const key = randomUUID();
+  const first = h.unpaid(MODEL_IDS[0], key);
+  while (!h.counters.inference) await new Promise(resolve => setTimeout(resolve, 5));
+  const second = h.unpaid(MODEL_IDS[0], key);
+  await new Promise(resolve => setTimeout(resolve, 30));
+  release();
+  const results = await Promise.all([first, second]);
+  assert.deepEqual(results.map(result => result.res.status).sort(), [402, 409]);
+  assert.equal(h.counters.inference, 1);
+  assert.equal(h.count('postpriced_invoices'), 1);
+  assert.equal((await h.unpaid(MODEL_IDS[0], key)).res.status, 402);
+  assert.equal(h.counters.inference, 1);
+});
+
+test('different verified nonces cannot settle the same invoice concurrently', async t => {
+  const h = await harness(t);
+  const { quote } = await h.unpaid();
+  const signed = await Promise.all([h.sign(quote), h.sign(quote)]);
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  h.facilitator.verify = async payment => {
+    h.counters.verify++;
+    if (h.counters.verify === 2) release();
+    await gate;
+    return { isValid: true, payer: payment.payload.authorization.from };
+  };
+  const results = await Promise.all(signed.map(payment => h.send(body(MODEL_IDS[0]), header(payment))));
+  assert.deepEqual(results.map(result => result.status).sort(), [200, 409]);
+  assert.equal(h.counters.settle, 1);
+  assert.equal(h.count('postpriced_nonces'), 1);
+});
+
+test('an invoice that expires during verification cannot settle', async t => {
+  const h = await harness(t);
+  const { quote } = await h.unpaid();
+  h.facilitator.verify = async payment => {
+    h.core.db.prepare('UPDATE postpriced_invoices SET expires_at=0').run();
+    return { isValid: true, payer: payment.payload.authorization.from };
+  };
+  const response = await h.send(body(MODEL_IDS[0]), header(await h.sign(quote)));
+  assert.equal(response.status, 409);
+  assert.equal(h.counters.settle, 0);
+  assert.equal(h.count('postpriced_nonces'), 0);
+});
+
+test('outstanding quote capacity includes in-flight generations', async t => {
+  const h = await harness(t);
+  for (let i = 0; i < 7; i++) await h.unpaid();
+  let release;
+  h.state.gate = new Promise(resolve => { release = resolve; });
+  const first = h.unpaid();
+  while (h.counters.inference < 8) await new Promise(resolve => setTimeout(resolve, 5));
+  const second = h.unpaid();
+  await new Promise(resolve => setTimeout(resolve, 30));
+  release();
+  const results = await Promise.all([first, second]);
+  assert.deepEqual(results.map(result => result.res.status).sort(), [402, 429]);
+  assert.equal(h.count('postpriced_invoices'), 8);
+});
+
+test('the payable challenge publishes the selected model tariff', async t => {
+  const h = await harness(t);
+  const { quote } = await h.unpaid(MODEL_IDS[1]);
+  assert.equal(quote.pricing.input_per_million, '2');
+  assert.equal(quote.pricing.output_per_million, '6');
+  assert.equal(quote.pricing.request_fee, '0.003');
+  assert.equal(quote.accepts[0].amount, billUsageForModel(MODEL_IDS[1], { input_tokens: 10, output_tokens: 20 }).toString());
+});
+
+test('receipt persistence cannot leave a completed invoice with an unfinished nonce', async t => {
+  const h = await harness(t);
+  const { quote } = await h.unpaid();
+  const signed = header(await h.sign(quote));
+  h.core.db.exec("CREATE TRIGGER fail_nonce_completion BEFORE UPDATE OF state ON postpriced_nonces WHEN NEW.state='completed' BEGIN SELECT RAISE(FAIL, 'fixture write failure'); END");
+  const result = await h.send(body(MODEL_IDS[0]), signed);
+  assert.equal(result.status, 503);
+  assert.equal(h.core.db.prepare('SELECT state FROM postpriced_invoices').get().state, 'settlement_unknown');
+  assert.notEqual(h.core.db.prepare('SELECT state FROM postpriced_nonces').get().state, 'completed');
+  assert.equal(h.counters.settle, 1);
+  assert.equal((await h.send(body(MODEL_IDS[0]), signed)).status, 503);
+  assert.equal(h.counters.settle, 1);
+});
+
 test('an unknown settlement outcome is persisted and never auto-resettled', async t => {
   const h = await harness(t);
   h.facilitator.settle = async () => { h.counters.settle++; throw new Error('fixture transport failure'); };
@@ -355,7 +442,7 @@ test('concurrent unsigned generations are capped at two', async t => {
   const h = await harness(t);
   let release; h.state.gate = new Promise(r => { release = r; });
   const inflight = [h.unpaid(), h.unpaid(), h.unpaid()];
-  await new Promise(r => setTimeout(r, 50)); // let the server admit two and cap the third
+  for (let attempt = 0; attempt < 200 && h.state.inflight < 2; attempt++) await new Promise(r => setTimeout(r, 5));
   release();
   const results = await Promise.all(inflight);
   assert.deepEqual(results.map(r => r.res.status).sort(), [402, 402, 429]);

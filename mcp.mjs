@@ -100,7 +100,9 @@ export function createMcpServer(core) {
   const defaultNote = core.availableModels ? '; select a model from list_models explicitly' : ` (default ${priced.id})`;
   const limits = { ...FALLBACK_LIMITS, ...(priced.limits ?? {}) };
   const pricing = core.models.pricing;
-  const priceText = pricing
+  const priceText = core.tariffs
+    ? `metered at the selected model's rates from quote or list_models, using actual provider token usage; the ${pricing.max_authorized_usdc} USDC ceiling is a budget limit, not a flat price`
+    : pricing
     ? `metered ${pricing.input_per_million} USDC per million input tokens + ${pricing.output_per_million} USDC per million output tokens + ${pricing.request_fee} USDC per request, charged after the answer from the provider's reported usage (the signed ${pricing.max_authorized_usdc} USDC ceiling is an authorization limit, not a price)`
     : `${priced.payment?.priceUSDC ?? 'the quoted'} USDC per completed response`;
   // One paid resource URL, shared verbatim with the HTTP path: the core binds a
@@ -119,7 +121,7 @@ export function createMcpServer(core) {
   }).strict();
 
   const server = new McpServer(
-    { name: 'llm-x402-router', version: '0.1.0' },
+    { name: 'llm-x402-router', version: core.version ?? '0.1.0' },
     { instructions: core.availableModels
       ? 'Call list_models for currently available models. Pass an explicit model to chat and repeat that same model for paid recovery. Empty list means no fresh availability evidence; do not infer availability from accepted request IDs.'
       : `Paid completion over x402. Priced models: ${pricedModels.join(', ')} (pass model to choose one; it defaults to ${priced.id}). Free tools: ${FREE_TOOLS.join(', ')}. Call ${PAID_TOOL} without _meta["x402/payment"] to get the PaymentRequired quote as an isError result, then repeat the identical call with _meta["x402/payment"] = PaymentPayload.` },

@@ -74,8 +74,6 @@
     "z-ai/glm-5.2:free"
   ],
   "task": "https://github.com/nuri-com/router-paymentrequired-com/issues/5",
-  "l402IssuerModule": "./l402-issuer-spark.mjs",
-  "l402MinSats": 1,
   "upstreamUrl": "http://127.0.0.1:8317/v1/chat/completions",
   "thinkingConsumingModelIds": [
     "mimo-v2.6-pro",

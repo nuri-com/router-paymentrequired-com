@@ -1,59 +1,62 @@
-# LLM Wallet Router
+# Nuri Router
 
-> A registration-free paid LLM router: free model and price discovery over HTTP and MCP, and paid text chat settled from the caller's own wallet with x402 v2 on Base USDC. No account, no email, no router API key, no prepaid balance, no subscription.
+> Discover models over HTTP or MCP. Pay for metered answers with direct Base USDC through PayAI, using x402 v2 exact-after-answer invoices. No router account or prepaid balance.
 
-Machine-readable summary. Human-readable landing page: <https://x402-direct.46-225-27-102.sslip.io/>
+Origin: https://router.paymentrequired.com
+Website: https://router.paymentrequired.com/
 
-## Endpoints
+## Public endpoints
 
-All endpoints share one origin: `https://x402-direct.46-225-27-102.sslip.io`
+- POST /mcp — stateless Streamable HTTP MCP, JSON responses, POST only.
+- GET /v1/models — free current model catalog with per-model payment, pricing and limits.
+- POST /v1/chat/completions — prepare an answer without a signature, then submit an approved payment to retrieve it. Paid responses are buffered JSON, not streamed.
+- GET /healthz — free service liveness and deployment metadata; not evidence of model availability or payment success.
+- GET /llms.txt — this contract.
 
-- Paid inference (OpenAI-style, text subset): `POST /v1/chat/completions`
-  <https://x402-direct.46-225-27-102.sslip.io/v1/chat/completions>
-- Free model, tariff and limit discovery: `GET /v1/models`
-  <https://x402-direct.46-225-27-102.sslip.io/v1/models>
-- Free service status and network: `GET /healthz`
-  <https://x402-direct.46-225-27-102.sslip.io/healthz>
-- Native paid MCP (streamable HTTP, stateless, POST only, JSON responses): `POST /mcp`
-  <https://x402-direct.46-225-27-102.sslip.io/mcp>
-- Operator-published paid-request proofs (optional, may be absent): `GET /proof.json`
-  <https://x402-direct.46-225-27-102.sslip.io/proof.json>
+## Discover and connect
 
-## Request body (paid HTTP endpoint)
+Codex CLI remote MCP registration, for discovery:
 
-`application/json`, text only. Accepted fields: `model`, `messages` (roles `system`, `user`, `assistant`; `content` is a string), optional `max_tokens`, optional `stream`. Requests larger than the published byte limit, or with extra fields, tools, images, `n` or other OpenAI options, are rejected before any settlement.
+    codex mcp add nuri-router --url https://router.paymentrequired.com/mcp
+
+SDK-neutral connection parameters: transport = Streamable HTTP, URL = https://router.paymentrequired.com/mcp. Adapt configuration syntax to the client.
+
+Free HTTP discovery:
+
+    curl -sS https://router.paymentrequired.com/v1/models
+
+Registering this server does not enable payment. Generic MCP clients require an x402-aware signer or wallet bridge for paid chat. The signer must support x402 v2 exact EIP-3009 on Base and preserve the private invoice resource in the payment payload.
+
+## Models and prices
+
+Read data[].id and each model's payment.pricing. Never infer availability from the configured catalog, a previous count or /healthz. Only the current returned catalog is discovery evidence; availability can change before a request. An empty catalog provides no current availability evidence. A failed catalog request leaves availability unknown.
+
+For coding and Codex discovery, look for the exact ID codex-auto-review. If it is absent, do not claim it is available and do not substitute a different model silently.
+
+Per-model pricing fields are currency, input_per_million, output_per_million, request_fee and max_authorized_usdc. Do not apply a global tariff to every model. Missing prices are not zero. A free flag or missing payment metadata does not grant unauthenticated public free inference; authenticated internal paths are not part of this public contract.
+
+The current authorization ceiling is 1 USDC per request, not 0.01 USDC and not the charge. Confirm the ceiling against the selected model's metadata. The exact invoice is determined after provider-reported token usage is metered at that model's rates plus its request fee. The wallet signs that exact invoice amount, not an upto authorization for the full ceiling.
 
 ## MCP tools
 
-- `list_models` — free. The priced models with payment requirements and limits.
-- `quote` — free. The exact x402 PaymentRequired (network, asset, amount, payTo, timeout). Never charges.
-- `chat` — paid. Sending it without `params._meta["x402/payment"]` returns the PaymentRequired as a tool error result; repeating the identical call with that payment pays once and returns the answer.
+- list_models: free discovery; returns current models and payment metadata.
+- quote: free non-payable estimate for a model; does not generate an answer or charge the buyer. Exact-after-answer estimates have payable: false. They are not invoices to sign.
+- chat: unsigned calls consume provider compute to prepare an answer and return a payable invoice as an isError tool result. The answer is withheld until payment. Use explicit model, text messages (system/user/assistant), optional max_tokens and private request_id. On approved retry, payment goes in params._meta["x402/payment"]. Preserve the identical model, messages, options, request_id and private invoice resource.
 
-MCP initialization, tool discovery and the free tools cost nothing. Registering this MCP server does not pay anything: a charge can only happen inside the paid `chat` tool call.
+## HTTP request and payment sequence
 
-## Payment model
+1. Discover a model and inspect its per-model prices. Use a new private random UUID for each new logical request.
+2. Prepare: POST application/json to /v1/chat/completions with explicit model, messages, optional max_tokens and stream: false. Pass the UUID in Idempotency-Key. Unsigned preparation consumes provider compute but does not charge the buyer. Do not use it for polling or health checks. Additional HTTP options depend on the upstream model.
+3. Invoice: after generating and metering an answer, the service returns HTTP 402 with a base64-encoded PAYMENT-REQUIRED header. Retain its private resource URL, including the invoice token. The answer is not yet released.
+4. Wallet approval: verify amount, recipient, expiry, network and asset. Network is Base mainnet eip155:8453. USDC asset is 0x833589fcd6edb6e08f4c7c32d4f71b54bda02913. Settlement uses PayAI with x402 v2 exact, EIP-3009. No Gateway deposit and no Lightning route.
+5. Paid retry: repeat the identical body and Idempotency-Key with PAYMENT-SIGNATURE. Preserve the invoice resource from the challenge in the signed payment payload. Successful settlement returns buffered answer JSON, usage and a PAYMENT-RESPONSE receipt. Do not use stream: true for public paid chat.
 
-- Scheme: x402 v2 `upto` — the caller signs one bounded authorization per request (a maximum), the service meters actual input/output tokens and bills at or below that maximum. Funds stay in the caller's wallet; there is no deposit into this service and no Gateway balance requirement.
-- Network and asset: Base mainnet USDC (`eip155:8453`, USDC `0x833589fcd6edb6e08f4c7c32d4f71b54bda02913`).
-- Tariff version `beta-1`: input 1 USDC per million tokens, output 3 USDC per million tokens, plus a 0.002 USDC fee per completed request.
-- `max_authorized_usdc` (0.01) is a per-request ceiling the wallet signs for, not the charge. The billed amount is the metered usage up to that ceiling.
-- Settlement happens once per completed answer. Upstream failure, an empty or malformed answer, or a rejected request before settlement incurs no payment.
-- Authoritative values come from `GET /v1/models`; the numbers above are the documented beta tariff and should be confirmed against that endpoint.
+## Recovery and uncertain settlement
 
-## Wallet requirements
+Keep Idempotency-Key (HTTP) or request_id (MCP), the exact request body/model, invoice resource and receipt private. Never put them in public examples, source control, browser URLs or analytics. Payment signatures alone are not a private recovery credential.
 
-- A Base mainnet USDC balance in the wallet that calls the service.
-- An x402-aware client or wallet bridge that signs x402 v2 `upto` authorizations. A client that supports only fixed-price `exact` payments cannot pay here.
-- The USDC spending approval for the payment contract is a one-time approval, not a transfer: funds are not moved into the service ahead of time.
-- Optional: pass a private random UUIDv4 as `request_id` (MCP) or `Idempotency-Key` (HTTP) to make retries free and recover the same answer. It is a per-request recovery capability, not an account or API key; direct payment signatures are public calldata, so this value is what proves recovery. Do not publish it.
+For a confirmed completed request, the same private key and body can retrieve the stored answer with no new payment. Preserve these values; do not generate a new UUID for a retry. Respect the advertised responseRecoveryHours and invoice expiry. Do not promise indefinite retention or atomic payment-and-delivery guarantees.
 
-## Client notes
+If settlement is pending or unknown, stop. Do not make a new payment, create a fresh authorization or change the key to bypass the state. A timeout does not prove payment failed. Keep the request ID, invoice and any receipt for manual reconciliation with the service operator. Confirm settlement before deciding any next action.
 
-- A call to `POST /v1/chat/completions` with no payment header costs nothing and returns HTTP 402 with the exact x402 requirement to sign.
-- This is not a full OpenAI-compatible service: it is a bounded text subset. Tool calling, the Responses API, images and multi-model routing are not offered.
-- Service status: capped beta. No partner logos, customer statistics or unverified payment claims are published. Verified paid-request proofs appear at `/proof.json` when the operator publishes them; if that file is absent, no proof is being claimed.
-
-## Optional
-
-- Landing page: <https://x402-direct.46-225-27-102.sslip.io/>
-- This file: <https://x402-direct.46-225-27-102.sslip.io/llms.txt>
+This website only fetches discovery and liveness data. It does not automatically generate answers or submit payments.

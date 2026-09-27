@@ -123,7 +123,7 @@ export function classifyProbe({ httpStatus, payload }) {
  * nothing is journaled and no payer is involved. `upstreamUrl` must already be the
  * loopback inference endpoint the router validates at startup.
  */
-export async function probeModel({ model, upstreamUrl, upstreamKey, timeoutMs = 60000, adaptiveThinking = false, thinkingConsuming = null, answerable = null }) {
+export async function probeModel({ model, upstreamUrl, upstreamKey, timeoutMs = 60000, adaptiveThinking = false, thinkingConsuming = null, answerable = null, replyCheck = false }) {
   const started = Date.now();
   try {
   // Answer-shaping rules, applied to the probe body exactly like a real request:
@@ -139,6 +139,10 @@ export async function probeModel({ model, upstreamUrl, upstreamKey, timeoutMs = 
     : adaptiveThinking
       ? { model, messages: [{ role: 'user', content: 'credit probe' }], max_tokens: 16, output_config: { effort: 'low' }, stream: false }
       : { model, messages: [{ role: 'user', content: 'credit probe' }], max_tokens: 1, reasoning_effort: 'low', stream: false };
+  if (replyCheck) {
+    probeBody.messages = [{ role: 'user', content: 'Reply with exactly OK.' }];
+    probeBody.max_tokens = 64;
+  }
   const response = await fetch(upstreamUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${upstreamKey}` },
