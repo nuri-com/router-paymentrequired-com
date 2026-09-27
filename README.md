@@ -102,6 +102,39 @@ These routes exist only when `INTERNAL_BEARER` is configured and require that be
 
 Internal streaming, model shaping, optional OpenRouter free-model routing, and immediate quota feedback are preserved. Private credentials never belong in the public config, repository, screenshots, or logs.
 
+## Private Abliterated GPU
+
+The optional [GPU control page](https://router.paymentrequired.com/abliterated/)
+uses the existing internal router bearer, kept only in browser memory. Set
+`ABLITERATED_CONFIG=./abliterated.config.json` and inject
+`ABLITERATED_VAST_KEY` server-side to enable this integration.
+
+- Model: `abliterated/qwen3.8-27b`, via `/v1/internal/chat/completions`.
+- **Start** permits authorized on-demand inference and creates the Vast
+  Serverless endpoint/workergroup. Provisioning and loading can take minutes.
+- **Off** persists a restart prohibition, aborts active requests, and deletes
+  this endpoint and its workers, including their temporary model storage.
+  Off is confirmed only after removal checks. Failed cleanup remains visible
+  and is retried every 30 seconds; do not assume zero costs while it is pending.
+- After 10 idle minutes with no active router requests, the endpoint is deleted.
+  Auto mode remains armed; the next authorized inference recreates it. Vast
+  also has zero load/cold-worker floors and a one-worker maximum as a fallback.
+- Public health, public model tests, the paid path and background credit probes
+  cannot start this model. It is listed only in the authenticated internal
+  catalog, independently of health-filtered subscription models.
+
+GPU loading and the idle grace period cost money. The current template limits
+matching GPU offers to $2.50/hour before separate disk, transfer and tax charges.
+Pi's token-cost display is not GPU billing. No standalone volume is created.
+The existing router server remains separately billed even when the GPU is off.
+Do not use disposable workers to store unique work. Model/runtime compatibility
+and final removal must be verified with a bounded real session before claiming
+end-to-end readiness.
+
+The implementation reuses native Vast Serverless rather than the old SSH wake
+script. `abliterated_state` is separate from payment tables. Keep this router
+single-process; its lifecycle serialization is not a distributed lock.
+
 ## Public model tests
 
 The website's **Test selected model** button sends only `Reply with exactly OK.` with a 64-token limit and a 20-second timeout. It does not connect a wallet, issue an invoice, or charge a customer. Empty responses are not successful text answers; a failed tiny test is not proof that a larger request cannot work.

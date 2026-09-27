@@ -32,6 +32,7 @@ import { INTERNAL_BEARER_PATTERN, bearerTokenMatches, classifyProbe, createCredi
 import { mountMcp } from './mcp.mjs';
 import { observeSseHealth } from './stream-health.mjs';
 import { mountPublicModelTests } from './public-model-tests.mjs';
+import { ABL_MODEL, mountAbliterated } from './abliterated.mjs';
 
 export const POSTPRICED_MODE = 'exact-after-answer';
 export const PAYAI_FACILITATOR = 'https://facilitator.payai.network';
@@ -426,6 +427,10 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   app.set('strict routing', true);
   app.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
 
+  // Owner-only disposable GPU. Deliberately excluded from public model tests,
+  // the paid catalog and background credit probes: none may rent a GPU.
+  const abliterated = mountAbliterated(app, { db, internalBearer });
+
   // Internal zero-payment inference bypass for our own machines. Registered BEFORE the
   // paid path's 20kb JSON parser so it is never subject to paid-path request limits, and
   // it streams upstream SSE straight through (real streaming, like OpenRouter). This
@@ -436,12 +441,15 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     internal.use(express.json({ limit: '100mb', strict: true }));
     internal.get('/models', (req, res) => {
       if (!bearerTokenMatches(readBearerToken(req), internalBearer)) return res.status(401).json({ error: 'Unauthorized' });
-      res.json(servableModels());
+      const catalog = servableModels();
+      if (abliterated) catalog.data.push({ ...abliterated.catalog, availability: abliterated.status().state });
+      res.json(catalog);
     });
     internal.post('/chat/completions', async (req, res) => {
       if (!bearerTokenMatches(readBearerToken(req), internalBearer)) return res.status(401).json({ error: 'Unauthorized' });
       const body = req.body ?? {};
       if (!body || typeof body !== 'object') return res.status(404).json({ error: 'Unknown model' });
+      if (abliterated && body.model === ABL_MODEL) return abliterated.complete(req, res);
       // Route by model: OpenRouter free ids go to OpenRouter, everything else to the
       // loopback CPA. Both are matched case-insensitively against the configured ids.
       const freeMatch = openrouterFree.find(id => typeof id === 'string' && id.toLowerCase() === String(body.model).toLowerCase());
