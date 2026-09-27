@@ -126,6 +126,12 @@ These routes exist only when `INTERNAL_BEARER` is configured and require that be
 
 Internal streaming, model shaping, optional OpenRouter free-model routing, and immediate quota feedback are preserved. Private credentials never belong in the public config, repository, screenshots, or logs.
 
+### Kimi Coding
+
+The configured IDs `k3`, `k3-256k`, `kimi-for-coding`, and `kimi-for-coding-highspeed` use Kimi Coding's native OpenAI-compatible endpoint directly. Inject the existing coding-subscription API key as `KIMI_API_KEY` through the server's secret configuration; never commit it. Startup refuses these IDs without a valid key. No OAuth session or refresh token needs to be copied to the server, and the loopback CPA configuration is unchanged.
+
+The same provider route serves paid chat, internal token access (including SSE), expert calls when Kimi is configured in `expertModelIds`, health probes, and public mini-tests. The default expert order remains unchanged. Prices and the 1-USDC ceiling remain the router's published tariffs, not a claim about Kimi's own pricing. Kimi consumes the operator's subscription allowance; unavailable models remain visible in the status table and unknown resets stay unknown.
+
 ## Private Abliterated GPU
 
 [CLI, MCP, startup progress and 21-minute shutdown](docs/ABLITERATED.md).
