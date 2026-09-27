@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { ABL_MODEL, createAbliterated } from './abliterated.mjs';
+import { ABL_MODEL, createAbliterated, vastClient } from './abliterated.mjs';
 import { createApp } from './server.mjs';
 import { once } from 'node:events';
 import { Writable } from 'node:stream';
@@ -156,6 +156,30 @@ test('router authentication, public discovery and probes cannot start the GPU', 
     if (oldConfig === undefined) delete process.env.ABLITERATED_CONFIG; else process.env.ABLITERATED_CONFIG = oldConfig;
     if (oldKey === undefined) delete process.env.ABLITERATED_VAST_KEY; else process.env.ABLITERATED_VAST_KEY = oldKey;
   }
+});
+
+test('startup failures disable automatic paid retries and persist cleanup intent', async () => {
+  const s = setup();
+  s.failures(true);
+  await assert.rejects(s.controller.start(), /provider unavailable/);
+  assert.equal(s.controller.status().enabled, false);
+  assert.equal(createAbliterated(s.options).status().state, 'cleanup_pending');
+  s.failures(false);
+  await s.controller.tick();
+  assert.equal(s.controller.status().state, 'off');
+  assert.equal(s.controller.status().zero_resources_verified, true);
+  s.db.close();
+});
+
+test('only an explicit missing-instance response confirms worker removal', async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => new Response(JSON.stringify({ error: 'no_such_instance' }), { status: 404 });
+    assert.deepEqual(await vastClient('fixture')('/instances/456/?owner=me'), { instances: null });
+    await assert.rejects(vastClient('fixture')('/endptjobs/'), /failed/);
+    globalThis.fetch = async () => new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401 });
+    await assert.rejects(vastClient('fixture')('/instances/456/?owner=me'), /failed/);
+  } finally { globalThis.fetch = originalFetch; }
 });
 
 test('Stop racing startup cannot re-enable or strand an endpoint', async () => {
