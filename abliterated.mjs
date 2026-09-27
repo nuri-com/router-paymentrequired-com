@@ -155,10 +155,32 @@ export function createAbliterated({ db, config, api, now = Date.now }) {
       state: stopping || state.needsCleanup ? 'cleanup_pending' : state.error ? 'error' : busy ? 'starting' : state.endpointId ? (ready ? 'ready' : 'on_demand') : state.enabled ? 'armed' : 'off',
       endpoint_id: state.endpointId, active_requests: requests.size,
       idle_seconds: config.idleSeconds, last_used: state.lastUsed, last_cleanup_verified_at: state.verifiedAt ?? null,
+      idle_remaining_seconds: state.enabled && state.endpointId && !requests.size ? Math.max(0, Math.ceil(config.idleSeconds - (now() - state.lastUsed) / 1000)) : null,
       zero_resources_verified: !state.endpointId && !state.workerIds.length && !state.needsCleanup,
       error: state.error,
       notice: 'Off is confirmed only after endpoint and worker deletion. Loading and idle grace cost money. The router server is billed separately.',
     };
+  }
+
+  async function progress() {
+    const snapshot = status();
+    const result = { phase: snapshot.state, percent: null, scope: null };
+    if (!snapshot.endpoint_id || snapshot.state === 'cleanup_pending') return { ...snapshot, progress: result };
+    try {
+      const inventory = await api('/get_endpoint_workers/', 'POST', { id: snapshot.endpoint_id });
+      const workers = Array.isArray(inventory) ? inventory : inventory.workers;
+      if (!Array.isArray(workers)) throw new Error('Invalid worker inventory');
+      const worker = workers[0];
+      const phases = { pending: 'provisioning', creating: 'provisioning', created: 'provisioning', loading: 'loading_image', model_loading: 'loading_model', ready: 'worker_ready', running: 'worker_ready', error: 'worker_error', rebooting: 'restarting', inactive: 'inactive' };
+      result.phase = worker ? (phases[worker.status] ?? 'unknown') : 'waiting_for_worker';
+      if (worker?.status === 'loading' && Number.isSafeInteger(worker.id)) {
+        const details = await api(`/instances/${worker.id}/?owner=me`);
+        const match = /download[^\n]*?\b(\d+(?:\.\d+)?)%/i.exec(details.instances?.status_msg ?? '');
+        if (match && Number(match[1]) <= 100) Object.assign(result, { percent: Number(match[1]), scope: 'image_download' });
+      }
+      // This is provider telemetry, not proof of a model answer. The CLI/MCP probe verifies that separately.
+      return { ...status(), progress: state.endpointId === snapshot.endpoint_id ? result : { phase: status().state, percent: null, scope: null } };
+    } catch { return { ...status(), progress: { phase: 'telemetry_unavailable', percent: null, scope: null } }; }
   }
 
   async function start() {
@@ -224,7 +246,7 @@ export function createAbliterated({ db, config, api, now = Date.now }) {
       if (state.needsCleanup && !requests.size) await tick();
     }
   }
-  return { status, start, stop, tick, complete };
+  return { status, progress, start, stop, tick, complete };
 }
 
 export function mountAbliterated(app, { db, internalBearer }) {
@@ -234,7 +256,7 @@ export function mountAbliterated(app, { db, internalBearer }) {
   const config = JSON.parse(readFileSync(process.env.ABLITERATED_CONFIG, 'utf8'));
   const controller = createAbliterated({ db, config, api: vastClient(key) });
   const auth = (req, res, next) => bearerTokenMatches(readBearerToken(req), internalBearer) ? next() : res.status(401).json({ error: 'Unauthorized' });
-  app.get('/internal/abliterated', auth, (_req, res) => res.json(controller.status()));
+  app.get('/internal/abliterated', auth, async (req, res) => res.json(req.query.progress === '1' ? await controller.progress() : controller.status()));
   app.post('/internal/abliterated/:action', auth, async (req, res) => {
     if (!['start', 'stop'].includes(req.params.action)) return res.status(404).json({ error: 'Unknown action' });
     try { res.json(await controller[req.params.action]()); }

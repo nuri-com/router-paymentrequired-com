@@ -9,7 +9,7 @@
   "ssh_direct": true,
   "jup_direct": false,
   "private": true,
-  "recommended_disk_space": 100,
+  "recommended_disk_space": 200,
   "extra_filters": {
     "verified": {
       "eq": true
@@ -39,7 +39,7 @@
       "gte": 2
     },
     "disk_space": {
-      "gte": 100
+      "gte": 200
     },
     "dph_total": {
       "lte": 2.5

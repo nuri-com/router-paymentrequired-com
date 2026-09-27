@@ -8,7 +8,7 @@ import { Writable } from 'node:stream';
 
 function setup() {
   const db = new DatabaseSync(':memory:');
-  const config = { endpointName: 'test-abliterated', idleSeconds: 600, workergroup: { template_hash: 'test' } };
+  const config = { endpointName: 'test-abliterated', idleSeconds: 1260, workergroup: { template_hash: 'test' } };
   let clock = 1000, endpoints = [], groups = [], workers = [], failures = false;
   const calls = [];
   const api = async (path, method = 'GET', body) => {
@@ -55,10 +55,10 @@ test('concurrent starts create one endpoint/group with zero floors and a one-wor
   s.db.close();
 });
 
-test('idle cleanup deletes instead of stopping and keeps auto mode armed', async () => {
+test('21-minute idle cleanup deletes instead of stopping and keeps auto mode armed', async () => {
   const s = setup();
   await s.controller.start();
-  s.advance(599); await s.controller.tick();
+  s.advance(1259); await s.controller.tick();
   assert.equal(s.controller.status().endpoint_id, 123);
   s.workers([{ id: 456 }]);
   s.advance(1); await s.controller.tick();
@@ -95,7 +95,7 @@ test('streaming uses the verified proxy path and active requests prevent idle de
     release(); await request;
     assert.equal(Buffer.concat(chunks).toString(), 'data: [DONE]\n\n');
     assert.equal(s.controller.status().active_requests, 0);
-    s.advance(599); await s.controller.tick();
+    s.advance(1259); await s.controller.tick();
     assert.equal(s.controller.status().endpoint_id, 123);
   } finally { release(); globalThis.fetch = originalFetch; s.db.close(); }
 });
@@ -156,6 +156,24 @@ test('router authentication, public discovery and probes cannot start the GPU', 
     if (oldConfig === undefined) delete process.env.ABLITERATED_CONFIG; else process.env.ABLITERATED_CONFIG = oldConfig;
     if (oldKey === undefined) delete process.env.ABLITERATED_VAST_KEY; else process.env.ABLITERATED_VAST_KEY = oldKey;
   }
+});
+
+test('progress reads are passive, preserve the idle deadline and do not invent percentages', async () => {
+  const s = setup();
+  await s.controller.start();
+  const observed = createAbliterated({ ...s.options, api: async (...args) => args[0] === '/instances/456/?owner=me' ? { instances: { status_msg: 'Downloading image 37.5%' } } : s.options.api(...args) });
+  const lastUsed = observed.status().last_used;
+  const creations = s.calls.filter(([, method]) => method === 'POST').length;
+  assert.equal((await observed.progress()).progress.percent, null);
+  s.workers([{ id: 456, status: 'loading' }]);
+  assert.deepEqual((await observed.progress()).progress, { phase: 'loading_image', percent: 37.5, scope: 'image_download' });
+  s.advance(1259);
+  assert.equal((await observed.progress()).idle_remaining_seconds, 1);
+  assert.equal(observed.status().last_used, lastUsed);
+  assert.equal(s.calls.filter(([path, method]) => method === 'POST' && path !== '/get_endpoint_workers/').length, creations);
+  s.workers([]); s.advance(1); await observed.tick();
+  assert.equal(observed.status().zero_resources_verified, true);
+  s.db.close();
 });
 
 test('Stop racing startup cannot re-enable or strand an endpoint', async () => {
