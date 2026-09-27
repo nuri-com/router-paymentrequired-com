@@ -1,5 +1,19 @@
 # Router verification and release boundary
 
+## Expert/status feature candidate
+
+The `feat/expert-status` branch builds on released runtime `df9b3e876e7b82166e4c5b8d2193992b7060e91f`. This additional feature has not been deployed. The earlier release evidence below is retained as historical evidence, not a claim that new endpoints are already live.
+
+- `npm test`: **187 passing tests**, all local fixtures. This includes real stdio clients against the actual native expert and payment core in token and x402 modes, using unfunded signers and fixture settlement only.
+- `/mcp/expert` exposes exactly `ask_expert`, with only `question` required. `/mcp` retains its existing tools and adds the expert. Scoped token access never falls back to paid access; signed retries and recovery keep their invoiced model even when availability changes.
+- `expert_requests` is an additive table. Existing payment tables and request hashes are unchanged. Expert selection uses at most two configured models, with one fallback only before a payable invoice exists. Token-answer recovery survives restart; interrupted token work is not silently repeated.
+- The stdio bridge requires either an access token or a dedicated wallet with explicit per-call and lifetime caps. It persists identity and reservations before payment, performs unsigned-only recovery, validates receipt bindings, and returns answer text only. Tests cover real stdio transports, crash locks, concurrent callers, malformed receipts, budget limits, and private journal permissions.
+- The table includes configured paid and token-only models. Read-only refresh runs every 30 seconds while visible, preserves selection, and marks failed refreshes unconfirmed. Reset times are reported or derived from the observation's relative reset; unknown values stay unknown, and a past reset never implies availability.
+- Read-only production discovery found no Kimi ID in the deployed router configuration or its current upstream catalog. The different GitHub-main deployment lists `llmgateway-devpass/kimi-*` models. No Kimi alias, upstream mapping, or reset date was invented or added to this candidate.
+- Independent review found no actionable new correctness/security issue; it exercised 12 tests plus an in-memory core fixture. Full disk/stdio suites were exercised by the implementation check, not independently by that reviewer. New layout changes have not received a separate manual browser/screen-reader certification.
+
+Release still requires approval, a fresh backup and identity check, preservation of payment state and secret injection, and post-deployment verification. Prefer a separate `EXPERT_BEARER` over distributing the broader internal bearer. No real inference or payment was used to verify this feature.
+
 ## Candidate identity
 
 This work uses the existing live-runtime branch at `5e137a66d52ee9357bb8d9b08014bbb060c1102e`, not GitHub main `458d8d617907a9ca2a08db2eb742dc802f0940cc`.

@@ -48,6 +48,10 @@
     "mimo-v2.6-pro",
     "mimo-v2.6-flash"
   ],
+  "expertModelIds": [
+    "claude-opus-5-5",
+    "gpt-5.5"
+  ],
   "adaptiveThinkingModelIds": [
     "claude-fable-5-1"
   ],

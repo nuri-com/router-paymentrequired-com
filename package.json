@@ -8,8 +8,9 @@
   },
   "scripts": {
     "start": "node server.mjs",
-    "test": "node --test test.mjs mcp.test.mjs circle-signer.test.mjs postpriced.test.mjs credit-health.test.mjs health-availability.test.mjs deployment.test.mjs website.test.mjs public-model-tests.test.mjs",
-    "test:inspector": "node scripts/check-inspector.mjs"
+    "test": "node --test test.mjs mcp.test.mjs circle-signer.test.mjs postpriced.test.mjs credit-health.test.mjs health-availability.test.mjs deployment.test.mjs website.test.mjs public-model-tests.test.mjs expert.test.mjs clients/ask-expert.test.mjs",
+    "test:inspector": "node scripts/check-inspector.mjs",
+    "mcp:expert": "node clients/ask-expert.mjs"
   },
   "dependencies": {
     "@circle-fin/x402-batching": "3.4.0",

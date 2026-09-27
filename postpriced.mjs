@@ -32,6 +32,7 @@ import { INTERNAL_BEARER_PATTERN, bearerTokenMatches, classifyProbe, createCredi
 import { mountMcp } from './mcp.mjs';
 import { observeSseHealth } from './stream-health.mjs';
 import { mountPublicModelTests } from './public-model-tests.mjs';
+import { createExpert } from './expert.mjs';
 
 export const POSTPRICED_MODE = 'exact-after-answer';
 export const PAYAI_FACILITATOR = 'https://facilitator.payai.network';
@@ -101,7 +102,7 @@ const limits = { requestBytes: null, outputTokens: null, messages: null, streami
  * Builds the exact-after-answer core. `validateBody`/`normalizeModelIds` are the
  * shared server.mjs validators passed in by createApp (no import cycle).
  */
-export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath = '.state/postpriced.sqlite', modelIds, network, facilitatorUrl = PAYAI_FACILITATOR, facilitator, revision = 'development', validateBody, normalizeModelIds, internalBearer, probeTimeoutMs, openrouterKey, openrouterFreeModelIds, adaptiveThinkingModelIds, thinkingConsumingModelIds, answerableModelIds }) {
+export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath = '.state/postpriced.sqlite', modelIds, network, facilitatorUrl = PAYAI_FACILITATOR, facilitator, revision = 'development', validateBody, normalizeModelIds, internalBearer, expertBearer, expertModelIds, probeTimeoutMs, openrouterKey, openrouterFreeModelIds, adaptiveThinkingModelIds, thinkingConsumingModelIds, answerableModelIds }) {
   if (facilitatorUrl !== PAYAI_FACILITATOR || (network !== undefined && network !== BASE_NETWORK)) throw new Error('Unsupported or mismatched payment-network policy');
   if (!isAddress(sellerAddress) || !upstreamKey || typeof validateBody !== 'function' || typeof normalizeModelIds !== 'function') throw new Error('Seller, private upstream key and shared validators required');
   if (internalBearer != null && !INTERNAL_BEARER_PATTERN.test(internalBearer)) throw new Error('Internal bearer must be 16–256 letters, digits, dots, underscores or hyphens');
@@ -110,6 +111,11 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   const upstream = new URL(upstreamUrl);
   if (upstream.protocol !== 'http:' || upstream.hostname !== '127.0.0.1' || upstream.pathname !== PATH) throw new Error('Upstream must be loopback inference endpoint');
   const pricedModels = normalizeModelIds(modelIds);
+  if (expertBearer != null && !INTERNAL_BEARER_PATTERN.test(expertBearer)) throw new Error('Expert bearer must be 16–256 letters, digits, dots, underscores or hyphens');
+  const expertModels = expertModelIds === undefined
+    ? ['claude-opus-5-5', 'gpt-5.5'].filter(id => pricedModels.includes(id))
+    : normalizeModelIds(expertModelIds);
+  if (expertModels.length > 2 || expertModels.some(id => !pricedModels.includes(id))) throw new Error('Configure one or two priced expert model IDs');
   // Optional second upstream: OpenRouter free models, served ONLY through the free
   // internal path (never billed). A model id in `openrouterFreeModelIds` routes to
   // OpenRouter instead of the loopback CPA. Present only when a key is configured.
@@ -420,6 +426,27 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     return paymentHeader ? settlePaid(paymentHeader, requestHash, keyHash) : prepareUnpaid(body, requestHash, resourceUrl, keyHash);
   }
 
+  const executeFreeExpert = async body => {
+    const previousSeq = health.get(body.model)?.probe_seq;
+    try {
+      const route = routeForModel(body.model);
+      const response = await fetch(route.upstreamUrl, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${route.upstreamKey}` },
+        body: JSON.stringify(withAnswerableBody(body)), redirect: 'error', signal: AbortSignal.timeout(180000),
+      });
+      const text = await response.text();
+      noteUpstream(body.model, response.status, text, previousSeq);
+      const completion = JSON.parse(text);
+      if (!response.ok || completion.error || typeof completion.choices?.[0]?.message?.content !== 'string' || !completion.choices[0].message.content.trim()) return failure(502, 'Expert unavailable or returned no text. No customer payment was made.');
+      return { status: 200, headers: {}, body: completion };
+    } catch {
+      noteUpstream(body.model, 502, '');
+      return failure(502, 'Expert request failed. No customer payment was made.');
+    }
+  };
+  const askExpert = createExpert({ db, modelIds: expertModels, health, executePaid, executeFree: executeFreeExpert, mcpEndpoint, endpoint });
+  const authorizeExpert = token => bearerTokenMatches(token, expertBearer ?? internalBearer);
+
   const app = express();
   app.disable('x-powered-by');
   app.set('case sensitive routing', true);
@@ -501,7 +528,8 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     app.use('/v1/internal', internal);
   }
 
-  mountPublicModelTests(app, { db, models, health, routeForModel, adaptiveThinking, answerable, origin: publicUrl.origin });
+  app.use('/mcp/expert', express.json({ limit: '256kb', strict: true }));
+  mountPublicModelTests(app, { db, models, displayModels: { ...models, data: [...models.data, ...buildFreeCatalog(openrouterFree).data] }, health, routeForModel, adaptiveThinking, answerable, origin: publicUrl.origin });
   app.use(express.json({ limit: '100mb', strict: true }));
   app.get('/healthz', (_req, res) => res.json({ status: 'ok', version: APP_VERSION, built_at: process.env.BUILT_AT || null, built_by: process.env.BUILT_BY || null, revision, network: BASE_NETWORK, mode: POSTPRICED_MODE }));
   app.get('/v1/models', (_req, res) => res.json(servableModels()));
@@ -509,7 +537,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     const result = await executePaid({ body: req.body, paymentHeader: req.get('PAYMENT-SIGNATURE'), idempotencyKey: req.get('Idempotency-Key') });
     res.status(result.status).set(result.headers).send(result.body);
   });
-  const core = { app, db, version: APP_VERSION, executePaid, getPaymentRequired, estimateQuote, models, availableModels: () => buildCatalog(health.servable(pricedModels)), mcpEndpoint, modelIds: pricedModels, pricing: { ...TARIFF }, tariffs: modelTariffMap(pricedModels), health, limits, paymentMode: POSTPRICED_MODE, network: BASE_NETWORK, asset: BASE_USDC, facilitatorUrl };
+  const core = { app, db, version: APP_VERSION, executePaid, askExpert, authorizeExpert, getPaymentRequired, estimateQuote, models, availableModels: () => buildCatalog(health.servable(pricedModels)), mcpEndpoint, modelIds: pricedModels, pricing: { ...TARIFF }, tariffs: modelTariffMap(pricedModels), health, limits, paymentMode: POSTPRICED_MODE, network: BASE_NETWORK, asset: BASE_USDC, facilitatorUrl };
   mountMcp(app, core);
   // The internal credit-health endpoint is only mounted with a bearer, and never on
   // the payment path: it answers no 402, journals nothing and settles nothing.

@@ -39,8 +39,8 @@ try {
   });
   core.health.record({ model, status: 'healthy' });
   host = await listen(core.app);
-  const inspect = (method, extra = [], expectedCode = 0) => new Promise((resolve, reject) => {
-    const args = ['--yes', '@modelcontextprotocol/inspector@2.8.0', '--cli', `${host.url}/mcp`, '--transport', 'http', '--stored-auth-only', '--method', method, ...extra, '--format', 'json'];
+  const inspect = (method, extra = [], expectedCode = 0, path = '/mcp') => new Promise((resolve, reject) => {
+    const args = ['--yes', '@modelcontextprotocol/inspector@2.8.0', '--cli', `${host.url}${path}`, '--transport', 'http', '--stored-auth-only', '--method', method, ...extra, '--format', 'json'];
     execFile('npx', args, { timeout: 60000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
       try {
         assert.equal(error?.code ?? 0, expectedCode, `${method}: ${stderr}`);
@@ -53,7 +53,10 @@ try {
   const initialized = await inspect('initialize');
   assert.ok(initialized.capabilities.tools);
   const tools = await inspect('tools/list', ['--strict']);
-  assert.deepEqual(tools.tools.map(tool => tool.name).sort(), ['chat', 'list_models', 'quote']);
+  assert.deepEqual(tools.tools.map(tool => tool.name).sort(), ['ask_expert', 'chat', 'list_models', 'quote']);
+  const expertTools = await inspect('tools/list', ['--strict'], 0, '/mcp/expert');
+  assert.deepEqual(expertTools.tools.map(tool => tool.name), ['ask_expert']);
+  assert.deepEqual(expertTools.tools[0].inputSchema.required, ['question']);
   const models = await inspect('tools/call', ['--tool-name', 'list_models']);
   assert.deepEqual(models.structuredContent.data.map(entry => entry.id), [model]);
   const quote = await inspect('tools/call', ['--tool-name', 'quote', '--tool-args-json', JSON.stringify({ model })]);
@@ -80,7 +83,7 @@ try {
   const rejected = await inspect('tools/call', ['--tool-name', 'chat', '--tool-args-json', JSON.stringify({ ...input, model: 'not-configured' })], 5);
   assert.equal(rejected.isError, true);
   assert.deepEqual(counters, { inference: 1, verify: 1, settle: 1 });
-  console.log('Inspector 2.8.0: initialize, strict schemas, models, Codex quote, unpaid challenge, fixture payment, free recovery, invalid model: PASS');
+  console.log('Inspector 2.8.0: initialize, strict schemas, one-tool expert endpoint, models, Codex quote, unpaid challenge, fixture payment, free recovery, invalid model: PASS');
   console.log('All inference and settlement are local fixtures. No real payment was made.');
 } finally {
   if (host) await new Promise(resolve => host.server.close(resolve));

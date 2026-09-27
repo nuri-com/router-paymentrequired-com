@@ -1,5 +1,22 @@
 const PUBLISHED_ORIGIN = 'https://router.paymentrequired.com';
 const CODEX_MODEL = 'codex-auto-review';
+const initialized = new WeakMap();
+const validTime = value => Number.isSafeInteger(value) && value >= 0 && value <= 8.64e15;
+
+export function availabilityStatus(availability, unconfirmed = false) {
+  if (unconfirmed || availability?.stale !== false || !validTime(availability?.checked_at)) return ['unknown', 'Unknown / stale'];
+  switch (availability.status) {
+    case 'healthy': return ['available', 'Available'];
+    case 'quota_subscription':
+    case 'quota_cooldown':
+    case 'quota_unknown': return ['waiting', 'Waiting for reset / cooldown'];
+    case 'payment_required': return ['funding', 'Funding required'];
+    case 'forbidden':
+    case 'unreachable':
+    case 'upstream_error': return ['unavailable', 'Unavailable'];
+    default: return ['unknown', 'Unknown / stale'];
+  }
+}
 
 export function readModels(payload) {
   if (!payload || !Array.isArray(payload.data)) throw new Error('The catalog did not return a model list.');
@@ -68,9 +85,16 @@ export async function copyText(target, status, clipboard = globalThis.navigator?
 }
 
 export function initSite(doc = document, fetcher = globalThis.fetch) {
+  if (initialized.has(doc)) return initialized.get(doc);
   const get = id => doc.getElementById(id);
+  const timers = doc.defaultView ?? globalThis;
   let models = [];
   let selectedId = '';
+  let lastTestId = '';
+  let testing = false;
+  let unconfirmed = false;
+  let loadingModels = null;
+  let refreshTimer = null;
   const search = get('model-search');
   const filter = get('model-filter');
   const select = get('model-select');
@@ -97,11 +121,14 @@ export function initSite(doc = document, fetcher = globalThis.fetch) {
   function showModel() {
     const model = models.find(item => item.id === select.value);
     if (!model) return;
+    if (selectedId !== model.id) lastTestId = '';
     selectedId = model.id;
     const availability = model.availability;
-    testResult.textContent = availability
-      ? `Provider observation: ${availability.status}${availability.stale ? ' (stale)' : ''}. Click Test for a text-answer check.`
-      : 'No text-answer test yet.';
+    if (lastTestId !== selectedId) {
+      testResult.textContent = availability || unconfirmed
+        ? `Provider observation: ${availabilityStatus(availability, unconfirmed)[1]}. Click Test for a text-answer check.`
+        : 'No text-answer test yet.';
+    }
     get('model-id').textContent = model.id;
     get('model-id').closest('.copy-area').querySelector('[role="status"]').textContent = '';
     const pricing = model.payment?.pricing;
@@ -117,6 +144,8 @@ export function initSite(doc = document, fetcher = globalThis.fetch) {
       return row;
     }));
     const publicRoute = model.payment?.scheme === 'exact' && model.payment?.network === 'eip155:8453' && model.free !== true;
+    testButton.disabled = testing || !publicRoute;
+    testButton.setAttribute('title', publicRoute ? 'Run a fixed public mini-test' : 'Token-only models show cached provider observations; public mini-tests are not enabled');
     get('model-route').textContent = publicRoute
       ? 'Listed for direct Base USDC payment. Availability may change before your request.'
       : 'A public paid route is not confirmed by this entry. Missing payment metadata does not mean public free inference.';
@@ -128,6 +157,32 @@ export function initSite(doc = document, fetcher = globalThis.fetch) {
 
   function renderModels() {
     const matches = filterModels(models, search.value, filter.value);
+    const time = value => {
+      const node = element('time', new Date(value).toLocaleString());
+      node.setAttribute('datetime', new Date(value).toISOString());
+      return node;
+    };
+    get('model-status-table').hidden = matches.length === 0;
+    get('model-status-rows').replaceChildren(...matches.map(model => {
+      const row = doc.createElement('tr');
+      const name = element('th', model.id);
+      name.setAttribute('scope', 'row');
+      const availability = model.availability;
+      const [kind, label] = availabilityStatus(availability, unconfirmed);
+      const status = element('td', label);
+      status.setAttribute('data-status', kind);
+      const checked = element('td', 'Unknown');
+      if (validTime(availability?.checked_at)) checked.replaceChildren(time(availability.checked_at));
+      const reset = element('td', 'Unknown');
+      if (validTime(availability?.resets_at_ms)) {
+        const remaining = availability.resets_at_ms - Date.now();
+        reset.replaceChildren(time(availability.resets_at_ms), element('small', remaining <= 0
+          ? 'Due / awaiting recheck; recovery unconfirmed'
+          : `About ${Math.ceil(remaining / 60000)} minute(s) remaining`));
+      }
+      row.append(name, status, checked, reset);
+      return row;
+    }));
     select.replaceChildren(...matches.map(model => {
       const option = element('option', model.id);
       option.value = model.id;
@@ -143,37 +198,37 @@ export function initSite(doc = document, fetcher = globalThis.fetch) {
     }
     select.value = matches.some(model => model.id === selectedId) ? selectedId : matches[0].id;
     modelStatus.textContent = `${matches.length} of ${models.length} configured models. Select one to inspect rates and test its response.`;
+    if (unconfirmed) modelStatus.textContent += ' Refresh failed. Retained observations and prices are stale / unconfirmed.';
     showModel();
   }
 
-  async function loadModels() {
-    if (retry.disabled) return;
+  function loadModels() {
+    if (loadingModels) return loadingModels;
+    loadingModels = refreshModels().finally(() => { loadingModels = null; });
+    return loadingModels;
+  }
+
+  async function refreshModels() {
     retry.disabled = true;
     retry.textContent = 'Loading…';
-    search.disabled = true;
-    filter.disabled = true;
     controls.setAttribute('aria-busy', 'true');
-    catalog.hidden = true;
-    modelStatus.textContent = 'Loading the model catalog…';
-    get('codex-status').textContent = 'Checking the current catalog…';
-    get('chat-command').textContent = unsignedCommand();
+    modelStatus.textContent = models.length ? 'Refreshing status metadata…' : 'Loading the model catalog…';
     try {
       models = readModels(await fetchJSON('/v1/model-tests', fetcher));
+      unconfirmed = false;
       get('codex-status').textContent = models.some(model => model.id === CODEX_MODEL)
         ? 'Listed in the latest catalog.'
         : 'Not returned by the current catalog; availability is not confirmed.';
       renderModels();
       retry.textContent = 'Refresh models';
-    } catch (error) {
-      models = [];
-      select.replaceChildren();
-      modelStatus.textContent = `Could not load models (${error.message}). Availability and prices are unconfirmed. Retry or open the raw catalog.`;
+    } catch {
+      unconfirmed = true;
+      renderModels();
+      if (!models.length) modelStatus.textContent = 'Could not load models. Availability and prices are unconfirmed. Retry or open the raw catalog.';
       get('codex-status').textContent = 'Availability could not be checked.';
       retry.textContent = 'Retry loading models';
     } finally {
       retry.disabled = false;
-      search.disabled = false;
-      filter.disabled = false;
       controls.setAttribute('aria-busy', 'false');
     }
   }
@@ -196,6 +251,8 @@ export function initSite(doc = document, fetcher = globalThis.fetch) {
   async function testModel() {
     if (testButton.disabled || !models.some(model => model.id === selectedId)) return;
     const model = selectedId;
+    lastTestId = model;
+    testing = true;
     testButton.disabled = true;
     testResult.textContent = `Testing ${model}… This can take 20 seconds.`;
     try {
@@ -218,7 +275,9 @@ export function initSite(doc = document, fetcher = globalThis.fetch) {
     } catch {
       if (selectedId === model) testResult.textContent = 'Test did not complete. Model status is unconfirmed; retry may return the saved result.';
     } finally {
+      testing = false;
       testButton.disabled = false;
+      showModel();
     }
   }
 
@@ -228,7 +287,28 @@ export function initSite(doc = document, fetcher = globalThis.fetch) {
   select.addEventListener('change', showModel);
   retry.addEventListener('click', loadModels);
   healthRetry.addEventListener('click', loadHealth);
-  return Promise.allSettled([loadModels(), loadHealth()]);
+  function stopRefresh() {
+    if (refreshTimer !== null) timers.clearInterval(refreshTimer);
+    refreshTimer = null;
+  }
+  function startRefresh() {
+    if (!doc.hidden && refreshTimer === null) {
+      refreshTimer = timers.setInterval(() => { if (!doc.hidden) return loadModels(); }, 30000);
+    }
+  }
+  doc.addEventListener('visibilitychange', () => {
+    stopRefresh();
+    if (!doc.hidden) {
+      loadModels();
+      startRefresh();
+    }
+  });
+  timers.addEventListener?.('pagehide', stopRefresh);
+  timers.addEventListener?.('pageshow', startRefresh);
+  startRefresh();
+  const ready = Promise.allSettled([loadModels(), loadHealth()]);
+  initialized.set(doc, ready);
+  return ready;
 }
 
 if (typeof document !== 'undefined') initSite();

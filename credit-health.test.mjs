@@ -13,7 +13,7 @@ import { createApp } from './server.mjs';
 import {
   HEALTH_PATH, PROBE_STATUSES, NEVER_PROBED, PROBE_COST,
   classifyProbe, readProbeError, probeModel, createCreditHealthCatalog,
-  bearerTokenMatches, readBearerToken, mountCreditHealth,
+  bearerTokenMatches, readBearerToken, mountCreditHealth, publicAvailability,
 } from './credit-health.mjs';
 import {
   MODEL_TARIFFS, PRICED_TARIFF_MODELS, TARIFF_VERSION,
@@ -24,6 +24,42 @@ import { MAX_AUTHORIZED_ATOMIC, TARIFF, formatAtomic } from './metering.mjs';
 const UPSTREAM = 'http://127.0.0.1:8317/v1/chat/completions';
 const BEARER = 'internal-fixture-bearer-token';
 const RESETS_AT = 1900000000;
+
+test('public availability sanitizes metadata and anchors relative resets to the observation', () => {
+  const entry = { status: 'quota_subscription', observed_at: 1900000000000, stale: false,
+    resets_in_seconds: 60, plan_type: 'private-plan', detail: 'private-key', last_upstream_error: 'private-account' };
+  assert.deepEqual(publicAvailability(entry), {
+    status: 'quota_subscription', checked_at: entry.observed_at, stale: false, resets_at_ms: entry.observed_at + 60000,
+  });
+  assert.equal(publicAvailability({ ...entry, resets_at_ms: 1000 }).resets_at_ms, 1000, 'an absolute reset takes precedence, even in the past');
+  assert.equal(publicAvailability({ ...entry, resets_in_seconds: 0 }).resets_at_ms, entry.observed_at);
+  for (const invalid of [null, undefined, -1, Infinity, NaN, '60', 1.5, Number.MAX_SAFE_INTEGER]) {
+    assert.equal(publicAvailability({ ...entry, resets_in_seconds: invalid }).resets_at_ms, null);
+  }
+  for (const invalid of [null, undefined, -1, Infinity, NaN, '1900000000000', 8.64e15 + 1]) {
+    const result = publicAvailability({ ...entry, observed_at: invalid, resets_at_ms: invalid });
+    assert.equal(result.checked_at, null);
+    assert.equal(result.resets_at_ms, null);
+    assert.equal(result.stale, true);
+  }
+  assert.deepEqual(publicAvailability(null), { status: 'never_probed', checked_at: null, stale: true, resets_at_ms: null });
+  assert.equal(publicAvailability({ ...entry, status: 'private-error' }).status, 'never_probed');
+});
+
+test('a past reset never makes a quota-limited catalog entry healthy or servable', t => {
+  let now = 1900000000000;
+  t.mock.method(Date, 'now', () => now);
+  const catalog = createCreditHealthCatalog();
+  catalog.record({ model: 'configured-model', status: 'quota_subscription', resets_in_seconds: 1 });
+  now += 2000;
+  assert.deepEqual(publicAvailability(catalog.get('configured-model')), {
+    status: 'quota_subscription', checked_at: now - 2000, stale: false, resets_at_ms: now - 1000,
+  });
+  assert.deepEqual(catalog.servable(['configured-model']), []);
+  now += 300000;
+  assert.equal(publicAvailability(catalog.get('configured-model')).stale, true);
+  assert.deepEqual(catalog.servable(['configured-model']), []);
+});
 
 test('PROBE_COST distinguishes customer payment from upstream cost', () => {
   assert.match(PROBE_COST, /No router payment/);

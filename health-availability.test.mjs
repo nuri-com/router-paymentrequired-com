@@ -144,6 +144,10 @@ test('foreground exact-model checks run during a background sweep and wait inste
 test('free health uses its own route/key and catalogs filter/recover both kinds', async t => {
   const h = await harness(t);
   assert.deepEqual(await h.catalog(), []);
+  const publicStatus = await (await fetch(h.url + '/v1/model-tests')).json();
+  assert.deepEqual(publicStatus.data.map(model => model.id), [PAID, FREE]);
+  assert.ok(publicStatus.data.every(model => model.availability.status === 'never_probed'));
+  assert.equal(h.state.paidCalls.length + h.state.freeCalls.length, 0, 'status reads never probe providers');
   const probed = await h.probe();
   assert.deepEqual(probed.models.map(m => m.model), [PAID, FREE]);
   assert.deepEqual(await h.catalog(), [PAID, FREE]);
@@ -158,6 +162,9 @@ test('free health uses its own route/key and catalogs filter/recover both kinds'
   assert.deepEqual(await h.catalog(), []);
   const internal = await (await fetch(h.url + '/v1/internal/models', { headers: h.headers })).json();
   assert.deepEqual(internal.data, []);
+  const waiting = await (await fetch(h.url + '/v1/model-tests')).json();
+  assert.deepEqual(waiting.data.map(model => model.id), [PAID, FREE], 'unavailable models remain in the status table');
+  assert.ok(waiting.data.every(model => model.availability.status === 'quota_unknown'));
   h.state.status = 200; h.state.payload = answer;
   await h.probe('&force=1');
   assert.deepEqual(await h.catalog(), [PAID, FREE]);

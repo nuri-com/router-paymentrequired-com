@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { readModels, filterModels, price, unsignedCommand, copyText, initSite } from './public/site.mjs';
+import { readModels, filterModels, price, unsignedCommand, copyText, initSite, availabilityStatus } from './public/site.mjs';
 
 const html = readFileSync(new URL('./public/index.html', import.meta.url), 'utf8');
 const css = readFileSync(new URL('./public/site.css', import.meta.url), 'utf8');
@@ -28,7 +28,19 @@ function documentFixture() {
   const status = new Element();
   const nodes = new Map([...html.matchAll(/id="([^"]+)"/g)].map(([, id]) => [id, new Element()]));
   nodes.get('model-filter').value = 'all';
-  return { getElementById: id => nodes.get(id), createElement: tag => new Element(tag), querySelectorAll: () => [] };
+  const intervals = new Map();
+  let nextTimer = 0;
+  return {
+    hidden: false, listeners: {},
+    addEventListener(name, callback) { this.listeners[name] = callback; },
+    defaultView: {
+      intervals, listeners: {},
+      setInterval(callback, delay) { assert.equal(delay, 30000); intervals.set(++nextTimer, callback); return nextTimer; },
+      clearInterval(id) { intervals.delete(id); },
+      addEventListener(name, callback) { this.listeners[name] = callback; },
+    },
+    getElementById: id => nodes.get(id), createElement: tag => new Element(tag), querySelectorAll: () => [],
+  };
 }
 const response = body => ({ ok: true, json: async () => body });
 
@@ -44,6 +56,109 @@ test('catalog validates shape, preserves exact IDs, prioritizes Codex and filter
   assert.equal(price('0'), '0 USDC');
   assert.equal(price('0.000001'), '0.000001 USDC');
   assert.equal(price('1', 'OTHER'), 'Not published');
+});
+
+test('status table includes unavailable models, safe labels, observations and due resets', async () => {
+  const now = Date.now();
+  const statuses = ['healthy', 'quota_subscription', 'quota_cooldown', 'quota_unknown', 'payment_required', 'forbidden', 'unreachable', 'upstream_error', 'never_probed', 'private-error'];
+  const data = statuses.map(status => ({ id: status, availability: {
+    status, stale: false, checked_at: now, resets_at_ms: status === 'quota_subscription' ? now + 90000 : status === 'quota_cooldown' ? now - 1000 : null,
+  } }));
+  const doc = documentFixture();
+  await initSite(doc, async path => response(path === '/v1/model-tests' ? { data } : { status: 'ok' }));
+  const rows = doc.getElementById('model-status-rows').children;
+  assert.equal(rows.length, data.length);
+  const row = id => rows.find(node => node.children[0].textContent === id);
+  assert.equal(row('healthy').children[1].textContent, 'Available');
+  assert.equal(row('payment_required').children[1].textContent, 'Funding required');
+  assert.equal(row('forbidden').children[1].textContent, 'Unavailable');
+  assert.equal(row('never_probed').children[1].textContent, 'Unknown / stale');
+  assert.equal(row('private-error').children[1].textContent, 'Unknown / stale');
+  assert.match(row('quota_subscription').textContent, /2 minute\(s\) remaining/);
+  assert.match(row('quota_cooldown').textContent, /Waiting for reset \/ cooldown.*Due \/ awaiting recheck; recovery unconfirmed/);
+  assert.equal(row('quota_unknown').children[3].textContent, 'Unknown');
+  assert.equal(row('healthy').children[0].attributes.scope, 'row');
+  assert.equal(row('healthy').children[2].children[0].attributes.datetime, new Date(now).toISOString());
+  assert.deepEqual(availabilityStatus({ status: 'healthy', checked_at: now, stale: true }), ['unknown', 'Unknown / stale']);
+  assert.deepEqual(availabilityStatus({ status: 'healthy', checked_at: null, stale: false }), ['unknown', 'Unknown / stale']);
+});
+
+test('automatic refresh is read-only, retains selection and filters, and marks failures stale', async () => {
+  const doc = documentFixture();
+  const get = id => doc.getElementById(id);
+  const data = fixture.data.map(model => ({ ...model, availability: { status: 'healthy', stale: false, checked_at: Date.now(), resets_at_ms: null } }));
+  let fail = false;
+  const paths = [];
+  await initSite(doc, async (path, options) => {
+    paths.push(path);
+    assert.equal(options.method, undefined);
+    if (fail) throw new Error('Offline');
+    return response(path === '/v1/model-tests' ? { data } : { status: 'ok' });
+  });
+  get('model-select').value = 'other-model';
+  get('model-select').listeners.change();
+  const tick = [...doc.defaultView.intervals.values()][0];
+  fail = true;
+  await tick();
+  assert.equal(get('model-status-rows').children.length, data.length);
+  assert.ok(get('model-status-rows').children.every(row => row.children[1].textContent === 'Unknown / stale'));
+  assert.match(get('models-status').textContent, /Refresh failed.*stale \/ unconfirmed/);
+  assert.equal(get('model-select').value, 'other-model');
+  get('model-search').value = 'CODEX';
+  get('model-filter').value = 'coding';
+  get('model-search').listeners.input();
+  fail = false;
+  await tick();
+  assert.equal(get('model-search').value, 'CODEX');
+  assert.equal(get('model-filter').value, 'coding');
+  assert.equal(get('model-select').value, 'codex-auto-review');
+  assert.equal(get('model-status-rows').children.length, 1);
+  assert.equal(get('model-status-rows').children[0].children[1].textContent, 'Available');
+  assert.deepEqual(paths, ['/v1/model-tests', '/healthz', '/v1/model-tests', '/v1/model-tests']);
+});
+
+test('refresh timer deduplicates initialization and requests, pauses hidden and cleans up on pagehide', async () => {
+  const doc = documentFixture();
+  const timers = doc.defaultView;
+  let calls = 0;
+  let release;
+  const fetcher = async path => {
+    if (path === '/healthz') return response({ status: 'ok' });
+    calls++;
+    if (release) await release;
+    return response(fixture);
+  };
+  const ready = initSite(doc, fetcher);
+  assert.equal(initSite(doc, fetcher), ready);
+  await ready;
+  assert.equal(timers.intervals.size, 1);
+  let finish;
+  release = new Promise(resolve => { finish = resolve; });
+  const tick = [...timers.intervals.values()][0];
+  const pending = tick();
+  assert.equal(tick(), pending);
+  assert.equal(doc.getElementById('models-retry').listeners.click(), pending);
+  doc.hidden = true;
+  doc.listeners.visibilitychange();
+  assert.equal(timers.intervals.size, 0);
+  assert.equal(tick(), undefined);
+  doc.hidden = false;
+  doc.listeners.visibilitychange();
+  doc.listeners.visibilitychange();
+  assert.equal(timers.intervals.size, 1);
+  assert.equal(calls, 2);
+  finish(); await pending;
+  release = null;
+  assert.equal(doc.getElementById('models-retry').disabled, false);
+  timers.listeners.pagehide();
+  assert.equal(timers.intervals.size, 0);
+  timers.listeners.pageshow();
+  timers.listeners.pageshow();
+  assert.equal(timers.intervals.size, 1);
+  doc.hidden = true;
+  doc.listeners.visibilitychange();
+  timers.listeners.pageshow();
+  assert.equal(timers.intervals.size, 0);
 });
 
 test('rendering uses per-model prices, handles filters, and never calls inference', async () => {
@@ -102,8 +217,9 @@ test('loading, failed refresh, retry, empty catalog and absent Codex stay truthf
   assert.equal(get('catalog').hidden, false);
   fail = true;
   await get('models-retry').listeners.click();
-  assert.equal(get('catalog').hidden, true);
-  assert.match(get('chat-command').textContent, /MODEL_ID_FROM_CATALOG/);
+  assert.equal(get('catalog').hidden, false);
+  assert.match(get('models-status').textContent, /stale \/ unconfirmed/);
+  assert.match(get('model-status-rows').textContent, /Unknown \/ stale/);
   fail = false;
   catalogResult = { data: [] };
   await get('models-retry').listeners.click();
@@ -145,6 +261,10 @@ test('model button tests only on click, marks cached results, handles limits and
   assert.equal(calls, 0);
   await get('model-test').listeners.click();
   assert.match(get('test-result').textContent, /Answer received.*Cached.*Reply: OK/);
+  const tick = [...doc.defaultView.intervals.values()][0];
+  await tick();
+  assert.match(get('test-result').textContent, /Answer received.*Cached.*Reply: OK/);
+  assert.equal(calls, 1, 'metadata refresh must not repeat a test');
   status = 429; result = { retry_after_seconds: 120 };
   await get('model-test').listeners.click();
   assert.match(get('test-result').textContent, /Retry in 2 minute/);
@@ -154,6 +274,9 @@ test('model button tests only on click, marks cached results, handles limits and
   let finish;
   release = new Promise(resolve => { finish = resolve; });
   const pending = get('model-test').listeners.click();
+  assert.equal(get('model-test').disabled, true);
+  await tick();
+  assert.match(get('test-result').textContent, /Testing codex-auto-review/);
   assert.equal(get('model-test').disabled, true);
   get('model-select').value = 'other-model'; get('model-select').listeners.change();
   finish(); await pending;
@@ -189,6 +312,10 @@ test('static page keeps no-JS documentation, working fragment targets and access
   assert.match(html, /Unknown settlement\? Stop. Do not pay again./);
   assert.match(css, /:focus-visible/);
   assert.match(css, /prefers-reduced-motion/);
+  assert.match(html, /<table[^>]+aria-describedby="status-help"/);
+  assert.match(html, /<caption>Configured model status<\/caption>/);
+  assert.equal((html.match(/<th scope="col">/g) || []).length, 4);
+  assert.match(css, /\.model-status-table \{ width: 100%; table-layout: fixed;/);
   const luminance = hex => hex.match(/../g).map(value => parseInt(value, 16) / 255)
     .map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
     .reduce((sum, value, i) => sum + value * [0.2126, 0.7152, 0.0722][i], 0);

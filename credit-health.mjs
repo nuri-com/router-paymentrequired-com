@@ -48,6 +48,22 @@ const SEVERITY = Object.freeze({
 export const HEALTH_SEVERITIES = Object.freeze([...new Set(Object.values(SEVERITY))]);
 export const NEVER_PROBED = 'never_probed';
 
+const timestamp = value => Number.isSafeInteger(value) && value >= 0 && value <= 8.64e15 ? value : null;
+
+/** Public metadata is an allowlist; provider details stay in the internal catalog. */
+export function publicAvailability(entry) {
+  const checkedAt = timestamp(entry?.observed_at);
+  const seconds = entry?.resets_in_seconds;
+  const relativeReset = checkedAt !== null && Number.isSafeInteger(seconds) && seconds >= 0
+    ? timestamp(checkedAt + seconds * 1000) : null;
+  return {
+    status: Object.hasOwn(PROBE_STATUSES, entry?.status) ? entry.status : NEVER_PROBED,
+    checked_at: checkedAt,
+    stale: entry?.stale !== false || checkedAt === null,
+    resets_at_ms: timestamp(entry?.resets_at_ms) ?? relativeReset,
+  };
+}
+
 export const PROBE_COST = 'No router payment; max_tokens:1 probe may consume upstream quota or credits';
 const PROBE_BODY_BYTES = 65536;
 const BEARER_PATTERN = /^Bearer\s+([A-Za-z0-9._-]+)$/i;

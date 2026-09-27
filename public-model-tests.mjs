@@ -1,8 +1,8 @@
 // Public, fixed-prompt checks. The durable rolling budget is shared by all visitors.
 import express from 'express';
-import { probeModel } from './credit-health.mjs';
+import { probeModel, publicAvailability } from './credit-health.mjs';
 
-export function mountPublicModelTests(app, { db, models, health, routeForModel, adaptiveThinking, answerable, origin }) {
+export function mountPublicModelTests(app, { db, models, displayModels = models, health, routeForModel, adaptiveThinking, answerable, origin }) {
   const path = '/v1/model-tests';
   const hour = 3_600_000;
   const cacheMs = 60_000;
@@ -13,11 +13,12 @@ export function mountPublicModelTests(app, { db, models, health, routeForModel, 
   const save = db.prepare('UPDATE public_model_tests SET result=? WHERE id=?');
   const prune = db.prepare('DELETE FROM public_model_tests WHERE started_at<=?');
   const pending = new Map();
+  // Display-only entries do not expand the public test allowlist.
   const known = new Set(models.data.map(model => model.id));
 
-  app.get(path, (_req, res) => res.json({ ...models, data: models.data.map(model => {
+  app.get(path, (_req, res) => res.set('Cache-Control', 'no-store').json({ ...displayModels, data: displayModels.data.map(model => {
     const entry = health.get(model.id);
-    return { ...model, availability: { status: entry?.status ?? 'never_probed', checked_at: entry?.observed_at ?? null, stale: entry?.stale ?? true } };
+    return { ...model, availability: publicAvailability(entry) };
   }) }));
   app.post(path, express.json({ limit: '1kb', strict: true }), async (req, res) => {
     // Browsers may only initiate checks from this site. The global budget also
