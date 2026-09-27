@@ -3,6 +3,7 @@ import express from 'express';
 import { readFileSync } from 'node:fs';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import { bearerTokenMatches, readBearerToken } from './credit-health.mjs';
 
 export const ABL_MODEL = 'abliterated/qwen3.8-27b';
@@ -20,6 +21,27 @@ export function vastClient(key) {
     if (!response.ok || data.success === false) throw new Error(`Vast ${method} ${path.split('?')[0]} failed (${response.status})`);
     return data;
   };
+}
+
+// The public Vast proxy times out cold requests after about 60 seconds. Warm
+// using the SDK's routing protocol before sending any user prompt to that proxy.
+async function waitForWorker(endpoint, signal) {
+  if (typeof endpoint.api_key !== 'string' || !endpoint.api_key) throw new Error('Vast endpoint routing credential is missing');
+  let requestIndex = 0;
+  while (true) {
+    signal.throwIfAborted();
+    const response = await fetch('https://run.vast.ai/route/', {
+      method: 'POST', redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+      headers: { Authorization: `Bearer ${endpoint.api_key}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ endpoint: endpoint.endpoint_name, api_key: endpoint.api_key, cost: 1, request_idx: requestIndex, replay_timeout: 30 }),
+    });
+    if (!response.ok) throw new Error(`Vast routing failed (${response.status})`);
+    const assignment = await response.json();
+    if (assignment.error) throw new Error('Vast refused worker routing');
+    if (assignment.url) return;
+    requestIndex = assignment.request_idx ?? 0;
+    await delay(10_000, undefined, { signal });
+  }
 }
 
 export function createAbliterated({ db, config, api, now = Date.now }) {
@@ -119,6 +141,7 @@ export function createAbliterated({ db, config, api, now = Date.now }) {
     }
     if (!state.enabled || stopping) throw new Error('Abliterated was switched off during startup');
     state.needsCleanup = false; state.error = null; save();
+    return endpoint;
   }
 
   function status() {
@@ -167,7 +190,8 @@ export function createAbliterated({ db, config, api, now = Date.now }) {
     res.on('close', disconnected);
     state.lastUsed = now(); save();
     try {
-      await serialize(ensure);
+      const endpoint = await serialize(ensure);
+      await waitForWorker(endpoint, controller.signal);
       controller.signal.throwIfAborted();
       const body = { chat_template_kwargs: { enable_thinking: false }, ...req.body, model: config.servedModel };
       delete body.parallel_tool_calls; // The Vast OpenAI proxy does not support it.

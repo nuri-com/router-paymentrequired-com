@@ -15,7 +15,7 @@ function setup() {
     calls.push([path, method, body]);
     if (failures) throw new Error('provider unavailable');
     if (path === '/endptjobs/' && method === 'GET') return { results: endpoints };
-    if (path === '/endptjobs/' && method === 'POST') { endpoints = [{ id: 123, ...body }]; return { success: true, result: 123 }; }
+    if (path === '/endptjobs/' && method === 'POST') { endpoints = [{ id: 123, api_key: 'fixture-routing-key', ...body }]; return { success: true, result: 123 }; }
     if (path === '/autojobs/' && method === 'GET') return { results: groups };
     if (path === '/autojobs/' && method === 'POST') { groups = [body]; return { success: true }; }
     if (path === '/get_endpoint_workers/') return workers;
@@ -78,6 +78,7 @@ test('streaming uses the verified proxy path and active requests prevent idle de
   const started = new Promise(resolve => { reached = resolve; });
   const hold = new Promise(resolve => { release = resolve; });
   globalThis.fetch = async url => {
+    if (url === 'https://run.vast.ai/route/') return new Response(JSON.stringify({ url: 'https://unused-worker.invalid' }));
     assert.equal(url, 'https://openai.vast.ai/test-abliterated/chat/completions');
     reached(); await hold;
     return new Response('data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
