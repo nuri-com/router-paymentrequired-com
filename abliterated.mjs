@@ -18,6 +18,7 @@ export function vastClient(key) {
       signal: AbortSignal.timeout(30_000), redirect: 'error',
     });
     const data = await response.json();
+    if (response.status === 404 && method === 'GET' && /^\/instances\/\d+\/\?owner=me$/.test(path) && data.error === 'no_such_instance') return { instances: null };
     if (!response.ok || data.success === false) throw new Error(`Vast ${method} ${path.split('?')[0]} failed (${response.status})`);
     return data;
   };
@@ -28,6 +29,7 @@ export function vastClient(key) {
 async function waitForWorker(endpoint, signal) {
   if (typeof endpoint.api_key !== 'string' || !endpoint.api_key) throw new Error('Vast endpoint routing credential is missing');
   let requestIndex = 0;
+  let failedPolls = 0;
   while (true) {
     signal.throwIfAborted();
     const response = await fetch('https://run.vast.ai/route/', {
@@ -39,6 +41,8 @@ async function waitForWorker(endpoint, signal) {
     const assignment = await response.json();
     if (assignment.error) throw new Error('Vast refused worker routing');
     if (assignment.url) return;
+    failedPolls = /error workers: [1-9]/.test(assignment.status ?? '') ? failedPolls + 1 : 0;
+    if (failedPolls >= 3) throw new Error('Vast worker repeatedly failed startup; automatic retries disabled');
     requestIndex = assignment.request_idx ?? 0;
     await delay(10_000, undefined, { signal });
   }
@@ -135,6 +139,7 @@ export function createAbliterated({ db, config, api, now = Date.now }) {
     if (!Array.isArray(groups.results)) throw new Error('Invalid Vast workergroup inventory');
     const owned = groups.results.filter(group => group.endpoint_id === endpoint.id || group.endpoint_name === config.endpointName);
     if (owned.length > 1) throw new Error('Duplicate workergroups; disable and clean up before retrying');
+    if (owned.length && owned[0].template_hash !== config.workergroup.template_hash) throw new Error('Vast workergroup does not match the pinned template');
     if (!owned.length) {
       state.needsCleanup = true; save();
       await api('/autojobs/', 'POST', { ...config.workergroup, client_id: 'me', endpoint_id: endpoint.id, endpoint_name: config.endpointName });
@@ -159,7 +164,7 @@ export function createAbliterated({ db, config, api, now = Date.now }) {
   async function start() {
     if (stopping) throw new Error('Cleanup is in progress');
     state.enabled = true; state.lastUsed = now(); save();
-    try { await serialize(ensure); } catch (error) { fail(error); throw error; }
+    try { await serialize(ensure); } catch (error) { state.enabled = false; state.needsCleanup = true; fail(error); throw error; }
     return status();
   }
 
@@ -206,6 +211,7 @@ export function createAbliterated({ db, config, api, now = Date.now }) {
       await pipeline(Readable.fromWeb(response.body), res);
       state.error = null;
     } catch (error) {
+      state.enabled = false; // A failed cold start must not trigger an automatic paid retry loop.
       fail(error);
       // A failed load must not leave a billable endpoint behind. Other active
       // requests drain first; tick retries cleanup even after provider failures.
