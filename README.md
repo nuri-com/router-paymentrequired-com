@@ -1,223 +1,73 @@
-# 402 LLM Router — bring a wallet, get an answer
+# Nuri Router — wallet-paid model access
 
-A paid text LLM router with no signup and no router account. Your money
-stays in your own wallet, and a request is paid once, for the tokens the
-model actually used.
+An MCP and HTTP router for metered model answers. Free discovery needs no account. Payment uses a caller-controlled wallet; the router does not maintain a prepaid customer balance.
 
-- Live service: <https://router.paymentrequired.com/>
-- Repo: `nuri-com/router-paymentrequired-com`
-- Product name: `router-paymentrequired-com`
+> **Release boundary:** this branch is based on GitHub main `458d8d6`, not the runtime observed at `router.paymentrequired.com`. The observed live service uses a separate branch, different model IDs, internal streaming, and a 1-USDC ceiling. This code's direct-payment ceiling is 0.01 USDC. Do not deploy it over the running service without compatibility review. The live-preserving Solarized candidate is in branch `fix/live-router-solarized` in the separate `router-paymentrequired-live-fix` workspace.
 
-## What it is
+## Payment paths in this code
 
-An agent sends a short text request. A model writes the answer. The
-agent's own wallet pays for that answer in USDC. Nothing is signed up
-for, there is no router API key and no prepaid router balance.
+### Direct USDC: default
 
-The bigger plan is an MCP + x402 platform under `paymentrequired.com`,
-where every service gets its own subdomain. `router.` is the canonical
-hostname of this x402 + LLM router service. `402.` was the first hostname
-and stays as an alias of the same service. Later services and MCPs get
-their own subdomains.
+`POST /v1/chat/completions` prepares a buffered text answer, meters actual provider usage, and returns an x402 v2 `exact` invoice. PayAI verifies and settles Base USDC using EIP-3009. The caller signs the exact invoice, not a token allowance or the full spending ceiling.
 
-## Payment rails
+Tariff: 1 USDC per million input tokens + 3 USDC per million output tokens + 0.002 USDC per answer. The maximum invoice is 0.01 USDC, not a fixed price.
 
-Pick one rail per request. They never both charge, and the same service
-origin serves both live rails.
+1. Discover a model with `GET /v1/models`.
+2. Submit an unsigned request with a private UUIDv4 `Idempotency-Key`. This consumes provider compute but does not charge the buyer.
+3. Inspect the `PAYMENT-REQUIRED` header and sign its exact requirements. Preserve its private invoice resource URL.
+4. Repeat the identical body and key with `PAYMENT-SIGNATURE`. Receive the answer and `PAYMENT-RESPONSE` receipt after settlement.
 
-```mermaid
-flowchart LR
-    A[Agent + wallet] -->|POST model + messages| B[Router :8404]
-    B -->|private completion| C[llmgateway :4001]
-    C -->|subs + DevPass keys| D[Models]
-    B -->|meter actual tokens| E[exact invoice]
-    E -->|402: x402 + L402| A
-    A -->|sign USDC / pay sats| B
-    B -->|answer + receipt| A
-```
+### Lightning: explicitly selected, when configured
 
-**Rail A — direct wallet, actual tokens.**
-Base mainnet USDC (`eip155:8453`, USDC
-`0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`). The answer is prepared
-first, its real token usage is metered, and the wallet signs exactly that
-amount with x402 v2 `exact` / EIP-3009 through the PayAI facilitator.
-No token allowance, no Gateway deposit, no account. Beta-1 selling
-tariff: 1 USDC per million input tokens + 3 per million output tokens +
-0.002 USDC per completed answer, capped at 0.01 USDC per answer (the
-cap is an authorization limit, not a price). Text only, buffered JSON,
-not streaming. Reached over HTTP and over native MCP.
+Select **`Payment-Rail: l402` before preparation**. The router returns only the Lightning invoice, in `WWW-Authenticate` and the JSON body's `l402` field. It does not also issue a payable x402 challenge for the same new answer.
 
-**Rail B — Circle Gateway, fixed price.**
-Exactly **0.010000 USDC** per completed answer through Circle Gateway,
-built on the official `@circle-fin/x402-batching` middleware. The caller
-needs a funded Gateway balance on a network that Circle actually
-publishes for Gateway-batched USDC (the live 402 challenge lists them;
-the service hard-codes no network list). Same text limits, requested
-`max_tokens` 1–128, default 64.
+Pay the BOLT11 invoice, then repeat the request with `Authorization: L402 <macaroon>:<preimage>` or its MPP `Payment` proof. A valid proof remains recoverable after the quote expires. Expired issued invoices and answers are retained; expiry does not prove a Lightning invoice was unpaid. Retention requires operator storage monitoring and reconciliation.
 
-**Rail C — L402 over Lightning, live.**
-The same metered answer as rail A, priced in sats. The same `402`
-carries a real BOLT11 invoice next to the x402 requirement
-(`WWW-Authenticate: L402 macaroon="…", invoice="…"`, plus an MPP
-`Payment` challenge for `cash pay`-style clients), issued by our own
-Spark wallet; the invoice's preimage — presented as
-`Authorization: L402 <token>:<preimage>` — is the whole payment proof.
-Live paid proof: 4 sats, answer released, replay free
-([/l402-proof.json](https://router.paymentrequired.com/l402-proof.json)).
+New requests default to `x402`; `Payment-Rail: x402` is optional. Existing keyed requests remain bound to their selected rail. Switching rails returns 409. An unavailable Lightning issuer returns 503, not a silent x402 fallback. Retrying the same key does not regenerate the answer.
 
-Full contract, recovery rules and failure semantics:
-[docs/PAYMENTS.md](docs/PAYMENTS.md).
+Legacy dual invoices require special care: persisted Lightning twins block new x402 settlement, even if Lightning issuance is later disabled. A proof for a legacy answer already paid through x402 can recover the answer without replacing its x402 receipt. Historical double payments require manual reconciliation; this release does not undo them or issue refunds.
 
-## Endpoints
+### Circle Gateway: separate fixed-price route
 
-Free, no wallet needed:
+`POST /v1/gateway/chat/completions` uses official Circle middleware and costs 0.010000 USDC per completed answer. It requires a funded Circle Gateway balance. Supported networks come from the facilitator, not a hardcoded chain list.
 
-- `GET /` — the landing page (text only: no images, no web fonts, no
-  tracking; one small inline script progressively loads the live model
-  list and the proof, and every fact is also on the page without it).
-- `GET /v1/models` — priced models, payment requirements, tariff, limits.
-- `GET /healthz` — status, revision, network, payment mode.
-- `GET /openapi.json` (also `/.well-known/openapi.json`) — OpenAPI 3.1
-  for the Gateway rail. Every response also carries a `Link` header
-  pointing at it and at `/docs`.
-- `GET /docs` — operator/agent API documentation page.
-- `GET /llms.txt` — short agent guide.
-- `GET /proof.json`, `GET /text-only-proof.json` — published payment
-  evidence (real answers, token counts, transaction hashes).
+Use a private UUIDv4 `Idempotency-Key`. Recovery requires the original key and body; a public on-chain signature is not sufficient. The [local MCP bridge](clients/README.md) journals the private request before payment and uses unsigned HTTP for recovery. It is intended only for deployments that actually expose this Gateway route.
 
-Paid:
+## MCP
 
-- `POST /v1/chat/completions` — rail A over HTTP. Sign the returned
-  exact invoice (HTTP `402` carries it in `PAYMENT-REQUIRED`) and repeat
-  the identical call with `PAYMENT-SIGNATURE`. Where rail C is enabled,
-  the same `402` also carries a BOLT11 invoice in `WWW-Authenticate`
-  (`L402 macaroon="…", invoice="…"`); pay it with any Lightning wallet
-  and repeat the identical call with `Authorization: L402
-  <token>:<preimage>` instead. Either way the answer is the same one.
-- `POST /mcp` — native Streamable HTTP MCP, JSON responses, POST only.
-  Tools: `list_models` (free), `quote` (free, non-payable estimate),
-  `chat` (paid). Payment travels inside the tool call as
-  `params._meta["x402/payment"]`, or over Lightning as
-  `params._meta["l402/authorization"] = "<token>:<preimage>"`. Calling an
-  unpaid `chat` returns both challenges when rail C is enabled.
-  Registering the server pays nothing.
-- `POST /v1/gateway/chat/completions` — rail B, fixed 0.010000 USDC.
+The endpoint is `POST /mcp`, using stateless Streamable HTTP with JSON responses.
 
-An ordinary OpenAI or MCP client still needs something that can sign an
-x402 payment; changing a `base_url` alone does not add payment handling.
+- `list_models`: free model and price discovery.
+- `quote`: free, non-payable estimate; does not generate an answer.
+- `chat`: paid text completion. Pass `model`, `messages`, optional `max_tokens`, and private `request_id`.
 
-## Naming and hostnames
+For direct USDC, call `chat` unsigned, inspect the returned `isError` payment challenge, then repeat with `params._meta["x402/payment"]` containing the signed payload.
 
-- The repo used to be `llm-x402-router`. The product and the
-  repository going forward is **`router-paymentrequired-com`**.
-- The platform is MCP + x402 under `paymentrequired.com`, one subdomain
-  per service. `router.` is this service (x402 + LLM router), and later
-  services/MCPs get their own subdomains.
-- `router.paymentrequired.com` is the only public hostname. One service,
-  one machine.
-- Operators: the name terminates TLS in Caddy and forwards to the one
-  app on `127.0.0.1:8404`. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+For Lightning, set `payment_rail: "l402"` before preparation. The challenge contains `structuredContent.l402`, without x402 `accepts`. Repeat with `params._meta["l402/authorization"] = "<macaroon>:<preimage>"`. Keep the same arguments and request ID. A generic MCP client does not gain wallet signing by registering this server.
 
-## What is live and verified
+## Limits and failure handling
 
-- Live revision `5b9045d`, text-only landing, one running service.
-- Circle seller score **100/100 runtimeVerified** —
-  discovery 30/30, payment 40/40, agent 30/30.
-- Three real paid direct-wallet turns, `public/proof.json`: MCP, HTTP,
-  MCP; two models; 1,674 input + 335 output tokens; three invoices of
-  0.002592, 0.002906 and 0.003181 USDC, together **0.008679 USDC**;
-  three paid answers replayed at zero extra charge; buyer gas 0 ETH
-  (the facilitator paid it). Tested payment revision
-  `4116d99f49675e5fe8994a18c4215e959edf3deb`.
-- One further paid turn, `public/text-only-proof.json`: 0.004377 USDC,
-  634 input + 581 output tokens.
-- Test suite: **179/179** (`npm test`), fixture-only — no wallet, no
-  money, no real inference, no Lightning node. Verified on this branch's
-  base, Node 22.22.3. 23 of those tests are the L402 rail's state machine.
+- Public text requests: 16 messages, 16 KiB JSON, up to 512 requested output tokens; no streaming, tools, images, multiple choices, or Responses API. Gateway allows 1–128 output tokens, default 64.
+- Preparation admission: two concurrent generations and eight active quotes. Concurrent same-key/body calls share one generation in the single-process deployment. Adding multiple writer processes requires durable preparation claims.
+- x402 invoices expire after ten minutes; paid answers and uncertain settlement records remain in SQLite. Issued Lightning rows remain for late proof recovery.
+- `settlement_unknown`: retain the original request and payment for reconciliation. Never create a new authorization automatically. No atomic payment-and-delivery or automatic refund guarantee.
+- Private invoice URLs and recovery keys are bearer capabilities. Do not publish them in logs, issues, screenshots, or examples.
 
-## Honest limits
-
-- Text-only, non-streaming subset: at most 16 messages, 16 KiB request,
-  512 output tokens (128 on the Gateway rail). No tools, images,
-  multiple choices, Responses API or other OpenAI options.
-- An unsigned call still costs the provider one generation. That unpaid
-  compute is bounded — two concurrent generations, eight outstanding
-  unpaid invoices, ten-minute expiry — but it is not free and it is not
-  claimed to be free.
-- No automatic refunds and no atomic pay-and-deliver guarantee. An
-  unknown settlement outcome is retained for manual reconciliation and is
-  never charged again automatically.
-- Rail B is verified as a seller product and by fixture tests; paid
-  per-network runs are not all executed, and only transaction-backed runs
-  are published as payment proof.
-- Rail C (L402) is implemented and fixture-tested, but against a **stub
-  issuer**: no Lightning node, no sats, no live payment proof, and its
-  USDC→sats price is a labelled PoC constant until a real price feed is
-  wired in. It is in rollout, not on sale.
-- Legacy canaries are preserved but isolated: `llm-x402` (Base Sepolia
-  Gateway, loopback 8402) and `llm-x402-mainnet` (payer-restricted
-  Polygon Gateway, loopback 8403) still exist and are not part of this
-  product; the retired Base `upto` code stays regression-tested but is
-  not selected. Do not touch them.
-
-## Run it
-
-Node 22.22.3; pinned dependencies and a pinned Docker base digest.
+## Develop
 
 ```sh
 npm ci --ignore-scripts
 npm test
+```
+
+Use Node 22.22.3 or a compatible newer version. Tests use loopback upstreams, fixture facilitators/issuers, unfunded local signers, and a fake Circle executable. They do not move funds.
+
+```sh
 CONFIG_FILE=./deployment-direct.json node server.mjs
 ```
 
-`deployment-direct.json` pins the payment policy: Base mainnet, PayAI
-facilitator, `paymentMode: exact-after-answer`, 0.01 USDC ceiling, and
-the priced model ids `subs/gpt-6-astra`, `subs/gpt-5.6-luna`. The process
-refuses to start on any mismatch. It binds `127.0.0.1:8404` and expects
-private, loopback-only inference upstream.
+Runtime credentials are supplied outside git. Relevant names: `UPSTREAM_KEY`, `DB_PATH`, `BUILD_SHA`, `CONFIG_FILE`; the configured Spark issuer also needs `SPARK_WALLET_MNEMONIC`. The checked-in direct config expects a private loopback upstream and a compatible model namespace. Source configuration is not proof those models are available on the public service.
 
-Configuration is by environment **names** only — values never live in
-git: `CONFIG_FILE` (which deployment file), `UPSTREAM_KEY` (a private
-server credential, not a customer API key), `DB_PATH` (SQLite journal),
-`BUILD_SHA` (revision stamp). Provider credentials come from 1Password
-at the runtime boundary.
+This branch adds a backward-compatible `payment_rail` column to the existing invoice table. Back up the database before an approved deployment. Old tokens, request hashes, and receipts are preserved. Do not deploy a historical version over the new database without reviewing its payment behavior: old code can again issue dual invoices or prune recoverable Lightning rows.
 
-Container build and the from-clean-checkout deployment recipe:
-`Dockerfile` + `.dockerignore` here, with the operator recipe in the
-deployment document produced by the deployment packet under `docs/`.
-
-## Operator-only real-money check
-
-```sh
-node check-conversation.mjs            # discovery only, signs nothing
-POC_RUN=<new-run-name> node check-conversation.mjs --pay
-```
-
-The first form is the routine check and moves no money. The `--pay` form
-is an explicit, one-shot operator test: it refuses to run if a previous
-run left an unreconciled intent, caps payments at 0.03 USDC total, checks
-each Base receipt, and stops on any ambiguity. Never rerun a stopped paid
-run before its rows and transactions are reconciled. Circle signs
-remotely; no wallet private key is extracted or stored here.
-
-## Docs map
-
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — machine, container,
-  ports, data and the naming decision, with a plain diagram.
-- [docs/PAYMENTS.md](docs/PAYMENTS.md) — the two-rail payment contract,
-  recovery, failure semantics and provider economics.
-- [PRODUCT.md](PRODUCT.md) — the product contract and target state.
-- [BILLING.md](BILLING.md) — rail A billing detail.
-- [REVIEW.md](REVIEW.md) — security review disposition of the legacy
-  canary base.
-- `deployment.json`, `deployment-mainnet.json`,
-  `deployment-direct.json` — pinned payment policies per deployment.
-
-References: issue
-[#11](https://github.com/nuri-com/router-paymentrequired-com/issues/11),
-predecessor issue
-[#5](https://github.com/nuri-com/router-paymentrequired-com/issues/5),
-coordination board
-[#53](https://github.com/nuri-com/emino-swarm-board/issues/53). Support:
-<support@nuri.com>. This is a bounded technical proof of concept, not a
-production availability guarantee.
+The operator must verify the target host, live revision, configuration, secret injection, in-flight payments, backup, and rollback plan. Real paid smoke tests require explicit spending approval. The payment design under `docs/PAYMENTS.md` contains historical rollout material; this README describes the repaired rail-selection contract.

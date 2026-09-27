@@ -115,7 +115,7 @@ export function createMcpServer(core) {
   const resourceUrl = createToolResourceUrl(PAID_TOOL, core.mcpEndpoint);
 
   const l402Text = core.l402
-    ? ' The same isError quote also carries an L402 (Lightning) challenge for the identical answer: pay the BOLT11 invoice, then repeat the identical call with _meta["l402/authorization"] = "<macaroon>:<preimage>" (the "L402 " prefix is optional here).'
+    ? ' Select payment_rail="l402" before generating an answer to receive only a Lightning challenge. Pay its BOLT11 invoice, then repeat the identical call with _meta["l402/authorization"] = "<macaroon>:<preimage>" (the "L402 " prefix is optional here). Omit payment_rail for x402. Never switch rails for an issued invoice.'
     : '';
   const chatInputSchema = z.object({
     model: modelSchema.optional(),
@@ -125,6 +125,7 @@ export function createMcpServer(core) {
     }).strict()).min(1).max(limits.messages),
     max_tokens: z.number().int().min(1).max(limits.outputTokens).optional(),
     request_id: z.string().regex(IDEMPOTENCY_KEY).optional(),
+    payment_rail: z.enum(['x402', 'l402']).optional(),
   }).strict();
 
   const server = new McpServer(
@@ -180,6 +181,7 @@ export function createMcpServer(core) {
       l402Header,
       resourceUrl,
       idempotencyKey: args.request_id,
+      paymentRail: args.payment_rail,
     });
     return toToolResult(result);
   });
@@ -223,6 +225,9 @@ function paymentRequiredResult(paymentRequired) {
 function toToolResult(result) {
   const { status, headers = {}, body } = result ?? {};
   if (status === 200) return settledResult(headers, body);
+  if (status === 402 && body?.l402 && !headers['PAYMENT-REQUIRED']) {
+    return paymentRequiredResult({ l402: body.l402, payment_rail: 'l402' });
+  }
   if (status === 402 && headers['PAYMENT-REQUIRED']) {
     const decoded = decodePaymentRequiredHeader(headers['PAYMENT-REQUIRED']);
     const record = typeof body === 'object' && body !== null ? body : {};

@@ -8,7 +8,7 @@
 //      tariff (`metering.mjs`) and converts that USDC amount to sats through the
 //      injected `priceProvider`.
 //   2. A BOLT11 invoice is issued for exactly that amount and the response is a
-//      HTTP 402 carrying, next to the x402 `PAYMENT-REQUIRED` challenge,
+//      HTTP 402 carrying only the selected Lightning challenge,
 //      `WWW-Authenticate: L402 macaroon="<token>", invoice="<bolt11>"`.
 //      The answer is withheld.
 //   3. The payer pays the invoice with any Lightning wallet, learns the preimage
@@ -96,8 +96,8 @@ const preimageOf = hex => sha256Hex(Buffer.from(hex, 'hex'));
 /**
  * Bounds an outbound call (issuer, price feed). A hung issuer must never stall an
  * unpaid call that already holds one of the two generation slots, so a timeout is
- * treated exactly like an unavailable issuer: the response degrades to the x402
- * challenge. The abandoned promise is left to settle on its own.
+ * treated as unavailable. The caller must retain the selected rail and answer;
+ * an abandoned issuance may still complete, so switching to x402 is unsafe.
  */
 function withTimeout(promise, ms, what) {
   return new Promise((resolve, reject) => {
@@ -230,11 +230,12 @@ export function createL402Rail({ db, issuer, priceProvider, minSats = 1, invoice
   const setPreimage = db.prepare('UPDATE l402_preimages SET state=?, receipt=? WHERE preimage=?');
   // The uncertain marker, written after the quote is claimed and before anything
   // that could outlive this process (same meaning as in the x402 rail).
-  const claimInvoice = db.prepare("UPDATE l402_invoices SET state='settlement_unknown' WHERE token=? AND state='quoted' AND expires_at>?");
-  const pruneQuoted = db.prepare("DELETE FROM l402_invoices WHERE state='quoted' AND expires_at<?");
-  // Cross-rail "one answer, one charge": the withheld answer of an unpaid call is
-  // also journalled by the x402 rail, and this rail only ever reads/marks that row
-  // while it is still `quoted`, so a completed x402 sale can never be clobbered.
+  // A valid preimage proves an external payment even after the quote deadline.
+  // Never prune issued invoices: their answers must remain recoverable.
+  const claimInvoice = db.prepare("UPDATE l402_invoices SET state='settlement_unknown' WHERE token=? AND state='quoted'");
+  // Only retire an unpaid answer row; never overwrite an existing x402 receipt.
+  // New quotes select a rail before issuance. Legacy dual invoices cannot be made
+  // single-charge by this transaction because Lightning settles outside HTTP.
   let answerState = null, retireAnswer = null;
   try {
     answerState = db.prepare('SELECT state FROM postpriced_invoices WHERE token_hash=?');
@@ -281,9 +282,8 @@ export function createL402Rail({ db, issuer, priceProvider, minSats = 1, invoice
 
   /**
    * Issues the L402 invoice for an answer the x402 rail just generated and
-   * withheld. Returns `null` — never throws — when the issuer or the price feed is
-   * unavailable, so the caller keeps its valid x402 challenge instead of failing a
-   * request whose answer already exists.
+   * withheld. Returns `null` when issuance is unavailable. The caller must retain
+   * the answer and rail binding without issuing an alternative payment challenge.
    */
   async function issueFor({ base, model, atomic, usage, completion, requestId, requestHash, keyHash, x402Token }) {
     let price, amountSats;
@@ -301,7 +301,6 @@ export function createL402Rail({ db, issuer, priceProvider, minSats = 1, invoice
     const expiresAt = Math.min(Number.isSafeInteger(invoice.expiresAt) ? invoice.expiresAt : Date.now() + invoiceTtlMs, Date.now() + invoiceTtlMs);
     if (expiresAt <= Date.now()) return null;
     const token = randomBytes(24).toString('hex');
-    pruneQuoted.run(Date.now());
     try {
       insertInvoice.run(token, hash(token), requestId, requestHash, keyHash ?? null, hash(x402Token), model, `${base}?invoice=${token}`, JSON.stringify(completion), JSON.stringify(usage), String(atomic), amountSats, bolt11, paymentHash, String(price.usd_per_btc), price.source, 'quoted', expiresAt);
     } catch { return null; }
@@ -318,7 +317,7 @@ export function createL402Rail({ db, issuer, priceProvider, minSats = 1, invoice
   /**
    * Paid retry: `Authorization: L402 <token>:<preimage>`. The preimage is checked
    * against the payment_hash of the invoice we issued, the quote is claimed
-   * atomically (expiry rechecked) and the withheld answer is released. A second
+   * atomically and the withheld answer is released, including after expiry. A second
    * presentation of the same proof is a zero-charge replay; an invoice whose
    * outcome is unknown is never re-settled automatically.
    */
@@ -349,13 +348,11 @@ export function createL402Rail({ db, issuer, priceProvider, minSats = 1, invoice
     }
     if (row.state === 'settlement_unknown') return failure(503, 'Settlement outcome unknown for this invoice; do not pay again', row.request_id);
     if (row.state === 'rejected') return failure(402, row.receipt ? (JSON.parse(row.receipt).errorReason ?? 'payment_rejected') : 'payment_rejected', row.request_id);
-    if (row.state !== 'quoted' || row.expires_at < Date.now()) return failure(409, 'Invoice expired or is no longer payable; nothing was charged', row.request_id);
-    // Cross-rail "one answer, one charge" is enforced atomically below: the twin's
-    // state is read and the twin is retired inside the SAME transaction as the claim.
+    if (row.state !== 'quoted') return failure(409, 'Invoice is no longer recoverable automatically; retain the payment proof for reconciliation; do not pay again', row.request_id);
+    // The twin's state is read and the twin is retired in the same transaction.
     // A cheap pre-check keeps the common already-sold case out of the write lock;
     // the authoritative recheck happens under BEGIN IMMEDIATE.
     const twinBefore = answerState?.get(row.answer_token_hash)?.state;
-    if (twinBefore === 'completed') return failure(409, 'This answer was already delivered over the x402 rail for this invoice; nothing was charged', row.request_id);
     if (twinBefore === 'settlement_unknown') return failure(503, 'The x402 rail has an uncertain settlement for this answer; do not pay again', row.request_id);
     if (twinBefore === 'settling') return failure(409, 'A settlement for this answer is already pending on the x402 rail; do not pay again', row.request_id);
     // Optional, and deliberately unused by the PoC stub: an issuer that holds
@@ -374,20 +371,19 @@ export function createL402Rail({ db, issuer, priceProvider, minSats = 1, invoice
       usd_per_btc: row.usd_per_btc, price_source: row.rate_source, preimage_hash: proven,
     });
     // One transaction: claim the quote, reserve the preimage, recheck + retire the
-    // x402 twin, and mark both journal rows completed. Any violation rolls
-    // everything back — there is no window in which both rails can sell the answer.
+    // x402 twin, and mark the proof completed. A legacy answer already paid over
+    // x402 still permits Lightning proof recovery without overwriting its receipt.
     db.exec('BEGIN IMMEDIATE');
     try {
-      if (!claimInvoice.run(token, Date.now()).changes || !reservePreimage.run(preimage, tokenHash, row.request_id).changes) {
+      if (!claimInvoice.run(token).changes || !reservePreimage.run(preimage, tokenHash, row.request_id).changes) {
         db.exec('ROLLBACK');
         const raced = byPreimage.get(preimage);
         if (raced?.state === 'completed' && raced.invoice_hash === tokenHash) return success(byToken.get(tokenHash), true);
-        return failure(409, 'Invoice expired or a settlement is already pending; do not pay again', row.request_id);
+        return failure(409, 'A settlement is already pending; retain the payment proof; do not pay again', row.request_id);
       }
       const twinNow = answerState?.get(row.answer_token_hash)?.state;
-      if (twinNow && twinNow !== 'quoted') {
+      if (twinNow && !['quoted', 'completed', 'rejected'].includes(twinNow)) {
         db.exec('ROLLBACK');
-        if (twinNow === 'completed') return failure(409, 'This answer was already delivered over the x402 rail for this invoice; nothing was charged', row.request_id);
         if (twinNow === 'settlement_unknown') return failure(503, 'The x402 rail has an uncertain settlement for this answer; do not pay again', row.request_id);
         return failure(409, 'A settlement for this answer is already pending on the x402 rail; do not pay again', row.request_id);
       }
@@ -413,6 +409,10 @@ export function createL402Rail({ db, issuer, priceProvider, minSats = 1, invoice
     issueFor,
     challengeFor,
     settlePaid,
+    recoverAnswer(x402Token) {
+      const row = byAnswer.get(hash(x402Token));
+      return row?.state === 'completed' && row.receipt ? success(row, true) : null;
+    },
     invoiceOf,
     count: state => (state ? db.prepare('SELECT COUNT(*) AS n FROM l402_invoices WHERE state=?').get(state) : db.prepare('SELECT COUNT(*) AS n FROM l402_invoices').get()).n,
   };

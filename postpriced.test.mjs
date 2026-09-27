@@ -324,6 +324,20 @@ test('invoice expiring during verification is not settled', async t => {
   assert.equal(h.counters.settle, 0);
 });
 
+test('receipt persistence cannot leave a completed invoice with an unfinished nonce', async t => {
+  const h = await harness(t);
+  const { quote } = await h.unpaid();
+  const signed = header(await h.sign(quote));
+  h.core.db.exec("CREATE TRIGGER fail_nonce_completion BEFORE UPDATE OF state ON postpriced_nonces WHEN NEW.state='completed' BEGIN SELECT RAISE(FAIL, 'fixture write failure'); END");
+  const result = await h.send(body(MODEL_IDS[0]), signed);
+  assert.equal(result.status, 503);
+  assert.equal(h.core.db.prepare('SELECT state FROM postpriced_invoices').get().state, 'settlement_unknown');
+  assert.notEqual(h.core.db.prepare('SELECT state FROM postpriced_nonces').get().state, 'completed');
+  assert.equal(h.counters.settle, 1);
+  assert.equal((await h.send(body(MODEL_IDS[0]), signed)).status, 503);
+  assert.equal(h.counters.settle, 1);
+});
+
 test('an unknown settlement outcome is persisted and never auto-resettled', async t => {
   const h = await harness(t);
   h.facilitator.settle = async () => { h.counters.settle++; throw new Error('fixture transport failure'); };
@@ -375,12 +389,53 @@ test('concurrent unsigned generations are capped at two', async t => {
   const h = await harness(t);
   let release; h.state.gate = new Promise(r => { release = r; });
   const inflight = [h.unpaid(), h.unpaid(), h.unpaid()];
-  await new Promise(r => setTimeout(r, 50)); // let the server admit two and cap the third
+  for (let attempt = 0; attempt < 200 && h.state.inflight < 2; attempt++) await new Promise(r => setTimeout(r, 5));
   release();
   const results = await Promise.all(inflight);
   assert.deepEqual(results.map(r => r.res.status).sort(), [402, 402, 429]);
   assert.equal(h.state.maxInflight, 2);
   assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 2 });
+});
+
+test('concurrent unsigned retries share one generation and one invoice for their Idempotency-Key', async t => {
+  const h = await harness(t);
+  const key = randomUUID();
+  let release;
+  h.state.gate = new Promise(resolve => { release = resolve; });
+  const requests = Array.from({ length: 12 }, () => h.core.executePaid({ body: body(MODEL_IDS[0]), idempotencyKey: key }));
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(h.counters.inference, 1);
+  release();
+  const results = await Promise.all(requests);
+  assert.ok(results.every(result => result.status === 402));
+  assert.equal(new Set(results.map(result => result.headers['PAYMENT-REQUIRED'])).size, 1);
+  assert.equal(h.count('postpriced_invoices'), 1);
+  assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 1 });
+});
+
+test('a failed shared generation releases its reservation so the same key can retry', async t => {
+  const h = await harness(t);
+  h.state.upstreamStatus = 503;
+  const request = { body: body(MODEL_IDS[0]), idempotencyKey: randomUUID() };
+  const failed = await Promise.all([h.core.executePaid(request), h.core.executePaid(request)]);
+  assert.deepEqual(failed.map(result => result.status), [502, 502]);
+  assert.equal(failed[0].body.requestId, failed[1].body.requestId);
+  assert.equal(h.counters.inference, 1);
+  assert.equal(h.count('postpriced_invoices'), 0);
+  h.state.upstreamStatus = 200;
+  assert.equal((await h.core.executePaid(request)).status, 402);
+  assert.equal(h.counters.inference, 2);
+  assert.equal(h.count('postpriced_invoices'), 1);
+});
+
+test('Payment-Rail rejects invalid values and unavailable Lightning before generation', async t => {
+  const h = await harness(t);
+  for (const paymentRail of ['', 'L402', 'bitcoin', 'x402,l402', 'l402']) {
+    const response = await h.send(body(MODEL_IDS[0]), { 'Payment-Rail': paymentRail });
+    assert.equal(response.status, 400);
+  }
+  assert.equal((await h.core.executePaid({ body: body(MODEL_IDS[0]), paymentRail: null })).status, 400);
+  assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 0 });
 });
 
 test('MCP quote is a non-payable estimate and chat prepares the answer as a native PaymentRequired', async t => {

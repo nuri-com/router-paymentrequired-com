@@ -8,7 +8,7 @@
   },
   "scripts": {
     "start": "node server.mjs",
-    "test": "node --test test.mjs mcp.test.mjs circle-signer.test.mjs postpriced.test.mjs l402.test.mjs l402-issuer-spark.test.mjs gateway-chat.test.mjs discovery.test.mjs scripts/llmgateway-provider-key.test.mjs"
+    "test": "node --test test.mjs mcp.test.mjs circle-signer.test.mjs postpriced.test.mjs l402.test.mjs l402-issuer-spark.test.mjs gateway-chat.test.mjs discovery.test.mjs scripts/llmgateway-provider-key.test.mjs clients/nuri-router-mcp.test.mjs"
   },
   "dependencies": {
     "@buildonspark/spark-sdk": "0.12.0",
