@@ -70,7 +70,19 @@ export function createAbliterated({ db, config, api, now = Date.now }) {
     if (!Array.isArray(result.results)) throw new Error('Invalid Vast endpoint inventory');
     return result.results.filter(row => row.endpoint_name === config.endpointName);
   };
-  const fail = error => { state.error = error.message; save(); };
+  const fail = (error, phase) => {
+    let message = String(error.message);
+    for (const secret of [process.env.ABLITERATED_VAST_KEY, process.env.INTERNAL_BEARER]) {
+      if (secret) message = message.replaceAll(secret, '[redacted]');
+    }
+    message = message.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 1000);
+    const failure = { at: now(), phase, message, endpoint_id: state.endpointId };
+    state.error = message;
+    // Cleanup errors must not overwrite the request that originally failed.
+    if (phase !== 'cleanup') state.lastFailure = failure;
+    console.error(JSON.stringify({ event: 'abliterated_failure', ...failure }));
+    save();
+  };
 
   async function cleanup() {
     ready = false;
@@ -155,16 +167,38 @@ export function createAbliterated({ db, config, api, now = Date.now }) {
       state: stopping || state.needsCleanup ? 'cleanup_pending' : state.error ? 'error' : busy ? 'starting' : state.endpointId ? (ready ? 'ready' : 'on_demand') : state.enabled ? 'armed' : 'off',
       endpoint_id: state.endpointId, active_requests: requests.size,
       idle_seconds: config.idleSeconds, last_used: state.lastUsed, last_cleanup_verified_at: state.verifiedAt ?? null,
+      idle_remaining_seconds: state.enabled && state.endpointId && !requests.size ? Math.max(0, Math.ceil(config.idleSeconds - (now() - state.lastUsed) / 1000)) : null,
       zero_resources_verified: !state.endpointId && !state.workerIds.length && !state.needsCleanup,
-      error: state.error,
+      error: state.error, last_failure: state.lastFailure ?? null,
       notice: 'Off is confirmed only after endpoint and worker deletion. Loading and idle grace cost money. The router server is billed separately.',
     };
+  }
+
+  async function progress() {
+    const snapshot = status();
+    const result = { phase: snapshot.state, percent: null, scope: null };
+    if (!snapshot.endpoint_id || snapshot.state === 'cleanup_pending') return { ...snapshot, progress: result };
+    try {
+      const inventory = await api('/get_endpoint_workers/', 'POST', { id: snapshot.endpoint_id });
+      const workers = Array.isArray(inventory) ? inventory : inventory.workers;
+      if (!Array.isArray(workers)) throw new Error('Invalid worker inventory');
+      const worker = workers[0];
+      const phases = { pending: 'provisioning', creating: 'provisioning', created: 'provisioning', loading: 'loading_image', model_loading: 'loading_model', ready: 'worker_ready', running: 'worker_ready', error: 'worker_error', rebooting: 'restarting', inactive: 'inactive' };
+      result.phase = worker ? (phases[worker.status] ?? 'unknown') : 'waiting_for_worker';
+      if (worker?.status === 'loading' && Number.isSafeInteger(worker.id)) {
+        const details = await api(`/instances/${worker.id}/?owner=me`);
+        const match = /download[^\n]*?\b(\d+(?:\.\d+)?)%/i.exec(details.instances?.status_msg ?? '');
+        if (match && Number(match[1]) <= 100) Object.assign(result, { percent: Number(match[1]), scope: 'image_download' });
+      }
+      // This is provider telemetry, not proof of a model answer. The CLI/MCP probe verifies that separately.
+      return { ...status(), progress: state.endpointId === snapshot.endpoint_id ? result : { phase: status().state, percent: null, scope: null } };
+    } catch { return { ...status(), progress: { phase: 'telemetry_unavailable', percent: null, scope: null } }; }
   }
 
   async function start() {
     if (stopping) throw new Error('Cleanup is in progress');
     state.enabled = true; state.lastUsed = now(); save();
-    try { await serialize(ensure); } catch (error) { state.enabled = false; state.needsCleanup = true; fail(error); throw error; }
+    try { await serialize(ensure); } catch (error) { state.enabled = false; state.needsCleanup = true; fail(error, 'startup'); throw error; }
     return status();
   }
 
@@ -172,7 +206,7 @@ export function createAbliterated({ db, config, api, now = Date.now }) {
     stopping = true;
     state.enabled = false; state.needsCleanup = true; save();
     for (const request of requests) request.abort();
-    try { await serialize(cleanup); } catch (error) { fail(error); throw error; }
+    try { await serialize(cleanup); } catch (error) { fail(error, 'cleanup'); throw error; }
     finally { stopping = false; }
     return status();
   }
@@ -180,7 +214,7 @@ export function createAbliterated({ db, config, api, now = Date.now }) {
   async function tick() {
     if (busy || stopping || requests.size) return;
     if (!state.enabled || state.needsCleanup || (state.endpointId && now() - state.lastUsed >= config.idleSeconds * 1000)) {
-      try { await serialize(cleanup); } catch (error) { fail(error); }
+      try { await serialize(cleanup); } catch (error) { fail(error, 'cleanup'); }
     }
   }
 
@@ -190,7 +224,8 @@ export function createAbliterated({ db, config, api, now = Date.now }) {
     if (requests.size >= 2) return res.status(429).json({ error: { message: 'Abliterated request capacity reached' } });
     const controller = new AbortController();
     requests.add(controller);
-    const timeout = setTimeout(() => controller.abort(), 20 * 60_000);
+    // An uncached 27B download plus native benchmarking exceeded the former 20-minute limit.
+    const timeout = setTimeout(() => controller.abort(), 30 * 60_000);
     const disconnected = () => { if (!res.writableEnded) controller.abort(); };
     res.on('close', disconnected);
     state.lastUsed = now(); save();
@@ -212,11 +247,11 @@ export function createAbliterated({ db, config, api, now = Date.now }) {
       state.error = null;
     } catch (error) {
       state.enabled = false; // A failed cold start must not trigger an automatic paid retry loop.
-      fail(error);
+      fail(error, 'inference');
       // A failed load must not leave a billable endpoint behind. Other active
       // requests drain first; tick retries cleanup even after provider failures.
       state.needsCleanup = true;
-      if (!res.headersSent && !res.destroyed) res.status(503).json({ error: { message: error.message } });
+      if (!res.headersSent && !res.destroyed) res.status(503).json({ error: { message: state.error } });
       else if (!res.destroyed) res.destroy();
     } finally {
       clearTimeout(timeout); res.off('close', disconnected);
@@ -224,7 +259,7 @@ export function createAbliterated({ db, config, api, now = Date.now }) {
       if (state.needsCleanup && !requests.size) await tick();
     }
   }
-  return { status, start, stop, tick, complete };
+  return { status, progress, start, stop, tick, complete };
 }
 
 export function mountAbliterated(app, { db, internalBearer }) {
@@ -234,11 +269,11 @@ export function mountAbliterated(app, { db, internalBearer }) {
   const config = JSON.parse(readFileSync(process.env.ABLITERATED_CONFIG, 'utf8'));
   const controller = createAbliterated({ db, config, api: vastClient(key) });
   const auth = (req, res, next) => bearerTokenMatches(readBearerToken(req), internalBearer) ? next() : res.status(401).json({ error: 'Unauthorized' });
-  app.get('/internal/abliterated', auth, (_req, res) => res.json(controller.status()));
+  app.get('/internal/abliterated', auth, async (req, res) => res.json(req.query.progress === '1' ? await controller.progress() : controller.status()));
   app.post('/internal/abliterated/:action', auth, async (req, res) => {
     if (!['start', 'stop'].includes(req.params.action)) return res.status(404).json({ error: 'Unknown action' });
     try { res.json(await controller[req.params.action]()); }
-    catch (error) { res.status(503).json({ ...controller.status(), error: error.message }); }
+    catch (error) { res.status(503).json({ ...controller.status(), error: controller.status().error ?? error.message }); }
   });
   const timer = setInterval(() => controller.tick(), 30_000); timer.unref();
   controller.tick();

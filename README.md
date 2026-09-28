@@ -134,6 +134,8 @@ The same provider route serves paid chat, internal token access (including SSE),
 
 ## Private Abliterated GPU
 
+[CLI, MCP, startup progress and 21-minute shutdown](docs/ABLITERATED.md).
+
 The optional [GPU control page](https://router.paymentrequired.com/abliterated/)
 uses the existing internal router bearer, kept only in browser memory. Set
 `ABLITERATED_CONFIG=./abliterated.config.json` and inject
@@ -146,7 +148,7 @@ uses the existing internal router bearer, kept only in browser memory. Set
   this endpoint and its workers, including their temporary model storage.
   Off is confirmed only after removal checks. Failed cleanup remains visible
   and is retried every 30 seconds; do not assume zero costs while it is pending.
-- After 10 idle minutes with no active router requests, the endpoint is deleted.
+- After 21 idle minutes with no active router requests, the endpoint is deleted.
   Auto mode remains armed; the next authorized inference recreates it. Vast
   also has zero load/cold-worker floors and a one-worker maximum as a fallback.
 - Public health, public model tests, the paid path and background credit probes
