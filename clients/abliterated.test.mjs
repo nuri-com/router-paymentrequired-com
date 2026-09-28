@@ -21,6 +21,36 @@ test('installed symlink executes the CLI entry point', () => {
   } finally { unlinkSync(link); rmdirSync(directory); }
 });
 
+test('failed startup keeps the router diagnosis visible after automatic cleanup', async t => {
+  const key = 'fixture-private-key';
+  let enabled = false, probes = 0, stops = 0;
+  const fixture = createServer((request, response) => {
+    request.resume();
+    response.setHeader('Content-Type', 'application/json');
+    if (request.url.endsWith('/start')) enabled = true;
+    if (request.url.endsWith('/stop')) { enabled = false; stops++; }
+    if (request.url === '/v1/internal/chat/completions') {
+      probes++;
+      return response.writeHead(503).end(JSON.stringify({ error: { message: `Vast routing failed (503); credential=${key}` } }));
+    }
+    response.end(JSON.stringify({ enabled, state: enabled ? 'on_demand' : 'off', zero_resources_verified: !enabled }));
+  });
+  fixture.listen(0, '127.0.0.1'); await once(fixture, 'listening');
+  t.after(() => new Promise(resolve => fixture.close(resolve)));
+  const gpu = createGpuClient({ key, origin: `http://127.0.0.1:${fixture.address().port}` });
+  t.after(() => gpu.close());
+  await gpu.start(true);
+  await assert.rejects(gpu.wait(), error => /Vast routing failed/.test(error.message) && !error.message.includes(key));
+  const state = await gpu.status();
+  assert.equal(state.zero_resources_verified, true);
+  assert.equal(state.boot_check.state, 'failed');
+  assert.match(state.boot_check.error, /Vast routing failed/);
+  assert(!state.boot_check.error.includes(key));
+  assert.equal(probes, 1); assert.equal(stops, 1);
+  assert.match(formatStatus(state), /Entfernung bestätigt.*Letzter Fehler:.*Vast routing failed/);
+  assert.match(formatStatus({ enabled: false, zero_resources_verified: true, last_failure: { message: 'Historical startup failure' } }), /Letzter Fehler: Historical startup failure/);
+});
+
 test('CLI/MCP share authenticated controls; only approved start probes; stop verifies deletion', async t => {
   let enabled = false, ready = false, probes = 0, redirect = false;
   const writes = [];

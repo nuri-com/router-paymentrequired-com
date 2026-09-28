@@ -176,6 +176,40 @@ test('progress reads are passive, preserve the idle deadline and do not invent p
   s.db.close();
 });
 
+test('request failure survives cleanup errors, verified Off and process restart without logging prompts', async t => {
+  const s = setup();
+  t.after(() => s.db.close());
+  const logs = [];
+  const oldKey = process.env.ABLITERATED_VAST_KEY;
+  process.env.ABLITERATED_VAST_KEY = 'fixture-sensitive-vast-key';
+  t.after(() => { if (oldKey === undefined) delete process.env.ABLITERATED_VAST_KEY; else process.env.ABLITERATED_VAST_KEY = oldKey; });
+  t.mock.method(console, 'error', line => logs.push(JSON.parse(line)));
+  await s.controller.start();
+  t.mock.method(globalThis, 'fetch', async () => {
+    s.failures(true); // Cleanup also fails, but must not replace the request diagnosis.
+    throw new Error('Vast routing failed (503); fixture-sensitive-vast-key');
+  });
+  const res = new Writable({ write(_chunk, _encoding, callback) { callback(); } });
+  res.status = () => res;
+  res.json = body => { res.end(JSON.stringify(body)); return res; };
+  await s.controller.complete({ body: { messages: [{ role: 'user', content: 'private-prompt-must-not-be-logged' }] } }, res, 'fixture');
+  const failure = { at: 1000, phase: 'inference', message: 'Vast routing failed (503); [redacted]', endpoint_id: 123 };
+  assert.deepEqual(s.controller.status().last_failure, failure);
+  assert.equal(s.controller.status().error, 'provider unavailable');
+  s.failures(false);
+  await s.controller.tick();
+  const restarted = createAbliterated(s.options);
+  assert.equal(restarted.status().state, 'off');
+  assert.equal(restarted.status().zero_resources_verified, true);
+  assert.equal(restarted.status().error, null);
+  assert.deepEqual(restarted.status().last_failure, failure);
+  assert.deepEqual(logs.map(row => row.phase), ['inference', 'cleanup']);
+  assert(logs.every(row => row.event === 'abliterated_failure'));
+  assert(!JSON.stringify(logs).includes('private-prompt-must-not-be-logged'));
+  assert(!JSON.stringify(logs).includes('fixture-sensitive-vast-key'));
+  assert(!s.db.prepare('SELECT value FROM abliterated_state').get().value.includes('fixture-sensitive-vast-key'));
+});
+
 test('Stop racing startup cannot re-enable or strand an endpoint', async () => {
   const s = setup();
   const started = s.controller.start();

@@ -78,6 +78,21 @@ weights and download staging. The template and workergroup now request 200 GB.
 This remains temporary storage, removed with the worker. A runtime change or a
 different model is not required merely to fix that disk-capacity failure.
 
+## Failure diagnostics
+
+`abliterated status --json` and MCP status expose `last_failure`: the most recent
+startup or inference failure, with timestamp, phase and endpoint ID. This record
+survives successful cleanup and router restarts. Cleanup errors do not replace it;
+the separate `error` field reports current operational errors. Off with a historical
+failure still means deletion was verified, not that compute remains active.
+
+The CLI preserves the router's error detail instead of only reporting a generic
+startup failure. The router also writes structured `abliterated_failure` events
+to its container log, including cleanup failures. Prompts and response bodies are
+not logged; known router and Vast credentials are redacted. This does not recover
+previously discarded errors or automatically archive the GPU engine's own logs.
+No diagnostic query starts a GPU or extends its idle period.
+
 ## Verification boundary
 
 [The successful chat trial](abliterated-chat-verification-2026-09-27.json) verified

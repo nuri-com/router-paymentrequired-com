@@ -70,7 +70,19 @@ export function createAbliterated({ db, config, api, now = Date.now }) {
     if (!Array.isArray(result.results)) throw new Error('Invalid Vast endpoint inventory');
     return result.results.filter(row => row.endpoint_name === config.endpointName);
   };
-  const fail = error => { state.error = error.message; save(); };
+  const fail = (error, phase) => {
+    let message = String(error.message);
+    for (const secret of [process.env.ABLITERATED_VAST_KEY, process.env.INTERNAL_BEARER]) {
+      if (secret) message = message.replaceAll(secret, '[redacted]');
+    }
+    message = message.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 1000);
+    const failure = { at: now(), phase, message, endpoint_id: state.endpointId };
+    state.error = message;
+    // Cleanup errors must not overwrite the request that originally failed.
+    if (phase !== 'cleanup') state.lastFailure = failure;
+    console.error(JSON.stringify({ event: 'abliterated_failure', ...failure }));
+    save();
+  };
 
   async function cleanup() {
     ready = false;
@@ -157,7 +169,7 @@ export function createAbliterated({ db, config, api, now = Date.now }) {
       idle_seconds: config.idleSeconds, last_used: state.lastUsed, last_cleanup_verified_at: state.verifiedAt ?? null,
       idle_remaining_seconds: state.enabled && state.endpointId && !requests.size ? Math.max(0, Math.ceil(config.idleSeconds - (now() - state.lastUsed) / 1000)) : null,
       zero_resources_verified: !state.endpointId && !state.workerIds.length && !state.needsCleanup,
-      error: state.error,
+      error: state.error, last_failure: state.lastFailure ?? null,
       notice: 'Off is confirmed only after endpoint and worker deletion. Loading and idle grace cost money. The router server is billed separately.',
     };
   }
@@ -186,7 +198,7 @@ export function createAbliterated({ db, config, api, now = Date.now }) {
   async function start() {
     if (stopping) throw new Error('Cleanup is in progress');
     state.enabled = true; state.lastUsed = now(); save();
-    try { await serialize(ensure); } catch (error) { state.enabled = false; state.needsCleanup = true; fail(error); throw error; }
+    try { await serialize(ensure); } catch (error) { state.enabled = false; state.needsCleanup = true; fail(error, 'startup'); throw error; }
     return status();
   }
 
@@ -194,7 +206,7 @@ export function createAbliterated({ db, config, api, now = Date.now }) {
     stopping = true;
     state.enabled = false; state.needsCleanup = true; save();
     for (const request of requests) request.abort();
-    try { await serialize(cleanup); } catch (error) { fail(error); throw error; }
+    try { await serialize(cleanup); } catch (error) { fail(error, 'cleanup'); throw error; }
     finally { stopping = false; }
     return status();
   }
@@ -202,7 +214,7 @@ export function createAbliterated({ db, config, api, now = Date.now }) {
   async function tick() {
     if (busy || stopping || requests.size) return;
     if (!state.enabled || state.needsCleanup || (state.endpointId && now() - state.lastUsed >= config.idleSeconds * 1000)) {
-      try { await serialize(cleanup); } catch (error) { fail(error); }
+      try { await serialize(cleanup); } catch (error) { fail(error, 'cleanup'); }
     }
   }
 
@@ -235,11 +247,11 @@ export function createAbliterated({ db, config, api, now = Date.now }) {
       state.error = null;
     } catch (error) {
       state.enabled = false; // A failed cold start must not trigger an automatic paid retry loop.
-      fail(error);
+      fail(error, 'inference');
       // A failed load must not leave a billable endpoint behind. Other active
       // requests drain first; tick retries cleanup even after provider failures.
       state.needsCleanup = true;
-      if (!res.headersSent && !res.destroyed) res.status(503).json({ error: { message: error.message } });
+      if (!res.headersSent && !res.destroyed) res.status(503).json({ error: { message: state.error } });
       else if (!res.destroyed) res.destroy();
     } finally {
       clearTimeout(timeout); res.off('close', disconnected);
@@ -261,7 +273,7 @@ export function mountAbliterated(app, { db, internalBearer }) {
   app.post('/internal/abliterated/:action', auth, async (req, res) => {
     if (!['start', 'stop'].includes(req.params.action)) return res.status(404).json({ error: 'Unknown action' });
     try { res.json(await controller[req.params.action]()); }
-    catch (error) { res.status(503).json({ ...controller.status(), error: error.message }); }
+    catch (error) { res.status(503).json({ ...controller.status(), error: controller.status().error ?? error.message }); }
   });
   const timer = setInterval(() => controller.tick(), 30_000); timer.unref();
   controller.tick();

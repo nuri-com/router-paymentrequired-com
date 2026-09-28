@@ -41,8 +41,15 @@ export function createGpuClient({ key, origin = ORIGIN }) {
         });
         response.on('error', reject);
         response.on('end', () => {
-          if (response.statusCode !== 200) return reject(new Error(`Router returned HTTP ${response.statusCode}. Inspect status; do not automatically retry paid startup.`));
-          try { resolve(JSON.parse(data)); } catch { reject(new Error('Invalid router response.')); }
+          let result;
+          try { result = JSON.parse(data); }
+          catch { if (response.statusCode === 200) return reject(new Error('Invalid router response.')); }
+          if (response.statusCode !== 200) {
+            const detail = result?.error?.message ?? result?.error;
+            const reason = typeof detail === 'string' ? ` ${detail.replaceAll(key, '[redacted]').replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 1000)}` : '';
+            return reject(new Error(`Router returned HTTP ${response.statusCode}.${reason} Inspect status; do not automatically retry paid startup.`));
+          }
+          resolve(result);
         });
       });
       request.on('error', reject);
@@ -51,7 +58,7 @@ export function createGpuClient({ key, origin = ORIGIN }) {
   }
   async function status() {
     const state = await call('/internal/abliterated?progress=1');
-    return { ...state, ...(verification && state.enabled ? { boot_check: verification } : {}) };
+    return { ...state, ...(verification && (state.enabled || verification.state === 'failed') ? { boot_check: verification } : {}) };
   }
   async function start(confirmPaid) {
     if (confirmPaid !== true) throw new Error('Explicit paid-start approval is required.');
@@ -65,8 +72,8 @@ export function createGpuClient({ key, origin = ORIGIN }) {
     }, 1850000, cancellation.signal).then(answer => {
       if (!answer.choices?.some(choice => choice.message?.content?.trim())) throw new Error('Model returned no text.');
       verification = { state: 'verified', percent: 100 };
-    }).catch(async () => {
-      verification = { state: 'failed', percent: null };
+    }).catch(async error => {
+      verification = { state: 'failed', percent: null, error: error.message };
       if (!cancellation.signal.aborted) await call('/internal/abliterated/stop', {}, 120000).catch(() => {});
     }).finally(() => { boot = null; });
     return status();
@@ -83,7 +90,7 @@ export function createGpuClient({ key, origin = ORIGIN }) {
     }
     throw new Error('Removal is not confirmed. Inspect the provider; charges may continue.');
   }
-  return { status, start, stop, wait: async () => { await boot; if (verification?.state !== 'verified') throw new Error('Startup test failed. Inspect status and keep Off.'); return status(); }, close: () => cancellation?.abort() };
+  return { status, start, stop, wait: async () => { await boot; if (verification?.state !== 'verified') throw new Error(`Startup test failed: ${verification?.error ?? 'No verified model answer.'} Inspect status and keep Off.`); return status(); }, close: () => cancellation?.abort() };
 }
 
 export function createGpuMcp(client) {
@@ -100,11 +107,13 @@ export function createGpuMcp(client) {
 }
 
 export function formatStatus(state) {
-  if (!state.enabled && state.zero_resources_verified) return 'Aus. Worker und temporärer Speicher: Entfernung bestätigt.';
+  const failure = state.boot_check?.state === 'failed' ? state.boot_check.error : !state.enabled ? state.last_failure?.message : null;
+  const diagnostic = failure ? ` Letzter Fehler: ${failure}` : '';
+  if (!state.enabled && state.zero_resources_verified) return 'Aus. Worker und temporärer Speicher: Entfernung bestätigt.' + diagnostic;
   const percent = state.boot_check?.percent ?? state.progress?.percent;
   const progress = percent == null ? 'Prozent nicht messbar' : `${percent}% (${state.boot_check?.percent === 100 ? 'Modellantwort geprüft' : state.progress?.scope})`;
   const idle = state.idle_remaining_seconds == null ? 'pausiert' : `${state.idle_remaining_seconds}s`;
-  return `${state.progress?.phase ?? state.state} | ${progress} | Automatik: ${state.enabled ? 'an' : 'aus'} | Leerlauf-Frist: ${idle}`;
+  return `${state.progress?.phase ?? state.state} | ${progress} | Automatik: ${state.enabled ? 'an' : 'aus'} | Leerlauf-Frist: ${idle}${diagnostic}`;
 }
 
 async function main() {
