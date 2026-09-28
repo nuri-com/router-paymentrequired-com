@@ -1,0 +1,2 @@
+# Private historical operator notes do not belong in a public source snapshot.
+docs/archive/ export-ignore

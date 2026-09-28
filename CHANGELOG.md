@@ -1,3 +1,15 @@
+## 2026-09-28 — Remote GPU trial and verifiable runtime — Nuri operator
+
+Application version: `0.3.0`. Observed deployment: `8fd8587736f04ae1567ec4dc0ce53b21e301afd0`.
+
+- Added bounded remote GPU questions through the existing MCP and exact-after-answer billing paths. Tester-key calls are free to the caller; only the owner can arm or stop shared compute.
+- Live trial produced a 0.002041-USDC invoice and a tester-key answer of 391. No customer wallet signed or settled. Startup took about 22 minutes; the full idle cycle remains unverified.
+- The first stop call hit a provider HTTP 429. Periodic cleanup subsequently removed all workers, endpoints and groups, independently verified at 15:34:48 UTC. The GPU remains disabled.
+- Added an architecture/source map, dated evidence and a runnable verifier for 43 observed runtime files. These documentation changes do not replace the running application.
+- Archived superseded design/operator notes and excluded that directory from `git archive` exports. Removed a credential fingerprint from the archived prompt log. Private Git history and repository visibility are unchanged; public release and licensing still require approval.
+
+Earlier entries below are historical observations, not the current deployment contract.
+
 ## 2026-09-20 — StepFun-Upstream + Katalog-Cap 40 — emino
 - `223c2ec` StepFun (Subscription, api.stepfun.ai/step_plan/v1) als CPA openai-compatibility Upstream; 4 Chat-Modelle live: step-3.5-flash, step-3.5-flash-2603, step-3.7-flash, step-5-preview. Bare /v1 antwortet quota_exceeded — nur /step_plan/v1 nutzbar.
 - `223c2ec` normalizeModelIds Cap 32 → 40 (Katalog jetzt 36 paid + 20 free).

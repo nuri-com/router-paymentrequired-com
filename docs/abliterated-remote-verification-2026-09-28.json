@@ -1,0 +1,60 @@
+{
+  "observer": "Nuri operator",
+  "application_version": "0.3.0",
+  "revision": "8fd8587736f04ae1567ec4dc0ce53b21e301afd0",
+  "origin": "https://router.paymentrequired.com/mcp",
+  "started_at": "2026-09-28T15:08:31.844Z",
+  "scope": "One explicitly approved live GPU session through remote Streamable HTTP MCP. No customer wallet signature or settlement.",
+  "result": "partial_pass",
+  "verified": {
+    "anonymous_and_tester_cannot_start_or_stop": true,
+    "owner_arming_creates_no_resources": true,
+    "asynchronous_cold_start": true,
+    "real_x402_invoice_withholds_answer": true,
+    "tester_key_answer_without_customer_charge": true,
+    "cached_answer_replay": true,
+    "eventual_verified_deletion": true
+  },
+  "invoice": {
+    "at": "2026-09-28T15:30:22.007Z",
+    "scheme": "exact",
+    "network": "eip155:8453",
+    "amount_atomic": "2041",
+    "amount_usdc": "0.002041",
+    "model": "abliterated/qwen3.8-27b",
+    "paid": false
+  },
+  "answer": {
+    "at": "2026-09-28T15:30:37.072Z",
+    "question": "Was ist 17 mal 23? Antworte mit der Zahl und einem kurzen deutschen Satz.",
+    "text": "391\n\nDas Ergebnis der Multiplikation von 17 und 23 ist 391.",
+    "customer_charge_usdc": "0"
+  },
+  "worker": {
+    "id": 53202193,
+    "gpu": "RTX PRO 6000 WS",
+    "temporary_disk_gb": 200,
+    "observed_hourly_rate_usd": 1.5115925925925924,
+    "note": "Observed rate, not a final invoice or total spending cap. Vast compute and transfer consume operator credit."
+  },
+  "cleanup": {
+    "first_stop_at": "2026-09-28T15:30:38.638Z",
+    "first_stop_result": "provider_rate_limit",
+    "provider_error": "Vast POST /get_endpoint_workers/ failed (429)",
+    "reconciliation": "The router's periodic cleanup subsequently reached verified Off.",
+    "independently_verified_at": "2026-09-28T15:34:48.126539+00:00",
+    "enabled": false,
+    "instances": 0,
+    "owned_endpoints": 0,
+    "owned_workergroups": 0,
+    "inventory_has_next_page": false,
+    "safety_timer_stopped_only_after_empty_inventory": true
+  },
+  "not_verified": [
+    "Real customer settlement: no wallet signed or paid the invoice.",
+    "Full 21-minute live idle deletion: cold startup left insufficient time within the approved trial window, so manual Off was requested.",
+    "Immediate deletion on the first stop call: the provider returned HTTP 429.",
+    "Reliable startup across repeated runs, Pi tool execution or a public SLA."
+  ],
+  "privacy": "No access keys, private request IDs, invoice URLs, payment signatures or customer prompts are published. The question is the operator's fixed arithmetic test."
+}

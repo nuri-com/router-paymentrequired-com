@@ -54,7 +54,13 @@ Keep the MCP process connected during its startup test. Closing it aborts that
 request; the router handles failed-request cleanup. No credentials enter tool
 results and no public-wallet payment route is used.
 
-## Remote MCP trial (implemented locally; not yet deployed or GPU-tested)
+## Remote MCP trial (deployed and partially verified on 2026-09-28)
+
+The [live trial](abliterated-remote-verification-2026-09-28.json) verified a real
+GPU invoice and a tester-key answer. Cold preparation took about 22 minutes.
+Deletion required reconciliation after a provider HTTP 429. The GPU remains Off
+after the bounded test; a full live idle cycle and real customer settlement remain
+unverified. This is not an always-available service or a startup-reliability claim.
 
 Connect a Streamable HTTP MCP client to `https://router.paymentrequired.com/mcp`.
 No Pi installation or local lifecycle CLI is required. Clients must support the
@@ -157,10 +163,11 @@ zero instances, owned endpoints and owned workergroups. Inference while manually
 Off returned HTTP 409 without waking compute.
 
 The 21-minute threshold passed clock-based tests; a full 21-minute live idle
-cycle and a Pi tool round trip have not been completed. The deployed evidence
-remains owner-only, not proof of public paid GPU access. The remote MCP extension
-has local mocked-provider/payment tests only; no remote GPU or real settlement
-trial has been run. Existing expert and Kimi changes were preserved.
+cycle and a Pi tool round trip have not been completed. The September 28 remote
+trial additionally verified anonymous invoice creation and a free tester-key
+answer, not actual customer settlement. Independent inventory verified eventual
+deletion after the first stop call was rate-limited. Existing expert and Kimi
+changes were preserved.
 [Earlier startup-only evidence](abliterated-verification-2026-09-27.json) remains
 as historical evidence, not the current inference verdict.
 
