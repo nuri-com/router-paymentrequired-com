@@ -3,6 +3,8 @@
   "servedModel": "OBLITERATUS/Qwen3.8-27B-OBLITERATED",
   "contextLength": 32768,
   "idleSeconds": 1260,
+  "maxSessionSeconds": 2700,
+  "maxSessionsPerDay": 2,
   "workergroup": {
     "template_hash": "24fc7a44ec9f2324944e1c8a54b5646f",
     "gpu_ram": 80,

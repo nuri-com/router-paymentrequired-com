@@ -217,6 +217,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   // so it leaves the /v1/models catalog at once. A `warn`/`down` classification hides the
   // model; a healthy one keeps it. Never throws — feedback is best-effort.
   const noteUpstream = (model, httpStatus, text, previousSeq) => {
+    if (model === ABL_MODEL) return; // GPU lifecycle is never a background health-probe target.
     try {
       let payload = null;
       try { payload = text?.length ? JSON.parse(text) : null; } catch { payload = null; }
@@ -290,7 +291,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
 
   // Unpaid: generate the real answer, meter the ACTUAL reported usage, persist it
   // durably and hand back an exact invoice. The answer itself is never returned.
-  async function prepareUnpaid(body, requestHash, base, keyHash) {
+  async function prepareUnpaid(body, requestHash, base, keyHash, generate, allowGeneration) {
     prune();
     if (keyHash) {
       const existing = byKey.get(keyHash, requestHash);
@@ -301,6 +302,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
         return failure(409, 'This Idempotency-Key already produced an answer; reuse its private invoice URL or wait for it to expire', existing.request_id);
       }
     }
+    if (!allowGeneration) return failure(409, 'Cached invoice is unavailable or expired; this request will not generate another answer');
     const pendingKey = keyHash ? `${keyHash}:${requestHash}` : null;
     if (pendingKey && pendingKeys.has(pendingKey)) return failure(409, 'This request is already generating; retry with the same Idempotency-Key; nothing was charged');
     const outstanding = db.prepare("SELECT COUNT(*) AS n FROM postpriced_invoices WHERE state='quoted' AND expires_at>?").get(Date.now()).n;
@@ -314,10 +316,13 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
       let completion;
       let notedFailure = false;
       try {
+        if (generate) completion = await generate(body);
+        else {
         const route = routeForModel(body.model);
         const response = await fetch(route.upstreamUrl, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${route.upstreamKey}` }, body: JSON.stringify(withAnswerableBody({ ...body, stream: false })), redirect: 'error', signal: AbortSignal.timeout((body.model||"").startsWith("devin-") ? 900000 : 180000) });
         if (!response.ok) { const errText = await response.text().catch(() => ''); noteUpstream(body.model, response.status, errText); notedFailure = true; throw new Error('Upstream rejected'); }
         completion = JSON.parse(await response.text());
+        }
         if (completion.error || completion.choices?.length !== 1 || typeof completion.choices[0]?.message?.content !== 'string' || !completion.choices[0].message.content.length) throw new Error('No valid upstream answer');
       } catch {
         if (!notedFailure) noteUpstream(body.model, 502, '');
@@ -424,16 +429,18 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     return success(byToken.get(tokenHash), false);
   }
 
-  async function executePaid({ body: input, paymentHeader, resourceUrl = endpoint, idempotencyKey }) {
+  async function executePaid({ body: input, paymentHeader, resourceUrl = endpoint, idempotencyKey, generate, allowGeneration = true }) {
     let body;
     try {
-      body = validateBody(input, pricedModels);
+      // Only the internal GPU service supplies this callback. HTTP/MCP input cannot select it.
+      if (generate && (typeof generate !== 'function' || input?.model !== ABL_MODEL)) throw new Error('Invalid GPU billing route');
+      body = validateBody(input, generate ? [ABL_MODEL] : pricedModels);
       if (![endpoint, mcpEndpoint].includes(resourceUrl)) throw new Error('Unknown paid resource');
       if (idempotencyKey !== undefined && (typeof idempotencyKey !== 'string' || !IDEMPOTENCY_KEY.test(idempotencyKey))) throw new Error('Idempotency-Key must be 8–128 letters, digits, dots, underscores or hyphens');
     } catch (error) { return failure(400, error.message); }
     const requestHash = hash(JSON.stringify(body));
     const keyHash = idempotencyKey ? hash(idempotencyKey) : null;
-    return paymentHeader ? settlePaid(paymentHeader, requestHash, keyHash) : prepareUnpaid(body, requestHash, resourceUrl, keyHash);
+    return paymentHeader ? settlePaid(paymentHeader, requestHash, keyHash) : prepareUnpaid(body, requestHash, resourceUrl, keyHash, generate, allowGeneration);
   }
 
   const executeFreeExpert = async body => {
@@ -463,9 +470,29 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   app.set('strict routing', true);
   app.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
 
-  // Owner-only disposable GPU. Deliberately excluded from public model tests,
-  // the paid catalog and background credit probes: none may rent a GPU.
+  // GPU requests use the bounded MCP tool or owner-only HTTP path, never public
+  // model tests, the ordinary paid catalog, or background credit probes.
   const abliterated = mountAbliterated(app, { db, internalBearer });
+  const authorizeGpuOwner = token => !!abliterated && bearerTokenMatches(token, internalBearer);
+  const askAbliterated = abliterated ? createExpert({
+    db, modelIds: [ABL_MODEL], background: true, maxRequestsPerDay: 16, mcpEndpoint, endpoint,
+    health: { servable: () => abliterated.status().enabled ? [ABL_MODEL] : [] },
+    executePaid: args => executePaid({ ...args, generate: body => abliterated.generate(body) }),
+    executeFree: async body => {
+      try { return { status: 200, headers: {}, body: await abliterated.generate(body) }; }
+      catch { return failure(503, 'GPU inference failed. Inspect gpu_status; no automatic retry or customer payment.'); }
+    },
+  }) : undefined;
+  const gpuStatus = abliterated ? async (ownerAccess = false) => {
+    const status = await abliterated.progress();
+    return { model: ABL_MODEL, enabled: status.enabled, state: status.state, progress: status.progress,
+      active_requests: status.active_requests, idle_seconds: status.idle_seconds, idle_remaining_seconds: status.idle_remaining_seconds,
+      zero_resources_verified: status.zero_resources_verified, session_deadline: status.session_deadline,
+      max_session_seconds: status.max_session_seconds, max_sessions_per_24h: status.max_sessions_per_24h,
+      sessions_started_last_24h: status.sessions_started_last_24h, max_requests_per_24h: 16,
+      pricing: tariffForModel(ABL_MODEL), payment_flow: 'prepare_answer_then_exact_invoice',
+      ...(ownerAccess ? { last_failure: status.last_failure, error: status.error } : {}) };
+  } : undefined;
 
   // Internal zero-payment inference bypass for our own machines. Registered BEFORE the
   // paid path's 20kb JSON parser so it is never subject to paid-path request limits, and
@@ -553,7 +580,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     const result = await executePaid({ body: req.body, paymentHeader: req.get('PAYMENT-SIGNATURE'), idempotencyKey: req.get('Idempotency-Key') });
     res.status(result.status).set(result.headers).send(result.body);
   });
-  const core = { app, db, version: APP_VERSION, executePaid, askExpert, authorizeExpert, getPaymentRequired, estimateQuote, models, availableModels: () => buildCatalog(health.servable(pricedModels)), mcpEndpoint, modelIds: pricedModels, pricing: { ...TARIFF }, tariffs: modelTariffMap(pricedModels), health, limits, paymentMode: POSTPRICED_MODE, network: BASE_NETWORK, asset: BASE_USDC, facilitatorUrl };
+  const core = { app, db, version: APP_VERSION, executePaid, askExpert, authorizeExpert, askAbliterated, gpuStatus, authorizeGpuOwner, gpuStart: abliterated?.arm, gpuStop: abliterated?.stop, getPaymentRequired, estimateQuote, models, availableModels: () => buildCatalog(health.servable(pricedModels)), mcpEndpoint, modelIds: pricedModels, pricing: { ...TARIFF }, tariffs: modelTariffMap(pricedModels), health, limits, paymentMode: POSTPRICED_MODE, network: BASE_NETWORK, asset: BASE_USDC, facilitatorUrl };
   mountMcp(app, core);
   // The internal credit-health endpoint is only mounted with a bearer, and never on
   // the payment path: it answers no 402, journals nothing and settles nothing.
