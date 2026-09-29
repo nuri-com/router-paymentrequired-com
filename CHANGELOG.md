@@ -1,3 +1,10 @@
+## 2026-09-29 — Deutsche README, Mermaid und gezielter Security-Review
+
+- Die README erklärt Architektur, Codezuordnung, Rollen, Zahlungsablauf, GPU-Zustände und Verifikation ausführlich auf Deutsch. Fünf Mermaid-Diagramme wurden mit Mermaid 11.17.2 syntaktisch geprüft.
+- Drei lokale Gegenproben bestätigen offene Betriebsrisiken: unbezahlte Providerarbeit vor der Rechnungsgrenze, ungecachete öffentliche GPU-Inventurabfragen und JSON-Parsing vor interner Authentifizierung. `scripts/review-security.mjs` reproduziert diese Befunde ohne externe Netzwerkaufrufe; Erfolg bedeutet dort keine Sicherheitsfreigabe.
+- Eine heuristische Prüfung von 113 lokal erreichbaren Commits und 436 Git-Blobs bestätigte keinen produktiven Schlüssel. Die verbliebenen 13 Musterstellen wurden als Test-/Entwicklungswerte eingeordnet. Nicht lokal vorhandene Historie und externe Anhänge sind damit nicht freigegeben.
+- Der Dependency-Audit meldete null bekannte Schwachstellen. Keine Änderung an Laufzeitcode, Produktionsserver, Repository-Sichtbarkeit oder Lizenz; die dokumentierten Risiken sind noch nicht behoben.
+
 ## 2026-09-28 — Remote GPU trial and verifiable runtime — Nuri operator
 
 Application version: `0.3.0`. Observed deployment: `8fd8587736f04ae1567ec4dc0ce53b21e301afd0`.

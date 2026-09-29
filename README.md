@@ -1,261 +1,498 @@
-# Nuri Router
+# Nuri Router – so funktioniert der Dienst
 
-**One question. A stronger LLM. Token access or an exact x402 invoice.**
+**Nuri verbindet einen KI-Client mit einem Modell und wickelt bei Bedarf die Bezahlung ab.**
+Du kannst einen Experten fragen, ein bestimmtes Modell auswählen oder den experimentellen GPU-Dienst verwenden. Dafür ist Pi nicht erforderlich.
 
-[Website](https://router.paymentrequired.com/) · [Available models and prices](https://router.paymentrequired.com/v1/models) · [MCP endpoint](https://router.paymentrequired.com/mcp) · [Agent guide](https://router.paymentrequired.com/llms.txt)
+[Website](https://router.paymentrequired.com/) · [Modellkatalog](https://router.paymentrequired.com/v1/models) · [MCP](https://router.paymentrequired.com/mcp) · [Agent-Anleitung](https://router.paymentrequired.com/llms.txt)
 
-[How it works and where code runs](docs/ARCHITECTURE.md) · [Dated verification](docs/VERIFICATION.md) · [GPU access](docs/ABLITERATED.md)
+**Dokumentations- und Security-Review: 29. September 2026. Anwendungsversion: `0.3.0`.**
+Diese README beschreibt den geprüften Router-Code. Sie ist kein Sicherheitszertifikat und keine Verfügbarkeitsgarantie. Das Repository bleibt bis zur ausdrücklichen Freigabe privat. Es wurde keine Open-Source-Lizenz gewählt.
 
-Application version: **0.3.0**. Documentation reviewed by the Nuri operator on **2026-09-28**.
-For the running source commit, read `/healthz.revision`; do not assume this branch or GitHub `main` is deployed.
-The repository is currently private. Preparing these files does not expose private history or grant an open-source license.
+## In einer Minute
 
-Nuri Router exposes a private model upstream through public MCP and OpenAI-style chat-completions HTTP. Discovery needs no account or API key. Paid answers use **Base USDC, x402 v2 `exact`, and the PayAI facilitator**. Your wallet approves the actual invoice; the router does not hold a customer balance.
+1. **Dein Client stellt eine Frage.** Der Router leitet sie an einen Modellanbieter oder an eine temporäre GPU weiter.
+2. **Mit einem freigegebenen Tester-Key sind Experten- und GPU-Fragen für den Aufrufer kostenlos.** Die Anbieter- beziehungsweise GPU-Kosten trägt trotzdem der Betreiber.
+3. **Ohne diesen Key wird zuerst eine Antwort erzeugt und zurückgehalten.** Deine Wallet erhält eine Rechnung über die tatsächlich gemeldeten Tokens. Erst nach bestätigter Zahlung bekommst du die Antwort.
+4. **Die GPU läuft nicht dauerhaft.** Sie wird bei erlaubten Anfragen gestartet und nach Inaktivität gelöscht. Ein manuelles Off verbietet weitere Starts.
+5. **Du kannst Code und Nachweise prüfen.** Die Quellen sind nach Aufgaben zugeordnet; ein lokaler Prüfer vergleicht 43 Dateien mit einer dokumentierten Beobachtung des laufenden Containers.
 
-> This branch preserves the running service's model IDs, upstream, $1 authorization ceiling, health filtering, internal streaming, and existing invoice hashes. GitHub `main` contains a different deployment with Gateway and Lightning code. Those rails are **not enabled by this runtime**. Do not deploy one branch's configuration onto the other.
+### Direkt zum passenden Abschnitt
 
-## Simplest path: ask an expert
+- [Architektur: Was läuft wo?](#architektur-was-lauft-wo)
+- [Benutzung und Zugriffsrechte](#benutzung-und-zugriffsrechte)
+- [Bezahlung: vom Auftrag bis zur Antwort](#bezahlung-vom-auftrag-bis-zur-antwort)
+- [GPU: Start, Fortschritt und Löschung](#gpu-start-fortschritt-und-loschung)
+- [Security-Review und Veröffentlichung](#security-review-und-veroffentlichung)
 
-Give a small model just one tool:
+<a id="architektur-was-lauft-wo"></a>
+## Architektur: Was läuft wo?
 
-```text
-ask_expert({"question":"Check my solution. Here are the task, code, and error: …"})
+```mermaid
+flowchart TB
+    subgraph Device["Dein Gerät"]
+        Client["MCP- oder HTTP-Client"]
+        Wallet["Optionale Wallet: signiert lokal"]
+    end
+    subgraph VPS["Router-Server: router.paymentrequired.com"]
+        TLS["HTTPS-Front-End"]
+        Router["Node.js-Router im Docker-Container"]
+        Journal[("SQLite: Antworten, Rechnungen, GPU-Zustand")]
+        Gateway["Privates Provider-Gateway: Loopback 8317"]
+    end
+    subgraph External["Externe Dienste"]
+        Providers["Modellanbieter, Kimi, OpenRouter"]
+        Vast["Vast Serverless: Bereitstellung und Routing"]
+        GPU["Temporärer vLLM-Worker mit Modellgewichten"]
+        PayAI["PayAI: Verifikation und Settlement"]
+        Base["Base: USDC-Zahlung"]
+    end
+    Client -->|"HTTPS: Frage oder Status"| TLS
+    TLS --> Router
+    Router <--> Journal
+    Router --> Gateway
+    Gateway --> Providers
+    Router -->|"Direkte Kimi- oder OpenRouter-Route"| Providers
+    Router --> Vast
+    Vast --> GPU
+    Router -->|"Inferenz über Vast-Proxy"| GPU
+    Wallet -->|"Freigegebene Zahlungsautorisierung"| Client
+    Router -->|"Autorisierung prüfen und einlösen"| PayAI
+    PayAI --> Base
 ```
 
-The router chooses the first available configured expert (`claude-opus-5-5`, then `gpt-5.5`). It can switch once after a confirmed unpaid upstream failure, never after issuing an invoice or submitting payment. Responses contain the answer, model, payment mode, actual charge, and private recovery ID. Questions are limited to 32,768 characters and answers request at most 2,048 output tokens.
+### Dein Gerät
 
-**With an access token:** connect to `https://router.paymentrequired.com/mcp/expert` with `Authorization: Bearer …`. This endpoint exposes only `ask_expert`. The token is transport configuration, never a tool argument. The caller is not charged, but provider credits are consumed. An invalid token fails closed; it never triggers paid fallback.
+Hier läuft dein MCP- oder HTTP-Client. Ein MCP-Client ist beispielsweise ein Agent, der Werkzeuge aufrufen kann. **MCP ist das Werkzeugprotokoll, nicht das Modell und nicht die Wallet.**
+
+Ein normaler MCP-Anschluss kann Werkzeuge finden und aufrufen. Er kann nicht automatisch USDC bezahlen. Dafür braucht der Client eine passende Wallet-Integration. Private Wallet-Schlüssel bleiben beim Nutzer und gehören weder in Fragen noch in Werkzeugargumente.
+
+`clients/ask-expert.mjs` ist eine optionale lokale Brücke für `ask_expert`. Sie übernimmt Zahlungsgrenzen, Signaturen und Wiederherstellung. Sie ist **keine allgemeine GPU-Brücke** und implementiert nicht die GPU-Abfragefolge. `clients/abliterated.mjs` ist dagegen ein optionales lokales Werkzeug für den Betreiber. Beide sind für einen direkten Remote-MCP-Anschluss nicht erforderlich.
+
+### Der Router-Server
+
+Die dokumentierte Beobachtung vom 28. September betrifft:
+
+| Bestandteil | Ort und Aufgabe |
+| --- | --- |
+| Öffentliche Adresse | `router.paymentrequired.com`, beobachtete IP `46.225.27.102` |
+| Server | `ubuntu-4gb-nbg1-1` |
+| Router-Prozess | Container `llm-x402-direct`, Anwendung unter `/app`, `server.mjs` |
+| Interner Listener | `127.0.0.1:8404`; davor liegt das HTTPS-Front-End |
+| Konfiguration und Daten | `deployment-direct.json`; persistenter SQLite-Zustand unter `/state` |
+
+Der Host bindet `/opt/llmgateway/x402-direct/state` als `/state` ein. Ein Containerwechsel darf diese Daten nicht ersetzen. In diesem Zustand liegen Zahlungsbelege, gespeicherte Antworten und die Information, ob die GPU ausgeschaltet bleiben muss.
+
+Das vorhandene Provider-Gateway auf `127.0.0.1:8317` ist ein **separater Dienst**. Sein vollständiger Betrieb und die externen Modellanbieter sind nicht Bestandteil dieses Repositorys. Kimi Coding wird über `https://api.kimi.com/coding/v1/chat/completions` direkt angesprochen; optional konfigurierte OpenRouter-Modelle verwenden OpenRouter direkt.
+
+### Die temporäre GPU
+
+Vast stellt den Worker bereit. Dort läuft vLLM, nicht der Zahlungsrouter. Die Modellgewichte werden auf temporären Speicher geladen und sind nicht im Repository enthalten.
+
+| Einstellung | Dokumentierter Wert |
+| --- | --- |
+| Router-Modellname | `abliterated/qwen3.8-27b` |
+| Gewichte | `OBLITERATUS/Qwen3.8-27B-OBLITERATED` |
+| Modellrevision | `a58c3b53b3ce71551eafde2ed5ec8df48e0f4ff8` |
+| GPU-Image | `vastai/vllm:v0.30.0-cuda-13.0` |
+| Temporärer Speicher | 200 GB; kein separat angelegtes dauerhaftes Volume |
+
+Die [Vast-Vorlage](docs/abliterated-vast-template.json) und [GPU-Konfiguration](abliterated.config.json) beschreiben die Startparameter. Modellrevision und Worker-Quellrevision sind festgelegt. Der GPU-Image-Tag ist jedoch **kein unveränderlicher Image-Digest**. Vollständig reproduzierbare GPU-Binaries sind damit nicht bewiesen.
+
+### Nicht mit anderen Diensten verwechseln
+
+`paymentrequired.com` ohne `router.` ist ein anderer Dienst auf `195.201.123.221`. `abliterated.cloud` ist eine separate statische Website, nicht der Inferenzprozess. Ein Router-Release darf diese Dienste nicht ersetzen.
+
+Auch GitHub `main` ist nicht automatisch der Produktionsstand. Dort können andere Zahlungswege und Konfigurationen liegen. **Die ausgewählte Konfiguration aktiviert hier Base USDC, x402 v2 `exact` und PayAI – nicht Gateway oder Lightning.**
+
+## Welche Datei macht was?
+
+### Anfrage, Modell und Bezahlung
+
+| Datei | Verantwortung |
+| --- | --- |
+| [`server.mjs`](server.mjs) | Startet den Dienst und wählt anhand der Konfiguration den Zahlungsmodus. |
+| [`postpriced.mjs`](postpriced.mjs) | Gemeinsamer Kern für Provider-Routing, Rechnungen, Verifikation, Settlement und Antwortfreigabe. |
+| [`mcp.mjs`](mcp.mjs) | MCP-Transport, Werkzeugschemas und aus dem Bearer abgeleitete Rechte. |
+| [`expert.mjs`](expert.mjs) | Expertenauswahl, private Anfrage-IDs, gespeicherte Antworten und asynchrone GPU-Aufträge. |
+| [`metering.mjs`](metering.mjs), [`tariff.mjs`](tariff.mjs) | Lesen Tokenverbrauch und berechnen den veröffentlichten Tarif. |
+
+### Betrieb, Oberfläche und Prüfbarkeit
+
+| Datei | Verantwortung |
+| --- | --- |
+| [`abliterated.mjs`](abliterated.mjs) | GPU-Bereitstellung, aktive Anfragen, Fristen, persistentes Off und Löschprüfung. |
+| [`credit-health.mjs`](credit-health.mjs), [`public-model-tests.mjs`](public-model-tests.mjs) | Anbieterbeobachtungen und ausdrücklich ausgelöste, begrenzte Modelltests. |
+| [`public/`](public/) | Website, Statusanzeige und `llms.txt`; die Website erzeugt beim Laden keine Modellantwort. |
+| [`Dockerfile`](Dockerfile), [`package-lock.json`](package-lock.json) | Containeraufbau und festgelegte Paketversionen. |
+| [`scripts/verify-runtime.mjs`](scripts/verify-runtime.mjs) | Vergleicht lokale Dateien mit den dokumentierten SHA-256-Werten des beobachteten Containers. |
+
+<a id="benutzung-und-zugriffsrechte"></a>
+## Benutzung und Zugriffsrechte
+
+### Zuerst nur nachsehen: keine Inferenz und keine Zahlung
 
 ```sh
-# Set ASK_EXPERT_TOKEN through your host's secret manager, not in chat.
+curl -fsS https://router.paymentrequired.com/healthz
+curl -fsS https://router.paymentrequired.com/v1/models
+```
+
+`/healthz` zeigt Prozess- und Build-Metadaten. Es beweist nicht, dass ein bestimmtes Modell antwortet. `/v1/models` zeigt aktuell angebotene Modelle und deren Preise. Ein leerer Katalog ist kein Anlass, sich einen Modellnamen auszudenken. Historische Modellzahlen sind keine Verfügbarkeitszusage.
+
+### Einen Experten fragen
+
+Der einfache Anschluss lautet `https://router.paymentrequired.com/mcp/expert`. Er zeigt nur ein Werkzeug:
+
+```json
+{"question":"Prüfe meinen Lösungsansatz. Hier sind Aufgabe, Code und Fehlermeldung: …"}
+```
+
+Diese Argumente gehören zum Werkzeug `ask_expert`. Der Router wählt den ersten verfügbaren konfigurierten Experten, standardmäßig `claude-opus-5-5`, danach `gpt-5.5`. Ein bestätigter unbezahlter Providerfehler erlaubt einen Wechsel auf den zweiten Experten. Nach Ausstellung einer Rechnung oder bei unbekanntem Zahlungsstatus wird das abgerechnete Modell nicht gewechselt.
+
+Die Frage darf höchstens 32.768 Zeichen enthalten. Die Modellanfrage fordert höchstens 2.048 Ausgabe-Tokens an. Zugangsdaten gehören nicht in die Frage.
+
+Mit einem vom Betreiber bereitgestellten Tester-Key:
+
+```sh
+# ASK_EXPERT_TOKEN vorher über die Secret-Verwaltung des Clients setzen.
 codex mcp add nuri-expert --url https://router.paymentrequired.com/mcp/expert \
   --bearer-token-env-var ASK_EXPERT_TOKEN
 ```
 
-**For automatic x402 payments:** run the included [stdio bridge](clients/README.md) as `node /absolute/path/to/clients/ask-expert.mjs`. Its owner configures a dedicated wallet and explicit per-call/total spending caps once. The model sees only `question`; the bridge signs, records the request privately, validates receipts, and recovers without paying again. The bridge also supports token access. It returns the answer as plain tool text and reuses the saved answer for an identical question.
+Der Key wird im `Authorization`-Header übermittelt, nicht als Werkzeugargument. Ungültige Keys werden abgelehnt; der Router versucht nicht stillschweigend eine kostenpflichtige Alternative.
 
-A generic MCP connection alone does not add a wallet. Use the bridge or an x402-aware MCP client for paid expert calls. Native clients should retain `request_id`; the bridge manages it automatically. Allow slightly more than 400 seconds for a bridge call.
+Für automatische Zahlungen kann die [Experten-Brücke](clients/README.md) verwendet werden. Sie benötigt eine dedizierte Wallet sowie ausdrückliche Grenzen pro Anfrage und insgesamt. Für einen Brückenaufruf muss der Client etwas mehr als 400 Sekunden erlauben.
 
-## Advanced: explicit model discovery
-
-```sh
-curl -fsS https://router.paymentrequired.com/v1/models
-```
-
-Use an exact `data[].id` from that response. Availability changes with upstream health; a configured model is not necessarily available. Read each model's `payment.pricing`, not a historical model count or a guessed provider name.
-
-### Connect Codex
+### Alle Remote-Werkzeuge sehen
 
 ```sh
 codex mcp add nuri-router --url https://router.paymentrequired.com/mcp
 ```
 
-This connects the **Codex client** to the router's MCP tools. `list_models` and `quote` are free. Paying for `chat` still requires an x402-capable wallet/signing integration; adding the endpoint does not give Codex payment support.
+Das richtet den MCP-Anschluss ein, **keine Wallet**. Für andere Clients gelten dieselbe URL und der Transport **Streamable HTTP**, nicht das alte SSE-Verfahren. Die konkrete Konfigurationssyntax hängt vom Client ab.
 
-The **model ID** `codex-auto-review` is already configured and was advertised by the live service during verification. Use it only while `list_models` includes it. It is a router alias, not a claim about an underlying OpenAI model version. Native `/v1/responses` compatibility is not provided.
+| Werkzeug | Verhalten |
+| --- | --- |
+| `list_models` | Liest den angebotenen Katalog ohne Inferenz. |
+| `quote` | Liefert eine unverbindliche Schätzung, keine zahlbare Rechnung. |
+| `chat` | Fragt ein ausdrücklich gewähltes Modell an; nutzt x402 auch bei vorhandenem Tester-Key. |
+| `ask_expert` | Wählt einen Experten; Tester-Key oder x402. |
+| `ask_abliterated` | Startet beziehungsweise fragt einen GPU-Auftrag ab; Tester-Key oder x402, nur bei freigegebenem GPU-Betrieb. |
 
-For other Streamable HTTP MCP clients:
+`gpu_status` liest den GPU-Zustand. Nur mit dem Owner-Key werden zusätzlich `gpu_start` und `gpu_stop` angeboten. Alle GPU-Werkzeuge sind von der aktivierten GPU-Integration abhängig.
 
-```json
-{
-  "mcpServers": {
-    "nuri-router": {
-      "type": "http",
-      "url": "https://router.paymentrequired.com/mcp"
-    }
-  }
-}
+### Die drei Rollen
+
+```mermaid
+flowchart TD
+    Request["Remote-MCP-Anfrage"] --> Header{"Authorization vorhanden?"}
+    Header -->|"Nein"| Public["Öffentliche Werkzeuge; Inferenz über x402"]
+    Header -->|"Ja"| Valid{"Welcher konfigurierte Key?"}
+    Valid -->|"Ungültig"| Reject["401: kein kostenpflichtiger Fallback"]
+    Valid -->|"Tester-Key"| Tester["ask_expert und ask_abliterated ohne Kundenzahlung"]
+    Valid -->|"Owner-Key"| Owner["Zusätzlich globale GPU-Steuerung"]
+    Public --> Limits["Modellverfügbarkeit, Off und jeweilige Limits gelten"]
+    Tester --> Limits
+    Owner --> Limits
 ```
 
-Client configuration formats vary; select Streamable HTTP, not legacy SSE.
+| Rolle | Erlaubt | Nicht daraus ableiten |
+| --- | --- | --- |
+| Ohne Key | Discovery, Status und Vorbereitung kostenpflichtiger Antworten | Kein kostenloser Zugriff auf zurückgehaltene Antworten; kein globales GPU-Start/Stop. |
+| `EXPERT_BEARER` | Kostenloser Experten- und GPU-Zugang für den Aufrufer | Kein persönliches Kundenkonto, keine individuelle Kostenabrechnung oder Adminrolle. |
+| `INTERNAL_BEARER` | Interne Inferenz und Owner-Steuerung | Diesen Key niemals als gewöhnlichen Tester-Key weitergeben. |
 
-## Payment flow
+Der Tester-Key ist derzeit ein **gemeinsamer Service-Key**. Seine Nutzer sind nicht voneinander getrennte Konten. Fehlt ein eigener `EXPERT_BEARER`, akzeptiert der Expertenzugang den internen Bearer für vertrauenswürdige Betreiber-Clients. Deshalb muss vor der Weitergabe ein **separater, anderer Tester-Key** eingerichtet werden.
 
-This sequence covers ordinary HTTP chat and expert calls. The GPU tool instead
-returns its own recovery ID on the first call; follow its polling flow below.
+Die `confirm_paid: true`- und `confirm_delete: true`-Argumente ersetzen keine menschliche Freigabe im Agent-Client. Ein Modell kann solche Werte selbst setzen. Owner-Werkzeuge sollten nicht einem Agenten mit ungeprüften fremden Anweisungen überlassen werden.
 
-1. Choose an available model and create a private random UUID for `Idempotency-Key` (HTTP) or `request_id` (MCP).
-2. Submit the request without payment. The router generates and retains the answer, meters actual provider usage, and returns an exact invoice. **The buyer is not charged, but this consumes provider compute.**
-3. Have your wallet inspect and sign the returned x402 requirements. Verify network, asset, seller, and amount. Keep the private invoice URL unchanged.
-4. Repeat the identical request with the same recovery key and payment. The router verifies and settles once before returning the retained answer and receipt.
+<a id="bezahlung-vom-auftrag-bis-zur-antwort"></a>
+## Bezahlung: vom Auftrag bis zur Antwort
 
-HTTP carries the invoice in `PAYMENT-REQUIRED`, payment in `PAYMENT-SIGNATURE`, and receipt in `PAYMENT-RESPONSE`. MCP returns the invoice as an `isError` tool result with structured content; submit its payment payload through `params._meta["x402/payment"]`.
+**„Exact-after-answer“ bedeutet: zuerst generieren, dann den genauen Betrag abrechnen, dann die gespeicherte Antwort freigeben.**
 
-Example **unsigned** request; choose a currently available model first:
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Client as Client mit lokaler Wallet
+    participant Router as Router und SQLite-Journal
+    participant Model as Modellanbieter oder GPU
+    participant PayAI as PayAI-Facilitator
+    participant Chain as Base USDC
+    Client->>Router: Anfrage ohne Zahlung, private Anfrage-ID
+    Router->>Model: Inferenz im Auftrag des Betreibers
+    Model-->>Router: Antwort und tatsächlicher Tokenverbrauch
+    Router->>Router: Antwort speichern und Rechnung berechnen
+    Router-->>Client: x402-Rechnung, noch keine Antwort
+    Note over Router,Model: Betreiberkosten sind bereits entstanden
+    Client->>Client: Betrag und Empfänger prüfen, Zahlung freigeben und signieren
+    Client->>Router: Identische Anfrage mit Zahlungsautorisierung
+    Router->>PayAI: Autorisierung verifizieren
+    PayAI-->>Router: Verifikationsergebnis
+    Router->>Router: Rechnung und Nonce dauerhaft reservieren
+    Router->>PayAI: Settlement einmalig anfordern
+    PayAI->>Chain: USDC-Transfer einreichen
+    PayAI-->>Router: Settlement-Ergebnis
+    alt Bestätigter Erfolg und gespeicherter Beleg
+        Router->>Router: Beleg atomar speichern
+        Router-->>Client: Gespeicherte Antwort und Zahlungsbeleg
+    else Ergebnis unbekannt oder Beleg nicht sicher gespeichert
+        Router-->>Client: Zur Abstimmung stoppen, keine neue Zahlung
+    end
+```
+
+Nuri hält kein Kundenguthaben. Für diesen Zahlungsweg ist keine Einzahlung in Circle Gateway nötig. PayAI prüft die Zahlungsautorisierung und wickelt das Settlement ab. Die Wallet muss x402 v2 `exact`, EIP-3009 und Base USDC unterstützen.
+
+### Preise und Transport
+
+- Standardtarif: **1 USDC pro Million Input-Tokens**, **3 USDC pro Million Output-Tokens**, dazu **0,002 USDC pro Antwort**. Modellabhängige Überschreibungen stehen im Katalog.
+- **1 USDC ist die Rechnungsobergrenze, kein Pauschalpreis und kein Limit für Betreiberkosten.** Die Wallet signiert den tatsächlichen Rechnungsbetrag, nicht eine `upto`-Freigabe über den gesamten Höchstbetrag.
+- Unbezahlte Rechnungen verfallen nach **10 Minuten**. Die Betragsprüfung erfolgt erst nach der Modellarbeit. Zu hohe oder nicht zuverlässig messbare Nutzung führt zu einer Ablehnung ohne Kundenzahlung.
+- HTTP verwendet `PAYMENT-REQUIRED`, `PAYMENT-SIGNATURE` und `PAYMENT-RESPONSE`. MCP liefert die Rechnung als `isError`-Werkzeugergebnis mit strukturierten Daten; die Zahlung gehört in `params._meta["x402/payment"]`.
+- Bezahlte Antworten sind gepuffertes JSON. `stream: true` macht daraus keinen öffentlichen Echtzeit-Stream. Interne, authentifizierte Inferenz kann dagegen SSE weiterreichen.
+
+Base-Netzwerk: `eip155:8453`. USDC: `0x833589fcd6edb6e08f4c7c32d4f71b54bda02913`. Vor dem Signieren muss der Client zusätzlich den erwarteten Empfänger, Betrag und Ablauf prüfen. Eine unverbindliche `quote` darf niemals als Zahlungsanforderung signiert werden.
+
+### Wiederholen, ohne erneut zu bezahlen
+
+Normale HTTP-Anfragen verwenden eine private zufällige UUID als `Idempotency-Key`; gewöhnliche MCP-Anfragen verwenden `request_id`. Die GPU vergibt ihre ID selbst beim ersten Aufruf.
+
+Für Wiederherstellung dieselbe ID und denselben Inhalt aufbewahren. Eine erfolgreich bezahlte, gespeicherte Antwort kann ohne neue Inferenz oder Zahlung abgerufen werden. Bei `settlement_unknown` darf der Client keine neue Signatur mit anderer Nonce erstellen. Erst den vorhandenen Vorgang klären. Zahlung und Antwortzustellung sind keine atomare Blockchain-Operation; eine automatische Rückerstattung wird nicht versprochen.
+
+**Wichtige Grenze:** Normale unbezahlte Chat-Anfragen können nach Ablauf und Bereinigung einer Rechnung wieder Modellarbeit auslösen. Sie sind kein kostenloser Status-Poll. Der GPU-Pfad verweigert dagegen erneute Generierung für einen bereits ausgestellten und abgelaufenen Auftrag.
+
+Private Anfrage-IDs und Rechnungs-URLs sind Teil des Zugriffsschutzes. Sie gehören nicht in öffentliche Issues, Screenshots, Analytics oder Logs. Ein öffentlich sichtbarer Blockchain-Beleg allein ist kein Ersatz dafür.
+
+<a id="gpu-start-fortschritt-und-loschung"></a>
+## GPU: Start, Fortschritt und Löschung
+
+### Der konkrete Ablauf im Remote-Client
+
+1. Der Owner erlaubt den Betrieb mit `gpu_start({"confirm_paid":true})`. **Remote bedeutet das nur Scharfschalten; es wird noch keine GPU gemietet.**
+2. Der Nutzer ruft `ask_abliterated({"question":"Was ist 17 mal 23?"})` auf. Beim ersten Aufruf lässt er `request_id` weg.
+3. Der Router gibt sofort einen privaten `request_id` zurück. Der Client fragt denselben Auftrag mit derselben Frage und ID ungefähr alle **15 Sekunden** ab. Ohne ID wäre es ein neuer Auftrag.
+4. Bei fertiger Antwort erhält ein Tester-Key die Antwort direkt. Ein anonymer Aufrufer erhält eine x402-Rechnung und benötigt seine Wallet, um die Antwort freizuschalten.
+5. Danach läuft die Inaktivitätsfrist. Statusabfragen, Rechnungsabfragen und das Abrufen gespeicherter Antworten verlängern sie nicht.
+
+`gpu_status` zeigt Phasen wie Bereitstellung, Image-Download oder Modellladen. Ein Prozentsatz wird nur verwendet, wenn die Provider-Telemetrie ihn liefert; er beschreibt dann beispielsweise den Image-Download, nicht den Gesamtfortschritt. Ein laufender Container ist noch kein Beweis für eine nutzbare Modellantwort.
+
+Der Kaltstart kann **15–30 Minuten dauern oder fehlschlagen**. Das Schließen des Remote-Clients beendet einen bereits angenommenen Hintergrundauftrag nicht. Die lokale CLI hat einen anderen Ablauf: Ihr Start-Befehl legt den Endpoint an und sendet zusätzlich eine feste Antwortprobe.
+
+### Zustände und Löschung
+
+```mermaid
+stateDiagram-v2
+    [*] --> Off
+    Off --> Armed: Owner erlaubt automatische Starts
+    Armed --> Starting: Neue erlaubte Modellanfrage
+    Starting --> Ready: Tatsächliche Antwort erzeugt
+    Ready --> Ready: Weitere erlaubte Inferenz
+    Ready --> Cleanup: 21 Minuten ohne aktive Inferenz
+    Starting --> Cleanup: Fehler, Owner-Off oder Sitzungsfrist
+    Ready --> Cleanup: Fehler, Owner-Off oder Sitzungsfrist
+    Armed --> Cleanup: Owner-Off
+    Cleanup --> Cleanup: Löschung noch unbestätigt oder Providerfehler
+    state NachPruefung <<choice>>
+    Cleanup --> NachPruefung: Entfernung geprüft
+    NachPruefung --> Armed: Automatik weiterhin erlaubt
+    NachPruefung --> Off: Manuelles Off, Fehler oder Sitzungsende
+    note right of Off
+        Normale Anfragen dürfen Off nicht aufheben.
+    end note
+```
+
+**Off heißt nicht „bei Vast pausiert“.** Die Integration löscht Endpoint, zugehörige Worker und deren temporären Speicher. Erst nach den Entfernungskontrollen wird `zero_resources_verified: true` gemeldet. Ein erfolgreich abgesendeter Löschbefehl reicht nicht.
+
+Automatisches Idle-Cleanup lässt den Dienst scharfgeschaltet. Die nächste erlaubte neue Anfrage kann wieder Compute anlegen. Manuelles Off, ein Inferenzfehler oder das Sitzungsende verhindern das, bis der Owner erneut freigibt. Fehler beim Löschen bleiben zunächst `cleanup_pending`; der Router versucht die Bereinigung alle 30 Sekunden erneut.
+
+### Grenzen des GPU-Tests
+
+| Grenze | Wert und Bedeutung |
+| --- | --- |
+| Aktive Anfragen | Höchstens zwei; maximal ein Vast-Worker. |
+| Neue Remote-Fragen | 16 pro rollierenden 24 Stunden, gemeinsam für alle Nutzer; maximal 16 KiB Frage und 2.048 Ausgabe-Tokens. |
+| Neue GPU-Sitzungen | Zwei pro rollierenden 24 Stunden; auch fehlgeschlagene Endpoint-Erstellungsversuche verbrauchen einen Platz. |
+| Sitzungsdauer | 2.700 Sekunden beziehungsweise 45 Minuten ab Endpoint-Erstellungsversuch, nicht erst ab Modellbereitschaft. |
+| Anfrage und Inaktivität | 30 Minuten Anfragefrist; 21 Minuten Inaktivität nach beendeter Inferenz, geprüft im 30-Sekunden-Takt. |
+
+Aktive Anfragen verhindern die **Idle-Löschung**, nicht den Ablauf der **45-Minuten-Sitzung**. Eine Sitzung umfasst Modellladen und anschließenden Betrieb. Native Worker-Neustarts innerhalb dieser Sitzung sind keine separat gezählten Sitzungen.
+
+Diese Grenzen sind **keine providerseitige Dollar-Garantie**. Wenn der Router ausfällt oder Vast die API drosselt, kann sich eine Löschung verzögern. Laden, Inferenz, Wartezeit, temporärer Speicher und Transfer können Kosten verursachen. Das Angebotslimit von 2,50 USD pro GPU-Stunde umfasst nicht automatisch alle Nebenkosten. Der Router-Server wird unabhängig davon weiter bezahlt.
+
+Das Modell steht absichtlich nicht im gewöhnlichen öffentlichen Modellkatalog und nicht hinter dessen Testknöpfen. Öffentliche Health-Probes dürfen es nicht starten. Der explizite GPU-MCP-Aufruf und die autorisierte interne Inferenz sind eigene Zugangswege.
+
+## API, Status und Betreiberzugang
+
+### Öffentliche HTTP-Schnittstellen
+
+| Endpoint | Zweck |
+| --- | --- |
+| `GET /healthz` | Prozess- und Build-Metadaten, keine Inferenz. |
+| `GET /v1/models` | Angebotene Modelle mit Preisen und Verfügbarkeitsbeobachtungen. |
+| `GET /v1/model-tests` | Status aller konfigurierten Einträge, auch nicht verfügbarer und Token-only-Modelle. |
+| `POST /v1/chat/completions` | Gewöhnliche Inferenz mit exakter Rechnung nach Generierung. |
+| `POST /v1/model-tests` | Expliziter begrenzter Modelltest; verbraucht Betreiberressourcen. |
+
+`POST /mcp` und `POST /mcp/expert` sind die Remote-Werkzeuganschlüsse. Der Transport ist stateless und verwendet JSON-Antworten. `GET /llms.txt` liefert eine kurze Agent-Anleitung; die dort beschriebene Wallet-Unterstützung muss im Client vorhanden sein.
+
+Die Website liest Statusdaten ungefähr alle 30 Sekunden, wenn sie sichtbar ist. Seitenaufrufe erzeugen keine Modellantwort. Nur der ausdrückliche Testknopf sendet `Reply with exactly OK.` mit höchstens 64 Ausgabe-Tokens und 20 Sekunden Timeout. Dafür gelten gemeinsam 20 neue Tests pro rollierender Stunde, zwei parallele Tests und 60 Sekunden Ergebniscache.
+
+Unbekannte Reset-Zeitpunkte bleiben unbekannt. Eine abgelaufene Sperrfrist ist kein Beweis dafür, dass ein Modell wieder funktioniert. Modellnamen wie `codex-auto-review` sind Router-Aliase, keine Garantie für eine bestimmte dahinterliegende Modellversion. Native `/v1/responses`-Kompatibilität wird nicht angeboten.
+
+### Nur mit Owner-Bearer
+
+| Endpoint | Zweck |
+| --- | --- |
+| `/v1/internal/models` | Interner Katalog einschließlich optionaler GPU. |
+| `/v1/internal/chat/completions` | Interne Provider-Inferenz, gegebenenfalls mit SSE; keine Router-Zahlung. |
+| `/internal/health/credits` | Gecachte Providerbeobachtungen; `?probe=1` erzeugt dagegen echte Modellarbeit. |
+| `/internal/abliterated` | Owner-GPU-Zustand und Diagnose; `?progress=1` liest Provider-Telemetrie. |
+| `/internal/abliterated/start` und `/internal/abliterated/stop` | Endpoint-Start beziehungsweise persistentes Off und Löschung. |
+
+Die [GPU-Kontrollseite](https://router.paymentrequired.com/abliterated/) benötigt den Owner-Bearer. Provider-Schlüssel wie `UPSTREAM_KEY`, `KIMI_API_KEY`, `OPENROUTER_KEY` und `ABLITERATED_VAST_KEY` bleiben serverseitig. `EXPERT_BEARER` und `INTERNAL_BEARER` dienen unterschiedlichen Zugriffsrollen.
+
+## Daten, Vertrauen und Speicherung
+
+Fragen gehen an den gewählten Anbieter beziehungsweise GPU-Worker. **Nuri ist kein Ende-zu-Ende-verschlüsselter Kanal gegenüber dem Modellanbieter.** Der Router verarbeitet Antworten und speichert für Zahlung und Wiederherstellung Antworttext, Tokenverbrauch und Rechnungszustand in SQLite. Freie Expertenantworten und private Anfrage-IDs können ebenfalls dort gespeichert werden.
+
+Abgeschlossene Datensätze werden derzeit nicht automatisch gelöscht. Dateirechte sind keine Verschlüsselung im Ruhezustand. Deshalb müssen Datenbank, Backups und lokale Client-Journale privat bleiben. Eine Sicherung mit echten Kundendaten ist kein Beispiel-Datensatz für ein öffentliches Repository.
+
+Zahlungszustände und Belege werden dauerhaft festgehalten, bevor beziehungsweise nachdem externe Effekte auftreten. Unbekannte Settlement-Ergebnisse werden nicht automatisch erneut bezahlt. Diese Regeln setzen für Inferenz- und Lifecycle-Koordination **einen Router-Prozess** voraus. Zusätzliche Replikate sind ohne verteilte Koordination nicht abgesichert.
+
+Modellantworten sind untrusted input. Sie dürfen im Agent-Client nicht automatisch Befehle, Zahlungen oder Owner-Aktionen autorisieren. Die Router-Anwendung selbst führt zurückgegebene Tool-Calls nicht als beliebigen Programmcode aus.
+
+<a id="security-review-und-veroffentlichung"></a>
+## Security-Review und Veröffentlichung
+
+### Kurzurteil
+
+**Offener Quellcode ist grundsätzlich möglich. Den vorhandenen öffentlichen Betrieb würde ich aber nicht als ausreichend gehärtet freigeben.** Es gibt konkrete Kosten- und Verfügbarkeitsrisiken. Sie existieren schon ohne Veröffentlichung; lesbarer Code macht sie leichter nachvollziehbar, behebt sie aber nicht.
+
+Der Review vom **29. September 2026** ist eine gezielte lokale Codeprüfung mit isolierten Fixtures, kein vollständiger Penetrationstest. Es wurden dafür keine Produktionsanfragen, GPU-Starts oder Zahlungen ausgelöst. Die folgenden Probleme sind **dokumentiert, nicht behoben**. Laufzeitcode und Server wurden in diesem Dokumentationsschritt nicht verändert.
+
+### Drei konkrete technische Befunde
+
+#### 1. Hoch: Unbezahlte Inferenz kann Betreiberbudgets verbrauchen
+
+**Beleg:** [`prepareUnpaid`](postpriced.mjs#L291-L348) ruft zuerst den Provider auf und prüft erst danach die Rechnungsobergrenze. [`validateBody`](server.mjs#L47-L55) erzwingt für gewöhnliches HTTP-Chat keine eigene Ausgabe-Token-Obergrenze. Zwei gleichzeitige Generierungen und acht offene Rechnungen begrenzen die Belegung, nicht den Gesamtverbrauch über Zeit.
+
+Ein Kunde kann eine Antwort vorbereiten lassen und die Rechnung nie bezahlen. Bei Nutzung oberhalb der Rechnungsobergrenze entstehen sogar Providerarbeit und anschließend eine Ablehnung ohne offene Rechnung. **Die 1-USDC-Grenze schützt daher nicht das Betreiberkonto.**
+
+Lokale Gegenprobe: Zwei unbezahlte Fixture-Anfragen oberhalb dieser Grenze führten zu **zwei Generierungen, null Rechnungen und null Facilitator-Aufrufen**. Kein echter Anbieter wurde kontaktiert.
+
+**Vor größerem öffentlichen Betrieb:** Ein dauerhaftes Betreiberbudget vor der Inferenz reservieren, klare Eingabe-/Ausgabegrenzen anwenden und anonyme Nutzung begrenzen beziehungsweise an eine vorab geprüfte Zahlungsberechtigung binden. Verfügbarkeit erst nach der Generierung zu prüfen oder nur Rechnungen zu zählen genügt nicht. Solche Änderungen betreffen den Produktvertrag und benötigen eine ausdrückliche Entscheidung.
+
+Der GPU-Pfad hat zusätzliche Tages- und Sitzungsgrenzen. Auch dort kann anonyme Nutzung das gemeinsame Kontingent verbrauchen und zahlungswillige Nutzer aussperren.
+
+#### 2. Hoch: Öffentlicher GPU-Status belastet die Steuerungs-API
+
+**Beleg:** Öffentliches `gpu_status` in [`mcp.mjs`](mcp.mjs#L197-L219) ruft `gpuStatus` auf. Dieses führt in [`postpriced.mjs`](postpriced.mjs#L489-L499) zu [`progress`](abliterated.mjs#L190-L208). Bei vorhandenem Endpoint liest jeder Aufruf die Vast-Worker-Inventur; ein serverseitiger Statuscache oder eine Zusammenführung paralleler Abfragen fehlt dort.
+
+Lokale Gegenprobe: **20 parallele Statusabfragen erzeugten 20 Provider-Inventuraufrufe.** Das startet keine GPU, ist aber nicht wirkungslos. Viele Aufrufe können Providerlimits belasten. Dieselbe Steuerungs-API wird für Löschkontrollen benötigt; Drosselung kann deshalb das Beenden kostenpflichtiger Ressourcen verzögern.
+
+Im Live-Test vom 28. September trat beim Löschen tatsächlich HTTP 429 auf. **Die Ursache dieses 429 ist nicht nachgewiesen; es ist kein Beleg für einen Angriff.**
+
+**Abhilfe:** Status kurz cachen, parallele Inventurabfragen zusammenführen und öffentliche Abfrageraten begrenzen. Cleanup benötigt einen unabhängigen, überwachten Sicherheitsweg und ausreichende API-Kapazität.
+
+#### 3. Hoch: Große JSON-Bodies werden vor Zugangskontrollen verarbeitet
+
+**Beleg:** [`postpriced.mjs`](postpriced.mjs#L500-L508) parst interne JSON-Anfragen vor der Bearer-Prüfung. Der allgemeine Parser für öffentliche Chat- und MCP-Anfragen erlaubt ebenfalls `100mb`, ungefähr 100 MiB ([Quelle](postpriced.mjs#L574-L585)). Die kleinere `/mcp/expert`-Grenze von 256 KiB schützt nicht den allgemeinen `/mcp`-Pfad.
+
+Dadurch kann bereits eine nicht autorisierte oder später abgelehnte Anfrage CPU und Speicher für das Parsing beanspruchen. Eine kleine lokale Gegenprobe mit fehlendem Bearer und ungültigem JSON erhielt **400 vom Parser vor einer möglichen 401-Zugangsablehnung**. Es wurde kein Lasttest durchgeführt und kein produktiver Ausfall provoziert.
+
+**Abhilfe:** Interne Authentifizierung vor Body-Parsing, kleinere pfadspezifische Limits und vorgeschaltete Mengen-/Verbindungsgrenzen. Die tatsächlich eingesetzte Proxy-Konfiguration wurde in diesem lokalen Review nicht neu überprüft; ihre möglichen Schutzmaßnahmen sind hier nicht belegt.
+
+### Die drei Befunde lokal nachvollziehen
+
+Nach Installation der festgelegten Abhängigkeiten lässt sich die Gegenprobe ohne Produktionszugang ausführen:
 
 ```sh
-REQUEST_ID="$(node -e 'console.log(crypto.randomUUID())')"
-curl -i https://router.paymentrequired.com/v1/chat/completions \
-  -H 'Content-Type: application/json' \
-  -H "Idempotency-Key: $REQUEST_ID" \
-  -d '{"model":"codex-auto-review","messages":[{"role":"user","content":"Explain a safe retry in one sentence."}],"max_tokens":64}'
+node scripts/review-security.mjs
 ```
 
-Expected: HTTP `402`, not an answer. Do not paste a real invoice token, payment, recovery key, or prompt into a public issue.
+Das Skript verwendet eine lokale HTTP-Fixture, eine In-Memory-Datenbank und einen Fake-Facilitator. Netzwerkziele außerhalb von `127.0.0.1` werden abgewiesen; die GPU-Inventur ist eine lokale Funktion. Die Ausgabe enthält `known_risks_reproduced` und `security_clearance: false`. **Exit-Code 0 bedeutet hier: Die beschriebenen Risiken wurden reproduziert – nicht: Die Anwendung ist sicher.** Nach einer Behebung muss die Gegenprobe entsprechend neu bewertet werden.
 
-### Prices and recovery
+### Weitere relevante Grenzen
 
-- Model-level tariffs are published in `/v1/models`. The default tariff is **1 USDC/M input tokens + 3 USDC/M output tokens + 0.002 USDC per answer**. Per-model overrides are supported.
-- **1 USDC is the maximum invoice allowed by this deployment, not a flat price.** The wallet signs the exact invoice amount. Over-ceiling usage is refused without settlement.
-- Unpaid x402 invoices expire after **10 minutes**. Completed answers can be recovered using the same body and private recovery key, without a new payment. Recovery is supported for at least 24 hours; this runtime does not automatically purge completed journal rows.
-- Identical concurrent keyed generations are refused with `409` until the first finishes. Retry with the same body/key. Competing payment nonces cannot both claim one invoice.
-- On `settlement_unknown`, retain the request ID and original payment for reconciliation. **Do not sign a fresh payment.** There is no automatic refund or atomic pay-and-deliver guarantee.
+- **Gemeinsame Keys und Agent-Rechte:** Ein gestohlener Tester-Key erlaubt Ressourcenverbrauch im erlaubten Umfang. Es gibt keine Einzelkonten oder individuellen Widerruf. Ein Owner-Key erlaubt zusätzlich globale Aktionen. Getrennte Keys, Rotation und echte Freigaberegeln im Agent-Client sind notwendig.
+- **Daten und Logs:** Antworten, Rechnungen und Wiederherstellungsdaten werden gespeichert. Eine geregelte Aufbewahrung, private Backups und Log-Redaktion fehlen als vollständiger überprüfter Betriebsnachweis. Auch `PAYMENT-SIGNATURE`, private Rechnungs-URLs und `Idempotency-Key` dürfen nicht in öffentlichen Proxy-Logs landen.
+- **GPU-Abhängigkeiten:** Ein Routerausfall, eine Providerdrosselung oder ein veränderter Image-Tag kann Kosten beziehungsweise anderes Verhalten verursachen. Providerseitige Limits, unabhängige Löschkontrolle und unveränderliche Image-Digests würden diese Risiken verringern.
+- **Ein Prozess und abhängige Dienste:** In-Memory-Sperren sind keine verteilten Sperren. Provider-Gateway, Facilitator, Wallet-Client und Modellruntime bleiben zusätzliche Vertrauensgrenzen, die dieser Review nicht vollständig abdeckt.
+- **Modell- und Anbieterrechte:** Die Veröffentlichung des Router-Codes erteilt keine Rechte an Modellgewichten oder fremden APIs. Ob ein Abonnement weiterverkauft werden darf, ist eine gesonderte Vertrags-/Lizenzprüfung, kein Ergebnis eines bestandenen Tests.
 
-## Public API
+### Wurden Zugangsdaten im Repository gefunden?
 
-| Endpoint | Purpose |
+**In den vorgenommenen Prüfungen wurde kein produktiver Schlüssel bestätigt. Das ist keine Garantie, dass die gesamte Historie geheimnisfrei ist.**
+
+| Prüfung | Ergebnis und Grenze |
 | --- | --- |
-| `GET /v1/models` | Health-filtered model IDs, per-model prices, payment metadata |
-| `GET /healthz` | Process/build metadata; not a guarantee every provider is available |
-| `GET /v1/model-tests` | All configured paid and token-only models, prices where published, sanitized status and reset timestamps |
-| `POST /v1/model-tests` | Fixed mini-test; send only `{"model":"MODEL_ID"}`. Free for visitors; consumes operator provider credits |
-| `POST /v1/chat/completions` | Buffered JSON answer with exact-after-answer x402 billing |
-| `POST /mcp` | Stateless Streamable HTTP MCP with JSON responses |
-| `POST /mcp/expert` | Only `ask_expert`: automatic model choice, token access or native x402 |
-| `GET /llms.txt` | Short integration guide |
+| Frühere Prüfung des vorbereiteten Exports gegen konfigurierte Runtime-Secrets | 63 Dateien, keine Treffer; dokumentierter Stand vom 28. September. |
+| Lokale Git-Heuristik vom 29. September | 113 erreichbare Commits, 436 Blob-Objekte; Musterprüfung und Abgleich mit dem lokalen Owner-Key. |
+| Prüfung der Verdachtsstellen | 13 verbliebene Musterstellen waren Testwerte beziehungsweise ein Entwicklungs-Default; kein Produktiv-Secret bestätigt. |
+| Dependency-Audit | `npm audit --omit=dev` meldete am 29. September null bekannte Schwachstellen. Unbekannte Lücken sind damit nicht ausgeschlossen. |
+| Nicht vollständig geprüft | Nicht lokal vorhandene Git-Refs, GitHub-Anhänge, CI-Logs, Releases, externe Backups, fremde Dienste und sämtliche denkbaren Secret-Formate. |
 
-MCP tools:
+Öffentliche Domains, IP-Adressen, Modellnamen, Commit-IDs und SHA-256-Digests sind keine Zugangsschlüssel. Sie beschreiben aber die Infrastruktur. Wer diese Details nicht offenlegen möchte, muss eine Veröffentlichungsversion entsprechend gestalten, ohne falsche Aussagen über den tatsächlichen Betrieb zu machen.
 
-| Tool | Behavior |
-| --- | --- |
-| `ask_expert` | One required `question`; automatic expert selection. Token access or x402, with optional private UUIDv4 `request_id` |
-| `list_models` | Free current discovery; an empty list means no fresh availability evidence |
-| `quote` | Free **non-payable** estimate for a currently available model; no inference |
-| `chat` | Text messages, explicit model, optional `max_tokens` and private `request_id`; invoice followed by paid answer |
-| `ask_abliterated` | Optional GPU integration: submit one question, then poll the returned private ID; token access or x402 |
-| `gpu_status` | Passive GPU phases, rates, limits and verified deletion; no inference |
-| `gpu_start`, `gpu_stop` | Owner-authenticated connections only; arm operation or disable and delete shared compute |
+### Was nicht veröffentlicht werden darf
 
-The paid HTTP path preserves supported upstream fields, while MCP is text-only. Provider capabilities differ: accepting HTTP fields does not guarantee every model supports images or tools. Paid responses are buffered JSON; `stream:true` does not enable paid SSE. HTTP JSON parsing is capped at 100 MB; models retain their own context/output limits. Two concurrent unpaid generations and eight outstanding unexpired quotes bound admission, not total provider spending.
+Keine `.env`-Dateien, API-/Wallet-Schlüssel, SQLite-Datenbanken, Kundeninhalte, privaten Rechnungs-URLs oder Roh-Ausgaben von `docker inspect` veröffentlichen. Auch alte Commit-Versionen, Branches, Tags und Anhänge gehören zur Prüfung.
 
-## Internal operations
+**`.gitattributes` schützt nur entsprechend erzeugte Archive.** Das `export-ignore` für `docs/archive/` entfernt private historische Notizen aus `git archive`-Snapshots. Es entfernt sie **nicht** aus dem Git-Repository oder dessen Historie. Das bestehende Repository einfach auf öffentlich umzuschalten würde diesen Schutz umgehen.
 
-These routes exist only when `INTERNAL_BEARER` is configured and require that bearer:
+Der vorgeschlagene Weg ist daher ein separat geprüfter Quellcode-Snapshot ohne private Git-Historie. Vor einer tatsächlichen Veröffentlichung müssen Inhalt und Lizenz ausdrücklich freigegeben werden. Falls dabei ein echter Schlüssel gefunden wird: zuerst sperren beziehungsweise rotieren, danach veröffentlichte Kopien bereinigen. Nur das Löschen einer aktuellen Datei reicht nicht.
 
-- `/v1/internal/models`: health-filtered internal catalog.
-- `/v1/internal/chat/completions`: upstream passthrough, including realtime SSE; no router payment. This is **not public free inference** and can consume provider credits.
-- `/internal/health/credits`: cached provider health. `?probe=1` performs inference; do not treat it as a read-only check.
+## Selbst prüfen: Welche Quellen entsprechen dem Betrieb?
 
-Internal streaming, model shaping, optional OpenRouter free-model routing, and immediate quota feedback are preserved. Private credentials never belong in the public config, repository, screenshots, or logs.
+```mermaid
+flowchart LR
+    Runtime["Beobachteter Container"] -->|"Operator erfasst Dateien"| Record["Datierter Bericht: Revision und SHA-256-Werte"]
+    Snapshot["Lokaler Quellcode-Snapshot"] --> Checker["verify-runtime.mjs"]
+    Record --> Checker
+    Checker --> Result["Übereinstimmung oder benannte Abweichung"]
+    Health["Öffentliches healthz"] --> Identity["Vom Betreiber gemeldete Build-Identität"]
+    Identity -.->|"Mit Beobachtung vergleichen"| Record
+```
 
-### Kimi Coding
+Die [Beobachtung vom 28. September](docs/runtime-observation-2026-09-28.json) nennt Runtime-Commit `8fd8587736f04ae1567ec4dc0ce53b21e301afd0`. Damals wurden 43 Dateien im laufenden Container bytegenau mit diesem Commit verglichen. Die Dokumentationsänderungen ersetzen diese Laufzeitdateien nicht.
 
-The configured IDs `k3`, `k3-256k`, `kimi-for-coding`, and `kimi-for-coding-highspeed` use Kimi Coding's native OpenAI-compatible endpoint directly. Inject the existing coding-subscription API key as `KIMI_API_KEY` through the server's secret configuration; never commit it. Startup refuses these IDs without a valid key. No OAuth session or refresh token needs to be copied to the server, and the loopback CPA configuration is unchanged.
+**Das ist Operator-Evidenz, keine unabhängige Remote Attestation.** Ein Betreiber kann falsche Metadaten liefern; der Prüfer beweist nicht, was ein fremder Server zu einem späteren Zeitpunkt wirklich ausführt. Abhängigkeiten, Provider-Binaries und Secret-Werte werden damit ebenfalls nicht attestiert.
 
-The same provider route serves paid chat, internal token access (including SSE), expert calls when Kimi is configured in `expertModelIds`, health probes, and public mini-tests. The default expert order remains unchanged. Prices and the 1-USDC ceiling remain the router's published tariffs, not a claim about Kimi's own pricing. Kimi consumes the operator's subscription allowance; unavailable models remain visible in the status table and unknown resets stay unknown.
+### Lokale, kostenlose Prüfungen
 
-## On-demand Abliterated GPU trial
-
-[Remote MCP, owner controls, progress and shutdown](docs/ABLITERATED.md).
-This is a bounded trial, not a reliable always-available model or a public SLA.
-
-Connect to `/mcp`; no Pi or local GPU CLI is required. Call
-`ask_abliterated({"question":"What is 17 times 23?"})` once, retain its private
-`request_id`, and repeat the identical question with that ID every 15 seconds.
-`gpu_status` reports startup phases. Cold startup can take 15–30 minutes or fail.
-A valid tester key avoids a customer charge; anonymous callers receive an x402
-invoice after generation. A wallet integration is still required to pay it.
-
-Only the owner can enable automatic operation or stop shared compute. The remote
-`gpu_start` arms operation without renting; the first accepted question starts it.
-The local CLI's Start also submits a response probe. Do not share the owner key.
-Off is intentional after bounded tests; inspect status rather than assuming the
-model is available.
-
-The optional [GPU control page](https://router.paymentrequired.com/abliterated/)
-uses the existing internal router bearer, kept only in browser memory. Set
-`ABLITERATED_CONFIG=./abliterated.config.json` and inject
-`ABLITERATED_VAST_KEY` server-side to enable this integration.
-
-- Model: `abliterated/qwen3.8-27b`, through remote `ask_abliterated` or the owner's `/v1/internal/chat/completions`.
-- **Start** permits authorized on-demand inference and creates the Vast
-  Serverless endpoint/workergroup. Provisioning and loading can take minutes.
-- **Off** persists a restart prohibition, aborts active requests, and deletes
-  this endpoint and its workers, including their temporary model storage.
-  Off is confirmed only after removal checks. Failed cleanup remains visible
-  and is retried every 30 seconds; do not assume zero costs while it is pending.
-- After 21 idle minutes with no active router requests, the endpoint is deleted.
-  Auto mode remains armed; the next authorized inference recreates it. Vast
-  also has zero load/cold-worker floors and a one-worker maximum as a fallback.
-- Public health, public model tests, ordinary paid chat and background credit
-  probes cannot start this model. Only the explicit GPU tool and authorized
-  internal inference can. It is excluded from the ordinary public model catalog.
-- Trial limits: two simultaneous requests, 16 new remote questions per rolling
-  24 hours, two GPU sessions per rolling 24 hours and 45 minutes per session.
-  The session deadline can abort active work and requires owner re-enablement.
-  Router downtime or provider failures can delay cleanup; these are not dollar caps.
-
-The operator pays Vast even when an anonymous caller never pays its invoice.
-GPU loading and the idle grace period cost money. The current template limits
-matching GPU offers to $2.50/hour before separate disk, transfer and tax charges.
-Pi's token-cost display is not GPU billing. No standalone volume is created.
-The existing router server remains separately billed even when the GPU is off.
-Do not use disposable workers to store unique work. Model/runtime compatibility
-and final removal must be verified with a bounded real session before claiming
-end-to-end readiness.
-
-The implementation reuses native Vast Serverless rather than the old SSH wake
-script. `abliterated_state` is separate from payment tables. Keep this router
-single-process; its lifecycle serialization is not a distributed lock.
-
-## Live status and public model tests
-
-The website refreshes read-only status metadata every 30 seconds while visible. The table includes unavailable models, last observation time, reset time and remaining time when reported. Unknown resets remain unknown; reaching a reset time does not turn a model green until a new healthy observation arrives. Failed refreshes mark retained data unconfirmed. Token-only models appear in the table, but their public mini-test button is disabled.
-
-Status refresh does not run inference. Existing operator/background probes supply the observations. Configured model IDs are authoritative: never invent a Kimi alias or reset time from another deployment's model list.
-
-The website's **Test selected model** button sends only `Reply with exactly OK.` with a 64-token limit and a 20-second timeout. It does not connect a wallet, issue an invoice, or charge a customer. Empty responses are not successful text answers; a failed tiny test is not proof that a larger request cannot work.
-
-Public checks share a durable limit of **20 new tests per rolling hour**, two simultaneous tests, and a **60-second result cache**. Cached results show their original timestamp and duration. Repeated clicks cannot change the prompt or token budget. Operator/background probes have their existing separate limits. Page loading performs no inference.
-
-## Develop and verify
-
-Use Node **22.22.3** (or a compatible newer version). Dependencies are pinned in `package-lock.json`.
-Run checks in a local checkout without production credentials, never inside the live router container.
+Node **22.22.3** oder eine kompatible neuere Version verwenden. In einem lokalen Checkout ohne Produktionszugangsdaten arbeiten. **Nicht im laufenden Produktionscontainer testen.**
 
 ```sh
 npm ci --ignore-scripts
 npm test
-npm run test:inspector
+node --test scripts/verify-runtime.test.mjs
 node scripts/verify-runtime.mjs
+npm audit --omit=dev
 ```
 
-The runtime verifier compares 43 files with the [dated container observation](docs/runtime-observation-2026-09-28.json), without network access. A matching hash is operator-published evidence, not remote attestation. See [verification limits and live results](docs/VERIFICATION.md).
+Die Anwendungssuite enthält 209 Tests mit lokalen Provider-/Facilitator-Fixtures und ungedeckten Testsignern. Der zusätzliche Verifier-Test prüft auch manipulierte Digests und unerlaubte Pfade. `verify-runtime.mjs` benötigt kein Netzwerk und startet kein Modell.
 
-`npm test` uses local fixtures. `test:inspector` runs the official **MCP Inspector 2.8.0** against loopback fixtures: initialization, strict schemas, discovery, Codex quote, unpaid challenge, fixture payment, free recovery, and invalid input. It downloads the pinned Inspector via `npx` if needed. No real wallet or settlement is used.
+Optional: `npm run test:inspector` prüft das MCP-Protokoll mit dem offiziellen, festgelegten Inspector gegen Loopback-Fixtures. Falls nötig lädt `npx` den Inspector herunter; eine echte Wallet-Zahlung erfolgt dabei nicht. Die lokale Oberfläche kann mit `node scripts/preview.mjs` betrachtet werden. Sie liest Produktionsmetadaten, verweigert aber Modelltest-POSTs.
 
-Preview the Solarized layout with real production metadata, without inference or payment:
+### Was der Live-Test tatsächlich bewiesen hat
 
-```sh
-node scripts/preview.mjs
-# Open http://127.0.0.1:8405 — read-only production status, never simulated.
-# Public model-test POSTs are disabled in this local preview.
-```
+[Ergebnis vom 28. September](docs/abliterated-remote-verification-2026-09-28.json):
 
-Free live Inspector check:
+- Remote MCP startete eine echte GPU-Sitzung und gab währenddessen einen abfragbaren Auftrag zurück.
+- Nach ungefähr 22 Minuten entstand eine x402-Rechnung über **0,002041 USDC**. Die Antwort blieb zurückgehalten. Diese Rechnung wurde **nicht bezahlt**.
+- Ein separater Tester-Key erhielt auf „17 mal 23“ die Antwort **391**, ohne Kundenzahlung. Gespeicherte Wiederholung funktionierte.
+- Der erste Stop scheiterte an einem Provider-429. Anschließende Bereinigung erreichte Off; unabhängige Inventur bestätigte null Instanzen, Endpoints und Workergroups.
+- **Nicht bewiesen:** vollständige 21-Minuten-Idle-Löschung im Livebetrieb, echte Kundenzahlung für diesen GPU-Pfad, verlässliche wiederholte Kaltstarts und eine Pi-Tool-Rundreise.
 
-```sh
-npx @modelcontextprotocol/inspector@2.8.0 --cli \
-  https://router.paymentrequired.com/mcp --transport http \
-  --stored-auth-only --method tools/list --strict --format json
-```
+Der frühere [private Streaming-Test](docs/abliterated-chat-verification-2026-09-27.json) ist zusätzliche, anders abgegrenzte Evidenz. Historische Nachweise dürfen nicht zu einer unbewiesenen Gesamtfreigabe zusammengefasst werden.
 
-For the Inspector web UI, run `npx @modelcontextprotocol/inspector@2.8.0`, choose Streamable HTTP, and connect to the MCP URL. Calling `chat` consumes inference; do not attach a funded signer without explicit spending approval.
+## Betrieb und Änderungen
 
-To start the actual router, supply `UPSTREAM_KEY` through your runtime secret store and select the correct public config:
+Das produktive Startkommando verwendet `CONFIG_FILE=./deployment-direct.json`; Provider- und Owner-Zugangsdaten werden außerhalb des Repositorys injiziert. Relevante Variablennamen sind `DB_PATH`, `BUILD_SHA`, `BUILT_AT`, `BUILT_BY`, `UPSTREAM_KEY`, `INTERNAL_BEARER`, `EXPERT_BEARER`, `KIMI_API_KEY`, `OPENROUTER_KEY`, `ABLITERATED_CONFIG` und `ABLITERATED_VAST_KEY`.
 
-```sh
-CONFIG_FILE=./deployment-direct.json node server.mjs
-```
+Hintergrund-Probes sind über `CREDIT_PROBE_INTERVAL_MS` ausdrücklich aktivierbar und verbrauchen Providerressourcen. Weder ein Startkommando noch ein GPU-Live-Test ist ein kostenloser Dokumentationscheck. `clients/check-gpu-live.mjs` darf nur mit gesonderter Ausgabenfreigabe verwendet werden.
 
-Additional environment names: `DB_PATH`, `BUILD_SHA`, `BUILT_AT`, `BUILT_BY`, `INTERNAL_BEARER`, `EXPERT_BEARER`, `PROBE_TIMEOUT_MS`, `CREDIT_PROBE_INTERVAL_MS`, `OPENROUTER_KEY`. Background probing is opt-in and uses provider compute. Without fresh health evidence the public catalog starts empty.
+Vor jedem Deployment: Zielserver und DNS prüfen, aktuellen Build identifizieren, Zahlungsjournal sichern und ungeklärte/aktive Vorgänge beachten. State-Mount, Secrets, Modellkonfiguration und Rollback-Container erhalten. Ein Rollback des Programms darf nicht einfach eine alte Zahlungsdatenbank über neuere Zahlungen schreiben.
 
-The owner can set a separate `EXPERT_BEARER` for non-admin expert and GPU token access. If omitted, the existing internal bearer is accepted for trusted operator clients. Do not distribute the broader internal bearer to untrusted clients. Configure one or two `expertModelIds` in the deployment JSON. The additive `expert_requests` table pins model selection and stores free-answer recovery; existing payment hashes/tables remain unchanged.
+**Diese README-Änderung ist keine öffentliche Veröffentlichung und kein Server-Deployment.** Die technischen Security-Befunde benötigen einen eigenen Fix- und Testschritt vor einer breiteren Betriebsfreigabe.
 
-## Deployment boundary
-
-The observed router host is **`ubuntu-4gb-nbg1-1` / `46.225.27.102`**, container `llm-x402-direct`, loopback port `8404`, upstream loopback `8317`. The root `paymentrequired.com` service is a different machine. Never replace its services as part of a router release.
-
-Before deployment: confirm DNS and the current image, back up the SQLite journal, check in-flight/uncertain payments, retain a rollback image, and obtain explicit approval. Preserve runtime secret injection, configured model IDs and shaping lists, private internal routes, and the state volume. Do not run historical deployment commands blindly. The earlier `opus55-37` snapshot was not a Git SHA; read the current `/healthz` revision and container image before every release.
-
-[Verification notes](docs/VERIFICATION.md) · [Changelog](CHANGELOG.md) · [Credit-health contract](docs/CREDIT-HEALTH.md)
+[Ausführliche Architekturzuordnung](docs/ARCHITECTURE.md) · [GPU-Vertrag](docs/ABLITERATED.md) · [Datierte Verifikation](docs/VERIFICATION.md) · [Changelog](CHANGELOG.md)
