@@ -50,6 +50,9 @@ async function waitForWorker(endpoint, signal) {
 
 export function createAbliterated({ db, config, api, now = Date.now }) {
   if (!/^[a-z0-9-]+$/.test(config.endpointName) || !config.workergroup?.template_hash || !Number.isSafeInteger(config.idleSeconds) || config.idleSeconds < 60) throw new Error('Invalid Abliterated configuration');
+  const sessionSeconds = config.maxSessionSeconds ?? 2700;
+  const sessionsPerDay = config.maxSessionsPerDay ?? 2;
+  if (!Number.isSafeInteger(sessionSeconds) || sessionSeconds < 60 || sessionSeconds > 3600 || !Number.isSafeInteger(sessionsPerDay) || sessionsPerDay < 1 || sessionsPerDay > 24) throw new Error('Invalid GPU session limits');
   db.exec('CREATE TABLE IF NOT EXISTS abliterated_state (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)');
   const stored = db.prepare('SELECT value FROM abliterated_state WHERE id=1').get();
   const state = stored ? JSON.parse(stored.value) : { enabled: false, endpointId: null, workerIds: [], lastUsed: now(), error: null, needsCleanup: true };
@@ -120,6 +123,7 @@ export function createAbliterated({ db, config, api, now = Date.now }) {
     if ((await listEndpoints()).length) throw new Error('Endpoint deletion is pending; charges may continue');
     state.endpointId = null;
     state.workerIds = [];
+    state.sessionDeadline = null;
     state.needsCleanup = false;
     state.error = null;
     state.verifiedAt = now();
@@ -128,11 +132,16 @@ export function createAbliterated({ db, config, api, now = Date.now }) {
 
   async function ensure() {
     if (!state.enabled || stopping) throw new Error('Abliterated is off. Enable it in /abliterated/ first.');
+    if (state.sessionDeadline && now() >= state.sessionDeadline) throw new Error('GPU session deadline reached; owner must re-enable it.');
     if (state.needsCleanup && requests.size > 1) throw new Error('Waiting for active requests before cleanup');
     if (state.needsCleanup) await cleanup();
     let endpoints = await listEndpoints();
     if (endpoints.length > 1) throw new Error('Duplicate endpoints; disable and clean up before retrying');
     if (!endpoints.length) {
+      state.sessionStarts = (state.sessionStarts ?? []).filter(at => at > now() - 86400000);
+      if (state.sessionStarts.length >= sessionsPerDay) throw new Error('GPU session limit reached for the rolling 24-hour window.');
+      state.sessionStarts.push(now());
+      state.sessionDeadline = now() + sessionSeconds * 1000;
       state.needsCleanup = true; save(); // Reconcile by unique name if creation times out.
       const created = await api('/endptjobs/', 'POST', {
         client_id: 'me', endpoint_name: config.endpointName,
@@ -146,7 +155,9 @@ export function createAbliterated({ db, config, api, now = Date.now }) {
     }
     const endpoint = endpoints[0];
     if (!endpoint || endpoint.min_load !== 0 || endpoint.min_cold_load !== 0 || endpoint.cold_workers !== 0 || endpoint.max_workers !== 1 || endpoint.inactivity_timeout !== config.idleSeconds) throw new Error('Unsafe effective Vast scaling configuration');
-    state.endpointId = endpoint.id; save();
+    state.endpointId = endpoint.id;
+    state.sessionDeadline ??= now() + sessionSeconds * 1000;
+    save();
     const groups = await api('/autojobs/');
     if (!Array.isArray(groups.results)) throw new Error('Invalid Vast workergroup inventory');
     const owned = groups.results.filter(group => group.endpoint_id === endpoint.id || group.endpoint_name === config.endpointName);
@@ -167,6 +178,8 @@ export function createAbliterated({ db, config, api, now = Date.now }) {
       state: stopping || state.needsCleanup ? 'cleanup_pending' : state.error ? 'error' : busy ? 'starting' : state.endpointId ? (ready ? 'ready' : 'on_demand') : state.enabled ? 'armed' : 'off',
       endpoint_id: state.endpointId, active_requests: requests.size,
       idle_seconds: config.idleSeconds, last_used: state.lastUsed, last_cleanup_verified_at: state.verifiedAt ?? null,
+      session_deadline: state.sessionDeadline ?? null, max_session_seconds: sessionSeconds,
+      sessions_started_last_24h: (state.sessionStarts ?? []).filter(at => at > now() - 86400000).length, max_sessions_per_24h: sessionsPerDay,
       idle_remaining_seconds: state.enabled && state.endpointId && !requests.size ? Math.max(0, Math.ceil(config.idleSeconds - (now() - state.lastUsed) / 1000)) : null,
       zero_resources_verified: !state.endpointId && !state.workerIds.length && !state.needsCleanup,
       error: state.error, last_failure: state.lastFailure ?? null,
@@ -195,9 +208,15 @@ export function createAbliterated({ db, config, api, now = Date.now }) {
     } catch { return { ...status(), progress: { phase: 'telemetry_unavailable', percent: null, scope: null } }; }
   }
 
-  async function start() {
+  function arm() {
     if (stopping) throw new Error('Cleanup is in progress');
-    state.enabled = true; state.lastUsed = now(); save();
+    state.enabled = true; save();
+    return status();
+  }
+
+  async function start() {
+    arm();
+    state.lastUsed = now(); save();
     try { await serialize(ensure); } catch (error) { state.enabled = false; state.needsCleanup = true; fail(error, 'startup'); throw error; }
     return status();
   }
@@ -212,54 +231,77 @@ export function createAbliterated({ db, config, api, now = Date.now }) {
   }
 
   async function tick() {
-    if (busy || stopping || requests.size) return;
+    if (busy || stopping) return;
+    if (state.sessionDeadline && now() >= state.sessionDeadline) {
+      await stop().catch(() => {});
+      return;
+    }
+    if (requests.size) return;
     if (!state.enabled || state.needsCleanup || (state.endpointId && now() - state.lastUsed >= config.idleSeconds * 1000)) {
       try { await serialize(cleanup); } catch (error) { fail(error, 'cleanup'); }
     }
   }
 
-  async function complete(req, res, key) {
-    if (!state.enabled || stopping) return res.status(409).json({ error: { message: 'Abliterated is off. Enable it at /abliterated/. Requests never override manual Off.' } });
-    if (!Array.isArray(req.body?.messages) || !req.body.messages.length || (req.body.stream !== undefined && typeof req.body.stream !== 'boolean')) return res.status(400).json({ error: { message: 'messages and a boolean stream are required' } });
-    if (requests.size >= 2) return res.status(429).json({ error: { message: 'Abliterated request capacity reached' } });
+  async function execute(input, key, consume, signal) {
+    if (!state.enabled || stopping) throw Object.assign(new Error('Abliterated is off. Only the owner can enable it; requests never override manual Off.'), { status: 409 });
+    if (!Array.isArray(input?.messages) || !input.messages.length || (input.stream !== undefined && typeof input.stream !== 'boolean')) throw Object.assign(new Error('messages and a boolean stream are required'), { status: 400 });
+    if (requests.size >= 2) throw Object.assign(new Error('Abliterated request capacity reached'), { status: 429 });
     const controller = new AbortController();
+    const abort = () => controller.abort();
+    signal?.addEventListener('abort', abort, { once: true });
+    if (signal?.aborted) abort();
     requests.add(controller);
-    // An uncached 27B download plus native benchmarking exceeded the former 20-minute limit.
-    const timeout = setTimeout(() => controller.abort(), 30 * 60_000);
-    const disconnected = () => { if (!res.writableEnded) controller.abort(); };
-    res.on('close', disconnected);
+    const timeout = setTimeout(abort, 30 * 60_000);
     state.lastUsed = now(); save();
     try {
+      controller.signal.throwIfAborted();
       const endpoint = await serialize(ensure);
       await waitForWorker(endpoint, controller.signal);
       controller.signal.throwIfAborted();
-      const body = { chat_template_kwargs: { enable_thinking: false }, ...req.body, model: config.servedModel };
-      delete body.parallel_tool_calls; // The Vast OpenAI proxy does not support it.
+      const body = { chat_template_kwargs: { enable_thinking: false }, ...input, model: config.servedModel };
+      delete body.parallel_tool_calls;
       const response = await fetch(`https://openai.vast.ai/${config.endpointName}/chat/completions`, {
         method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
         body: JSON.stringify(body), signal: controller.signal, redirect: 'error',
       });
       if (!response.ok) throw new Error(`Vast inference failed (${response.status})`);
-      ready = true;
-      res.status(response.status).set('Content-Type', response.headers.get('content-type') || 'application/json');
-      res.set('Cache-Control', 'no-store'); res.flushHeaders();
-      await pipeline(Readable.fromWeb(response.body), res);
-      state.error = null;
+      const result = await consume(response);
+      ready = true; state.error = null;
+      return result;
     } catch (error) {
-      state.enabled = false; // A failed cold start must not trigger an automatic paid retry loop.
+      state.enabled = false;
       fail(error, 'inference');
-      // A failed load must not leave a billable endpoint behind. Other active
-      // requests drain first; tick retries cleanup even after provider failures.
       state.needsCleanup = true;
-      if (!res.headersSent && !res.destroyed) res.status(503).json({ error: { message: state.error } });
-      else if (!res.destroyed) res.destroy();
+      throw new Error(state.error);
     } finally {
-      clearTimeout(timeout); res.off('close', disconnected);
+      clearTimeout(timeout); signal?.removeEventListener('abort', abort);
       requests.delete(controller); state.lastUsed = now(); save();
       if (state.needsCleanup && !requests.size) await tick();
     }
   }
-  return { status, progress, start, stop, tick, complete };
+  async function generate(body, key) {
+    return execute({ ...body, stream: false }, key, async response => {
+      const completion = await response.json();
+      if (typeof completion.choices?.[0]?.message?.content !== 'string' || !completion.choices[0].message.content.trim()) throw new Error('Model returned no text');
+      return completion;
+    });
+  }
+  async function complete(req, res, key) {
+    const cancellation = new AbortController();
+    const disconnected = () => { if (!res.writableEnded) cancellation.abort(); };
+    res.on?.('close', disconnected);
+    try {
+      await execute(req.body, key, async response => {
+        res.status(response.status).set('Content-Type', response.headers.get('content-type') || 'application/json');
+        res.set('Cache-Control', 'no-store'); res.flushHeaders();
+        await pipeline(Readable.fromWeb(response.body), res);
+      }, cancellation.signal);
+    } catch (error) {
+      if (!res.headersSent && !res.destroyed) res.status(error.status ?? 503).json({ error: { message: error.message } });
+      else if (!res.destroyed) res.destroy();
+    } finally { res.off?.('close', disconnected); }
+  }
+  return { status, progress, arm, start, stop, tick, complete, generate };
 }
 
 export function mountAbliterated(app, { db, internalBearer }) {
@@ -277,5 +319,5 @@ export function mountAbliterated(app, { db, internalBearer }) {
   });
   const timer = setInterval(() => controller.tick(), 30_000); timer.unref();
   controller.tick();
-  return { ...controller, complete: (req, res) => controller.complete(req, res, key), catalog: { id: ABL_MODEL, object: 'model', context_length: config.contextLength, owner_only: true, on_demand: true } };
+  return { ...controller, complete: (req, res) => controller.complete(req, res, key), generate: body => controller.generate(body, key), catalog: { id: ABL_MODEL, object: 'model', context_length: config.contextLength, owner_only: true, on_demand: true } };
 }

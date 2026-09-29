@@ -210,6 +210,47 @@ test('request failure survives cleanup errors, verified Off and process restart 
   assert(!s.db.prepare('SELECT value FROM abliterated_state').get().value.includes('fixture-sensitive-vast-key'));
 });
 
+test('arming is passive and the rolling session budget survives restart', async () => {
+  const s = setup();
+  await s.controller.tick();
+  await s.controller.arm();
+  assert.equal(s.controller.status().state, 'armed');
+  assert.equal(s.controller.status().session_deadline, null);
+  assert.equal(s.calls.filter(([, method]) => method === 'POST').length, 0);
+  for (let i = 0; i < 2; i++) { await s.controller.start(); await s.controller.stop(); }
+  const restarted = createAbliterated(s.options);
+  await assert.rejects(restarted.start(), /session limit/);
+  assert.equal(s.calls.filter(([path, method]) => path === '/endptjobs/' && method === 'POST').length, 2);
+  await restarted.tick();
+  s.advance(86401);
+  await restarted.start();
+  assert.equal(restarted.status().sessions_started_last_24h, 1);
+  await restarted.stop(); s.db.close();
+});
+
+test('the hard session deadline aborts active generation and requires owner re-enablement', async t => {
+  const s = setup();
+  t.after(() => s.db.close());
+  await s.controller.start();
+  const deadline = s.controller.status().session_deadline;
+  let reached;
+  const started = new Promise(resolve => { reached = resolve; });
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url === 'https://run.vast.ai/route/') return new Response(JSON.stringify({ url: 'https://unused-worker.invalid' }));
+    reached();
+    return new Promise((resolve, reject) => options.signal.addEventListener('abort', () => reject(new Error('Fixture generation aborted')), { once: true }));
+  });
+  const result = assert.rejects(s.controller.generate({ messages: [{ role: 'user', content: 'fixture' }] }, 'fixture'), /aborted/);
+  await started;
+  s.advance(2699); await s.controller.tick(); await s.controller.arm();
+  assert.equal(s.controller.status().session_deadline, deadline);
+  assert.equal(s.controller.status().active_requests, 1);
+  s.advance(1); await s.controller.tick(); await result;
+  assert.equal(s.controller.status().enabled, false);
+  assert.equal(s.controller.status().zero_resources_verified, true);
+  await assert.rejects(s.controller.generate({ messages: [{}] }, 'fixture'), /off/);
+});
+
 test('Stop racing startup cannot re-enable or strand an endpoint', async () => {
   const s = setup();
   const started = s.controller.start();

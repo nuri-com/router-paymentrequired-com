@@ -84,7 +84,7 @@ const jsonText = value => [{ type: 'text', text: JSON.stringify(value) }];
  * Arguments are validated against the declared schemas by the SDK before the
  * handler runs, so an invalid call can never reach a settlement.
  */
-export function createMcpServer(core, { expertOnly = false, tokenAccess = false } = {}) {
+export function createMcpServer(core, { expertOnly = false, tokenAccess = false, ownerAccess = false } = {}) {
   for (const member of ['executePaid', 'getPaymentRequired', 'models', 'mcpEndpoint']) {
     if (!core?.[member]) throw new Error(`createMcpServer requires core.${member}`);
   }
@@ -194,6 +194,41 @@ export function createMcpServer(core, { expertOnly = false, tokenAccess = false 
     return toolResult;
   });
 
+  if (core.askAbliterated && !expertOnly) {
+    server.registerTool('ask_abliterated', {
+      title: 'Ask the on-demand GPU model',
+      description: 'Ask one question (at most 16 KiB). First call omits request_id and returns a private request_id immediately. Repeat the same question with that request_id every 15 seconds until an answer or x402 invoice is ready. API-key access charges the caller zero; otherwise pay the existing exact-after-answer x402 invoice. GPU costs are funded by the operator even for abandoned unpaid requests. No automatic paid retry after failure. Cold starts can take 15–30 minutes. Manual Off requires the owner to re-enable; this tool cannot override it.',
+      inputSchema: z.object({ question: z.string().min(1).max(16384), request_id: z.string().uuid().optional() }).strict(),
+      outputSchema: paidOutputSchema.extend({ answer: z.string().optional(), model: z.string().optional(), state: z.string().optional(), request_id: z.string().optional(), retry_after_seconds: z.number().optional(), payment_mode: z.enum(['token', 'x402']).optional(), charged_usdc: z.string().optional(), replayed: z.boolean().optional() }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    }, async (args, extra) => {
+      const payment = extractPaymentFromMeta(extra);
+      const result = await core.askAbliterated({ question: args.question, requestId: args.request_id, tokenAccess, paymentHeader: payment ? encodePaymentSignatureHeader(payment) : undefined });
+      const toolResult = result.status === 202 ? { content: jsonText(result.body), structuredContent: result.body } : toToolResult(result, true);
+      if (result.headers?.['X-Expert-Request-ID']) toolResult._meta = { ...toolResult._meta, 'nuri/request-id': result.headers['X-Expert-Request-ID'] };
+      return toolResult;
+    });
+    server.registerTool('gpu_status', {
+      description: 'Read GPU readiness, payment rates, session limits and confirmed deletion. Does not provision or extend idle time.',
+      inputSchema: z.object({}).strict(), annotations: { readOnlyHint: true, destructiveHint: false },
+    }, async () => ({ content: jsonText(await core.gpuStatus(ownerAccess)) }));
+    if (ownerAccess) {
+      server.registerTool('gpu_start', {
+        description: 'Owner only: enable on-demand GPU operation, funded by Vast credit. The first question recruits compute. Does not reset an existing session deadline or bypass rolling limits.',
+        inputSchema: z.object({ confirm_paid: z.literal(true) }).strict(), annotations: { readOnlyHint: false, destructiveHint: false },
+      }, async () => {
+        try { return { content: jsonText(await core.gpuStart()) }; }
+        catch (error) { return errorResult(error.message); }
+      });
+      server.registerTool('gpu_stop', {
+        description: 'Owner only: abort active GPU requests, block automatic wake and delete temporary workers and disks. Other users cannot stop shared compute.',
+        inputSchema: z.object({ confirm_delete: z.literal(true) }).strict(), annotations: { readOnlyHint: false, destructiveHint: true },
+      }, async () => {
+        try { return { content: jsonText(await core.gpuStop()) }; }
+        catch (error) { return errorResult(error.message); }
+      });
+    }
+  }
   return server;
 }
 
@@ -203,9 +238,10 @@ export function createMcpServer(core, { expertOnly = false, tokenAccess = false 
  */
 export function mountMcp(app, core) {
   const handler = async (req, res) => {
-    const tokenAccess = !!core.authorizeExpert?.(readBearerToken(req));
-    if (core.askExpert && req.get('Authorization') && !tokenAccess) return res.status(401).json({ error: 'Invalid access token; no paid fallback' });
-    const server = createMcpServer(core, { expertOnly: req.path === '/mcp/expert', tokenAccess });
+    const ownerAccess = !!core.authorizeGpuOwner?.(readBearerToken(req));
+    const tokenAccess = ownerAccess || !!core.authorizeExpert?.(readBearerToken(req));
+    if ((core.askExpert || core.askAbliterated) && req.get('Authorization') && !tokenAccess) return res.status(401).json({ error: 'Invalid access token; no paid fallback' });
+    const server = createMcpServer(core, { expertOnly: req.path === '/mcp/expert', tokenAccess, ownerAccess });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on('close', () => {
       transport.close().catch(() => {});
