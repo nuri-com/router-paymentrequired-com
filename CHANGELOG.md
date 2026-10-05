@@ -1,3 +1,22 @@
+## 2026-10-05 — [RELEASE] v0.3.0 Probe-Budget (Katalog 34 → 35 paid, 0 free sichtbar wegen OpenRouter-Tageslimit) — emino
+
+```mermaid
+flowchart LR
+  T[Sweep alle 60s] --> D{probeDue?}
+  D -- paid ok 4min --> P[Probe]
+  D -- paid failed 15min --> P
+  D -- free 60min --> P
+  D -- nicht fällig --> S[skip]
+```
+
+- `77a5713` Ursache „Router geht wieder nicht“: Hintergrund-Prober testete alle 66 IDs jede Minute (~2280 CPA-Calls/h; OpenRouter-Free 20×1440 = 28.800/Tag gegen 1000/Tag Account-Cap). Free-Tier war nach ~50 min tot, jeden Tag. Jetzt nur fällige Modelle: paid ok alle 4 min, paid failed alle 15 min, free stündlich, free-stale 75 min. Gemessen: 38 → 9 CPA-Calls/min.
+- `77a5713` `z-ai/glm-5.2:free` entfernt (OpenRouter 404 „unavailable for free“).
+- `fc5c3ec` 5 weitere tote Free-IDs entfernt (deepseek-v4-flash-0731, ling-3.0-flash-fin, ling-3.0-flash-vl, nex-n2.5-mini, nex-n2.5-pro: alle 404). Free 20 → 14.
+- `ad6c41c` `catalog.probe()` gab `answerable`/`thinkingConsuming` nicht an `probeModel` weiter. `claude-haiku-4-5-20251001` bekam 1-Token-`reasoning_effort`-Probe → CPA `thinking.budget_tokens<1024` → 400 → flappte aus `/v1/models`. Fix + Haiku in `answerableModelIds`. 211 Tests grün.
+- Bewusst NICHT im Katalog (Upstream-Grund, kein Code-Bug): Gemini 3.x/pro-agent (Antigravity `eminhenri@gmail.com` quota cooldown ~70h), zai-glm-* (Z.ai Coding-Plan quota, ~12 min Fenster), deepseek-chat/-reasoner (DeepSeek `Insufficient Balance`), 14 OpenRouter `:free` (Tageslimit 1000 erschöpft, Reset 00:00 UTC).
+- Deploy: router.paymentrequired.com (hermes-vps 46.225.27.102, Docker `llm-x402-direct:ad6c41c`, Port 8404). Rollback: `llm-x402-direct-rollback-20261005T143217Z` (Image `7d5df64`). Proofs: healthz revision ad6c41c, unpaid 402, `/v1/internal` claude-opus-5-5 + haiku → `ROUTER-OK`, Katalog 35 stabil über 2 Sweeps.
+- Git-Drift behoben: Live-Commit `7d5df64` lag auf keinem GitHub-Branch → `feat/sonnet-5-5` gepusht. Live-Linie (48 Commits) und `main` (40 Commits) divergieren mit 12 Konfliktdateien — Merge offen.
+
 ## 2026-09-20 — StepFun-Upstream + Katalog-Cap 40 — emino
 - `223c2ec` StepFun (Subscription, api.stepfun.ai/step_plan/v1) als CPA openai-compatibility Upstream; 4 Chat-Modelle live: step-3.5-flash, step-3.5-flash-2603, step-3.7-flash, step-5-preview. Bare /v1 antwortet quota_exceeded — nur /step_plan/v1 nutzbar.
 - `223c2ec` normalizeModelIds Cap 32 → 40 (Katalog jetzt 36 paid + 20 free).
