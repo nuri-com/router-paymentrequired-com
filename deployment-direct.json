@@ -79,8 +79,7 @@
     "nvidia/nemotron-3.5-lightning:free",
     "poolside/laguna-s-2.1:free",
     "poolside/laguna-xs-2.1:free",
-    "qwen/qwen3.8-27b:free",
-    "z-ai/glm-5.2:free"
+    "qwen/qwen3.8-27b:free"
   ],
   "task": "https://github.com/nuri-com/router-paymentrequired-com/issues/5",
   "upstreamUrl": "http://127.0.0.1:8317/v1/chat/completions",

@@ -290,3 +290,30 @@ test('HTTP-200 SSE semantic errors and incomplete endings hide models without re
   assert.equal(await (await h.chat(PAID, true)).text(), text);
   assert.deepEqual(await h.catalog(), [PAID]);
 });
+
+test('probe budget: a sweep tick only re-probes due models; free tier hourly, paid every 4 min', async t => {
+  let now = 10_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const h = await harness(t);
+  const { probeDue, health } = h.core;
+  assert.equal(probeDue(PAID), true, 'never probed is due');
+  assert.equal(probeDue(FREE), true, 'never probed free is due');
+  health.record({ model: PAID, status: 'healthy' });
+  health.record({ model: FREE, status: 'healthy' });
+  now += 60_000;
+  assert.equal(probeDue(PAID), false, 'healthy paid is not re-probed every minute');
+  assert.equal(probeDue(FREE), false);
+  now += 3 * 60_000;
+  assert.equal(probeDue(PAID), true, 'healthy paid is re-probed after 4 minutes');
+  assert.equal(probeDue(FREE), false, 'free is not re-probed within the hour');
+  assert.deepEqual(health.servable([FREE]), [FREE], 'free stays servable between hourly probes');
+  now += 57 * 60_000;
+  assert.equal(probeDue(FREE), true, 'free is re-probed after one hour');
+  health.record({ model: PAID, status: 'quota_unknown' });
+  now += 5 * 60_000;
+  assert.equal(probeDue(PAID), false, 'failed paid backs off to 15 minutes');
+  now += 10 * 60_000;
+  assert.equal(probeDue(PAID), true);
+  now += 20 * 60_000;
+  assert.deepEqual(health.servable([FREE]), [], 'free goes stale after 75 minutes without a fresh probe');
+});
