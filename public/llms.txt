@@ -27,4 +27,8 @@ The two payment rails are separate and are never merged into one invoice.
 
 A paid result contains choices[0].message.content and a payment receipt. Preserve the exact body and private Idempotency-Key (HTTP) or request_id (MCP) across retries. Confirmed response recovery charges zero. Unknown/pending payment requires reconciliation, never automatic repayment. The Gateway transfer ID is not necessarily an on-chain transaction hash.
 
+## Related service: orbs (free trial, separate origin)
+
+[Orbs](https://orb.178-105-82-203.sslip.io/llms.txt) run one bounded agent task in a fresh, isolated sandbox with no network and no memory, then delete it. Free trial, rate limited, no payment and no x402 on that service yet. It is not part of this origin's payment rails and is not served from router.paymentrequired.com.
+
 Contact: support@nuri.com. Never submit wallet keys or private recovery capabilities in public reports.

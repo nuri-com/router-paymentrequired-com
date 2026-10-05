@@ -1,6 +1,6 @@
 # Orbs — isolated Hermes-CLI dispatch on router.paymentrequired.com
 
-Status: proposal / concept draft. No code changes to the running router yet.
+Status: **implemented as [`orbs/`](../orbs/README.md)** (v0.1.0, 2026-10-06). This file is the original concept and is kept as written below; where the two differ, `orbs/README.md` is the truth. The main differences: each orb is a gVisor container (not a bare process with a scratch `HERMES_HOME`); orbs have no network and reach the router only through a per-orb gateway token; it runs on the agent box as its own origin, not under `router.paymentrequired.com`; it is a free trial with no x402 gate yet.
 
 ## Problem
 
