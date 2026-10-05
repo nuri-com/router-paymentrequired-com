@@ -68,16 +68,11 @@ const MODEL_CONTEXT = {
 // Context windows come from OpenRouter's live /models catalog (read on 2026-09-18).
 const FREE_MODEL_CONTEXT = {
   'cohere/north-mini-code:free': 256000,
-  'deepseek/deepseek-v4-flash-0731:free': 1048576,
   'dots-studio/dots-3-note-preview:free': 512000,
   'google/gemma-4-26b-a4b-it:free': 262144,
   'google/gemma-4-31b-it:free': 262144,
-  'inclusionai/ling-3.0-flash-fin:free': 262144,
   'inclusionai/ling-3.0-flash-sante:free': 262144,
-  'inclusionai/ling-3.0-flash-vl:free': 262144,
   'liquid/lfm-2.5-2.6b:free': 65536,
-  'nex-agi/nex-n2.5-mini:free': 262144,
-  'nex-agi/nex-n2.5-pro:free': 262144,
   'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free': 256000,
   'nvidia/nemotron-3-super-120b-a12b:free': 262144,
   'nvidia/nemotron-3-ultra-550b-a55b:free': 1000000,
@@ -88,7 +83,6 @@ const FREE_MODEL_CONTEXT = {
   'qwen/qwen3.8-27b:free': 262144,
   'thinkingmachines/inkling-small:free': 1048576,
   'thinkingmachines/inkling:free': 1048576,
-  'z-ai/glm-5.2:free': 32768,
 };
 const sameAddress = (a, b) => typeof a === 'string' && b !== undefined && a.toLowerCase() === b.toLowerCase();
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -211,7 +205,21 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     note: 'Non-payable estimate: the exact amount is the metered usage of the answer generated for this request; the payable 402/invoice is returned only after the answer exists.',
   });
   // The internal credit health catalog: one probe per model, never on the payment path.
-  const health = createCreditHealthCatalog({ maxConcurrentProbes: 4 });
+  // Probe budget. A sweep tick only probes models whose last observation is due, so the
+  // prober never burns the quota it is meant to measure: OpenRouter free tier is 1000
+  // requests/day for ALL free ids together (20 ids x 1440 ticks would exhaust it in
+  // ~50 minutes), and subscription pools count every max_tokens:1 probe as a request.
+  const freeIds = new Set(openrouterFree);
+  const PROBE_EVERY_MS = { paidOk: 4 * 60_000, paidFailed: 15 * 60_000, freeOk: 60 * 60_000, freeFailed: 60 * 60_000 };
+  const FREE_STALE_MS = 75 * 60_000;
+  const health = createCreditHealthCatalog({ maxConcurrentProbes: 4, staleMsFor: model => freeIds.has(model) ? FREE_STALE_MS : undefined });
+  const probeDue = (model, now = Date.now()) => {
+    const entry = health.get(model);
+    if (!entry?.observed_at) return true;
+    const free = freeIds.has(model);
+    const every = entry.severity === 'ok' ? (free ? PROBE_EVERY_MS.freeOk : PROBE_EVERY_MS.paidOk) : (free ? PROBE_EVERY_MS.freeFailed : PROBE_EVERY_MS.paidFailed);
+    return now - entry.observed_at >= every;
+  };
   // Live quota feedback: when a REAL request gets a 429/402/403/5xx from the upstream,
   // reclassify that model in the health catalog immediately (not on the next 5-min probe)
   // so it leaves the /v1/models catalog at once. A `warn`/`down` classification hides the
@@ -580,7 +588,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     const result = await executePaid({ body: req.body, paymentHeader: req.get('PAYMENT-SIGNATURE'), idempotencyKey: req.get('Idempotency-Key') });
     res.status(result.status).set(result.headers).send(result.body);
   });
-  const core = { app, db, version: APP_VERSION, executePaid, askExpert, authorizeExpert, askAbliterated, gpuStatus, authorizeGpuOwner, gpuStart: abliterated?.arm, gpuStop: abliterated?.stop, getPaymentRequired, estimateQuote, models, availableModels: () => buildCatalog(health.servable(pricedModels)), mcpEndpoint, modelIds: pricedModels, pricing: { ...TARIFF }, tariffs: modelTariffMap(pricedModels), health, limits, paymentMode: POSTPRICED_MODE, network: BASE_NETWORK, asset: BASE_USDC, facilitatorUrl };
+  const core = { probeDue, app, db, version: APP_VERSION, executePaid, askExpert, authorizeExpert, askAbliterated, gpuStatus, authorizeGpuOwner, gpuStart: abliterated?.arm, gpuStop: abliterated?.stop, getPaymentRequired, estimateQuote, models, availableModels: () => buildCatalog(health.servable(pricedModels)), mcpEndpoint, modelIds: pricedModels, pricing: { ...TARIFF }, tariffs: modelTariffMap(pricedModels), health, limits, paymentMode: POSTPRICED_MODE, network: BASE_NETWORK, asset: BASE_USDC, facilitatorUrl };
   mountMcp(app, core);
   // The internal credit-health endpoint is only mounted with a bearer, and never on
   // the payment path: it answers no 402, journals nothing and settles nothing.
@@ -595,7 +603,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     const warmCredits = async () => {
       if (warming) return;
       warming = true;
-      try { await health.probeAll(allModels, probeCtx); } catch {} finally { warming = false; }
+      try { await health.probeAll(allModels.filter(model => probeDue(model)), probeCtx); } catch {} finally { warming = false; }
     };
     warmCredits();
     const creditTimer = setInterval(warmCredits, creditProbeIntervalMs);

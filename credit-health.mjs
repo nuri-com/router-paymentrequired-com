@@ -191,7 +191,7 @@ export async function probeModel({ model, upstreamUrl, upstreamKey, timeoutMs = 
  * Probes are deduplicated and concurrency-capped; a probe failure is recorded,
  * never thrown, so the catalog is always answerable.
  */
-export function createCreditHealthCatalog({ ttlMs = 60_000, staleMs = 300_000, minProbeIntervalMs = 5_000, maxConcurrentProbes = 4 } = {}) {
+export function createCreditHealthCatalog({ ttlMs = 60_000, staleMs = 300_000, minProbeIntervalMs = 5_000, maxConcurrentProbes = 4, staleMsFor = null } = {}) {
   if (!Number.isInteger(ttlMs) || ttlMs < 1000) throw new Error('ttlMs must be at least 1000ms');
   if (!Number.isInteger(staleMs) || staleMs < ttlMs) throw new Error('staleMs must be at least ttlMs');
   if (!Number.isInteger(minProbeIntervalMs) || minProbeIntervalMs < 0) throw new Error('minProbeIntervalMs must be non-negative');
@@ -211,7 +211,8 @@ export function createCreditHealthCatalog({ ttlMs = 60_000, staleMs = 300_000, m
       detail: result.detail ?? 'no detail',
       observed_at: now,
       expires_at: now + ttlMs,
-      stale_after: now + staleMs,
+      // Per-model window: rarely probed routes (free tier) must not go stale between sweeps.
+      stale_after: now + (staleMsFor?.(result.model) ?? staleMs),
       resets_at: result.resets_at ?? null,
       resets_at_ms: result.resets_at !== undefined && result.resets_at !== null ? result.resets_at * 1000 : null,
       resets_in_seconds: result.resets_in_seconds ?? null,
@@ -241,7 +242,7 @@ export function createCreditHealthCatalog({ ttlMs = 60_000, staleMs = 300_000, m
     const run = Promise.resolve().then(async () => {
       try {
         const route = ctx.routeForModel ? ctx.routeForModel(model) : ctx;
-        const result = await probeModel({ model, upstreamUrl: route.upstreamUrl, upstreamKey: route.upstreamKey, timeoutMs: ctx.timeoutMs, adaptiveThinking: ctx.adaptiveThinking?.has?.(model) ?? false });
+        const result = await probeModel({ model, upstreamUrl: route.upstreamUrl, upstreamKey: route.upstreamKey, timeoutMs: ctx.timeoutMs, adaptiveThinking: ctx.adaptiveThinking?.has?.(model) ?? false, thinkingConsuming: ctx.thinkingConsuming ?? null, answerable: ctx.answerable ?? null });
         // An in-flight probe must not erase newer real-request failure feedback.
         if (entries.get(model) !== existing) return entries.get(model);
         return record(result);

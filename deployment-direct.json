@@ -62,16 +62,11 @@
   ],
   "openrouterFreeModelIds": [
     "cohere/north-mini-code:free",
-    "deepseek/deepseek-v4-flash-0731:free",
     "dots-studio/dots-3-note-preview:free",
     "google/gemma-4-26b-a4b-it:free",
     "google/gemma-4-31b-it:free",
-    "inclusionai/ling-3.0-flash-fin:free",
     "inclusionai/ling-3.0-flash-sante:free",
-    "inclusionai/ling-3.0-flash-vl:free",
     "liquid/lfm-2.5-2.6b:free",
-    "nex-agi/nex-n2.5-mini:free",
-    "nex-agi/nex-n2.5-pro:free",
     "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
     "nvidia/nemotron-3-super-120b-a12b:free",
     "nvidia/nemotron-3-ultra-550b-a55b:free",
@@ -79,8 +74,7 @@
     "nvidia/nemotron-3.5-lightning:free",
     "poolside/laguna-s-2.1:free",
     "poolside/laguna-xs-2.1:free",
-    "qwen/qwen3.8-27b:free",
-    "z-ai/glm-5.2:free"
+    "qwen/qwen3.8-27b:free"
   ],
   "task": "https://github.com/nuri-com/router-paymentrequired-com/issues/5",
   "upstreamUrl": "http://127.0.0.1:8317/v1/chat/completions",
@@ -90,6 +84,7 @@
   ],
   "answerableModelIds": [
     "mimo-v2.6-pro",
-    "mimo-v2.6-flash"
+    "mimo-v2.6-flash",
+    "claude-haiku-4-5-20251001"
   ]
 }
