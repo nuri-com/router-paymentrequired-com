@@ -84,6 +84,7 @@
   ],
   "answerableModelIds": [
     "mimo-v2.6-pro",
-    "mimo-v2.6-flash"
+    "mimo-v2.6-flash",
+    "claude-haiku-4-5-20251001"
   ]
 }

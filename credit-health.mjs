@@ -242,7 +242,7 @@ export function createCreditHealthCatalog({ ttlMs = 60_000, staleMs = 300_000, m
     const run = Promise.resolve().then(async () => {
       try {
         const route = ctx.routeForModel ? ctx.routeForModel(model) : ctx;
-        const result = await probeModel({ model, upstreamUrl: route.upstreamUrl, upstreamKey: route.upstreamKey, timeoutMs: ctx.timeoutMs, adaptiveThinking: ctx.adaptiveThinking?.has?.(model) ?? false });
+        const result = await probeModel({ model, upstreamUrl: route.upstreamUrl, upstreamKey: route.upstreamKey, timeoutMs: ctx.timeoutMs, adaptiveThinking: ctx.adaptiveThinking?.has?.(model) ?? false, thinkingConsuming: ctx.thinkingConsuming ?? null, answerable: ctx.answerable ?? null });
         // An in-flight probe must not erase newer real-request failure feedback.
         if (entries.get(model) !== existing) return entries.get(model);
         return record(result);

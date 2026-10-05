@@ -317,3 +317,15 @@ test('probe budget: a sweep tick only re-probes due models; free tier hourly, pa
   now += 20 * 60_000;
   assert.deepEqual(health.servable([FREE]), [], 'free goes stale after 75 minutes without a fresh probe');
 });
+
+test('background probe forwards answerable shaping: thinking disabled with a real budget', async t => {
+  const bodies = [];
+  const app = express(); app.use(express.json());
+  app.post('/v1/chat/completions', (req, res) => { bodies.push(req.body); res.json(answer); });
+  const url = await listen(t, app);
+  const health = createCreditHealthCatalog({ minProbeIntervalMs: 0 });
+  await health.probe('claude-haiku-4-5-20251001', { upstreamUrl: url + '/v1/chat/completions', upstreamKey: 'k', answerable: new Set(['claude-haiku-4-5-20251001']) });
+  assert.deepEqual(bodies[0].thinking, { type: 'disabled' });
+  assert.equal(bodies[0].max_tokens, 64);
+  assert.equal(bodies[0].reasoning_effort, undefined);
+});
