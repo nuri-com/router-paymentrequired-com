@@ -68,16 +68,11 @@ const MODEL_CONTEXT = {
 // Context windows come from OpenRouter's live /models catalog (read on 2026-09-18).
 const FREE_MODEL_CONTEXT = {
   'cohere/north-mini-code:free': 256000,
-  'deepseek/deepseek-v4-flash-0731:free': 1048576,
   'dots-studio/dots-3-note-preview:free': 512000,
   'google/gemma-4-26b-a4b-it:free': 262144,
   'google/gemma-4-31b-it:free': 262144,
-  'inclusionai/ling-3.0-flash-fin:free': 262144,
   'inclusionai/ling-3.0-flash-sante:free': 262144,
-  'inclusionai/ling-3.0-flash-vl:free': 262144,
   'liquid/lfm-2.5-2.6b:free': 65536,
-  'nex-agi/nex-n2.5-mini:free': 262144,
-  'nex-agi/nex-n2.5-pro:free': 262144,
   'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free': 256000,
   'nvidia/nemotron-3-super-120b-a12b:free': 262144,
   'nvidia/nemotron-3-ultra-550b-a55b:free': 1000000,
