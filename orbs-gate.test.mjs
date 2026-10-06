@@ -37,13 +37,13 @@ const pay = (accepted, { nonce = nonceHex(), url = ORBS_ENDPOINT, value } = {}) 
 })).toString('base64');
 
 async function harness(t, options = {}) {
-  const state = { verify: [], settle: [], orbd: [] };
+  const state = { verify: [], settle: [], orbd: [], healthz: [] };
   const closers = [];
   const fac = express();
   fac.use(express.json());
   fac.get('/v1/x402/supported', (_req, res) => res.json({ kinds: KINDS, signers: { 'eip155:*': [] }, extensions: [] }));
   fac.post('/v1/x402/verify', (req, res) => { state.verify.push(req.body); res.json({ isValid: true, payer: PAYER }); });
-  fac.post('/v1/x402/settle', (req, res) => { state.settle.push(req.body); res.json(options.settleResult ?? { success: true, transaction: TX, network: req.body.paymentRequirements.network, payer: PAYER }); });
+  fac.post('/v1/x402/settle', (req, res) => { state.settle.push(req.body); options.onSettle?.(); res.json(options.settleResult ?? { success: true, transaction: TX, network: req.body.paymentRequirements.network, payer: PAYER }); });
   const facHost = await listen(fac);
   closers.push(facHost.server);
 
@@ -51,21 +51,32 @@ async function harness(t, options = {}) {
   const orbs = new Map();
   const orbd = express();
   orbd.use(express.json());
-  orbd.use((req, _res, next) => { state.orbd.push({ method: req.method, path: req.path, auth: req.get('Authorization'), headers: req.headers, body: req.body }); next(); });
   const admin = req => req.get('Authorization') === `Bearer ${OWNER}`;
+  // healthz is recorded apart, so the per-orb call lists below stay exact.
+  orbd.get('/healthz', (req, res) => {
+    state.healthz.push({ auth: req.get('Authorization'), headers: req.headers });
+    if (options.healthz) return options.healthz(req, res);
+    if (!admin(req)) return res.json({ ok: true });
+    const queued = options.queued ?? 0;
+    return res.json({ ok: true, max_concurrent: 4, counts: queued ? { queued, running: 4 } : { running: 1 } });
+  });
+  orbd.use((req, _res, next) => { state.orbd.push({ method: req.method, path: req.path, auth: req.get('Authorization'), headers: req.headers, body: req.body }); next(); });
   orbd.post('/v1/orbs', (req, res) => {
     if (options.orbdCreateStatus) return res.status(options.orbdCreateStatus).send('fixture orbd down');
     const id = `orb-${(orbs.size + 1).toString(16).padStart(12, '0')}`;
     const token = `tok_${'x'.repeat(20)}${orbs.size}`;
     const cap = admin(req) ? Math.min(req.body.max_calls ?? 500, 500) : 40;
     orbs.set(id, { token, status: 'queued' });
-    res.json({ orb_id: id, token, status: 'queued', model: req.body.model, ttl_s: req.body.ttl_s ?? 900, max_calls: cap });
+    const reply = { orb_id: id, token, status: 'queued', model: req.body.model, ttl_s: req.body.ttl_s ?? 900, max_calls: cap };
+    if (options.createReply) return options.createReply(req, res, reply);
+    res.json(reply);
   });
   const owns = (req, id) => admin(req) || (orbs.has(id) && req.get('Authorization') === `Bearer ${orbs.get(id).token}`);
   orbd.get('/v1/orbs', (req, res) => (admin(req) ? res.json({ orbs: [...orbs.keys()] }) : res.status(404).end()));
   orbd.get('/v1/orbs/:id', (req, res) => (owns(req, req.params.id) ? res.json({ id: req.params.id, status: orbs.get(req.params.id).status }) : res.status(404).send('404')));
   orbd.get('/v1/orbs/:id/result', (req, res) => (owns(req, req.params.id) ? res.json({ orb_id: req.params.id, output: 'ORB_OK' }) : res.status(404).send('404')));
   orbd.delete('/v1/orbs/:id', (req, res) => {
+    if (options.deleteStatus) return res.status(options.deleteStatus).send('fixture kill failed');
     if (!owns(req, req.params.id)) return res.status(404).send('404');
     orbs.get(req.params.id).status = 'killed';
     res.json({ orb_id: req.params.id, status: 'killed' });
@@ -75,7 +86,7 @@ async function harness(t, options = {}) {
 
   const db = new DatabaseSync(':memory:');
   const app = express();
-  const contract = mountOrbs(app, { db, sellerAddress: SELLER, orbdUrl: orbdHost.url, ownerBearer: OWNER, config: options.config, facilitatorUrl: facHost.url });
+  const contract = mountOrbs(app, { db: options.wrapDb ? options.wrapDb(db) : db, sellerAddress: SELLER, orbdUrl: orbdHost.url, ownerBearer: OWNER, config: options.config, facilitatorUrl: facHost.url });
   app.use((_req, res) => res.status(404).json({ error: 'Not found' }));
   const gate = await listen(app);
   closers.push(gate.server);
@@ -97,6 +108,9 @@ test('policy defaults: 0.05 USDC, allowlisted models, 600 s, 100 steps; config v
   assert.deepEqual([...p.models], ORBS_DEFAULTS.models);
   assert.equal(p.maxTtlS, 600);
   assert.equal(p.maxCalls, 100);
+  assert.equal(p.maxQueued, 4);
+  assert.throws(() => normalizeOrbsConfig({ maxQueued: 0 }), /maxQueued/);
+  assert.throws(() => normalizeOrbsConfig({ maxQueued: 1.5 }), /maxQueued/);
   assert.equal(normalizeOrbsConfig({ priceUSDC: '0.123456' }).amountAtomic, '123456');
   assert.throws(() => normalizeOrbsConfig({ maxCalls: 101 }), /maxCalls/);
   assert.throws(() => normalizeOrbsConfig({ maxTtlS: 601 }), /maxTtlS/);
@@ -116,6 +130,8 @@ test('the deployment JSON carries the orbs price and caps, not code', () => {
   assert.equal(p.priceUSDC, '0.05');
   assert.equal(p.maxCalls, 100);
   assert.equal(p.maxTtlS, 600);
+  assert.equal(p.maxQueued, 4);
+  assert.equal(config.orbs.maxQueued, 4, 'maxQueued is set explicitly in the deployment JSON');
 });
 
 test('unsigned POST /v1/orbs returns the 402 challenge and makes NO call to orbd', async t => {
@@ -229,10 +245,10 @@ test('token routes proxy with the per-orb token only; wrong or owner token is 40
   const auth = { Authorization: `Bearer ${orb.token}` };
   assert.equal((await h.call('GET', `${ORBS_PATH}/${orb.orb_id}`, { headers: auth })).status, 200);
   assert.equal((await h.call('GET', `${ORBS_PATH}/${orb.orb_id}/result`, { headers: auth })).body.output, 'ORB_OK');
-  assert.equal((await h.call('GET', `${ORBS_PATH}/${orb.orb_id}?token=${orb.token}`)).status, 200);
   const proxied = h.state.orbd.slice(before);
+  assert.equal(proxied.length, 2);
   assert.ok(proxied.every(c => c.auth === `Bearer ${orb.token}`), 'the owner bearer is never used for a public token route');
-  assert.ok(proxied.every(c => c.headers['x-orb-public'] === '1'), 'token routes are always public to orbd, never loopback-admin');
+  assert.ok(proxied.every(c => c.headers['x-orb-public'] === undefined), 'orbd is bearer-only; no tier header is sent');
   assert.equal((await h.call('GET', `${ORBS_PATH}/${orb.orb_id}`, { headers: { Authorization: 'Bearer wrong-token-xxxxxxxxxxxx' } })).status, 404);
   assert.equal((await h.call('GET', `${ORBS_PATH}/${orb.orb_id}`)).status, 404);
   const n = h.state.orbd.length;
@@ -290,4 +306,189 @@ test('the deployed postpriced app mounts orbs only when configured; healthz unch
   assert.equal((await fetch(origin + '/v1/internal/orbs')).status, 401);
   // No unsigned POST here: it would ask the real Circle facilitator. The no-compute
   // 402 path is proven above against the loopback facilitator.
+});
+
+// ------------------------------------------------------------------ review fixes
+
+const journal = h => h.db.prepare('SELECT state, orb, receipt FROM orb_payments').all();
+const paidPost = async (h, extra = {}) => {
+  const accepted = (await h.challenge()).accepts[0];
+  return h.call('POST', ORBS_PATH, { body: BODY, headers: { 'PAYMENT-SIGNATURE': pay(accepted), ...extra } });
+};
+
+test('P1-2 orphan orb: a 200 with a valid orb_id but a malformed token is killed with the owner bearer, nothing settles', async t => {
+  const h = await harness(t, { createReply: (_req, res, reply) => res.json({ ...reply, token: 'bad token!' }) });
+  const r = await paidPost(h);
+  assert.equal(r.status, 502, JSON.stringify(r.body));
+  assert.equal(r.body.error, 'orb_create_failed');
+  assert.equal(r.body.token, undefined);
+  const id = [...h.orbs.keys()][0];
+  const del = h.state.orbd.find(c => c.method === 'DELETE');
+  assert.ok(del, 'the orphan orb was killed');
+  assert.equal(del.path, `/v1/orbs/${id}`);
+  assert.equal(del.auth, `Bearer ${OWNER}`);
+  assert.equal(h.orbs.get(id).status, 'killed');
+  assert.equal(h.state.settle.length, 0, 'no settlement submitted');
+  const [row] = journal(h);
+  assert.equal(row.state, 'unpaid_error');
+  assert.deepEqual(JSON.parse(row.receipt), { orbd_create: 'refused_killed', orb_id: id });
+});
+
+test('P1-2 orphan orb: a 200 with the wrong model is killed, nothing settles', async t => {
+  const h = await harness(t, { createReply: (_req, res, reply) => res.json({ ...reply, model: 'claude-opus-5' }) });
+  const r = await paidPost(h);
+  assert.equal(r.status, 502);
+  const id = [...h.orbs.keys()][0];
+  const del = h.state.orbd.find(c => c.method === 'DELETE');
+  assert.equal(del?.path, `/v1/orbs/${id}`);
+  assert.equal(del.auth, `Bearer ${OWNER}`);
+  assert.equal(h.state.settle.length, 0);
+});
+
+test('P1-2 orphan orb: a create timeout or reply loss is journaled as outcome_unknown, nothing settles', async t => {
+  const h = await harness(t, { createReply: (_req, res) => res.socket.destroy() });
+  const r = await paidPost(h);
+  assert.equal(r.status, 502);
+  assert.equal(h.state.settle.length, 0);
+  const [row] = journal(h);
+  assert.equal(row.state, 'unpaid_error');
+  assert.equal(row.orb, null);
+  assert.equal(JSON.parse(row.receipt).orbd_create, 'outcome_unknown');
+});
+
+test('P1-3 a journal read that throws after settle answers 503, never a 500, and never an unhandled rejection', async t => {
+  let armed = false;
+  const wrapDb = db => ({
+    exec: sql => db.exec(sql),
+    prepare: sql => {
+      const stmt = db.prepare(sql);
+      if (!sql.startsWith('SELECT * FROM orb_payments WHERE nonce=')) return stmt;
+      return { get: (...a) => { if (armed) throw new Error('SECRET-db-detail'); return stmt.get(...a); }, all: (...a) => stmt.all(...a), run: (...a) => stmt.run(...a) };
+    },
+  });
+  let rejections = 0;
+  const onRejection = () => { rejections += 1; };
+  process.on('unhandledRejection', onRejection);
+  t.after(() => process.off('unhandledRejection', onRejection));
+  const h = await harness(t, { wrapDb, onSettle: () => { armed = true; } });
+  const r = await paidPost(h);
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(h.state.settle.length, 1, 'the settle happened');
+  assert.equal(r.status, 503, JSON.stringify(r.body));
+  assert.equal(r.body.error, 'settlement_unknown');
+  assert.ok(r.body.requestId);
+  assert.ok(!JSON.stringify(r.body).includes('SECRET'), 'no internal detail in the reply');
+  assert.equal(rejections, 0);
+});
+
+test('P2 orbs_busy: queued >= maxQueued refuses with 503 + Retry-After 120 before any create or settle', async t => {
+  const h = await harness(t, { queued: 4 });
+  const r = await paidPost(h);
+  assert.equal(r.status, 503, JSON.stringify(r.body));
+  assert.equal(r.body.error, 'orbs_busy');
+  assert.equal(r.headers.get('retry-after'), '120');
+  assert.equal(h.state.healthz.length, 1);
+  assert.equal(h.state.healthz[0].auth, `Bearer ${OWNER}`);
+  assert.equal(h.state.orbd.filter(c => c.method === 'POST').length, 0, 'zero create calls');
+  assert.equal(h.state.settle.length, 0, 'zero settle');
+  assert.equal(journal(h)[0].state, 'unpaid_error');
+});
+
+test('P2 orbs_busy: queued 3 of 4 proceeds to a paid orb', async t => {
+  const h = await harness(t, { queued: 3 });
+  const r = await paidPost(h);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(h.state.settle.length, 1);
+});
+
+test('P2 orbs_busy: healthz down or without counts fails closed with 503', async t => {
+  for (const healthz of [(_req, res) => res.status(500).send('down'), (_req, res) => res.json({ ok: true }), (_req, res) => res.socket.destroy()]) {
+    const h = await harness(t, { healthz });
+    const r = await paidPost(h);
+    assert.equal(r.status, 503, JSON.stringify(r.body));
+    assert.equal(r.body.error, 'orbs_busy');
+    assert.equal(r.headers.get('retry-after'), '120');
+    assert.equal(h.state.orbd.length, 0);
+    assert.equal(h.state.settle.length, 0);
+  }
+});
+
+test('P3a the per-orb token in a ?token= query is refused (404) and never forwarded', async t => {
+  const h = await harness(t);
+  const { body: orb } = await paidPost(h);
+  const n = h.state.orbd.length;
+  assert.equal((await h.call('GET', `${ORBS_PATH}/${orb.orb_id}?token=${orb.token}`)).status, 404);
+  assert.equal((await h.call('GET', `${ORBS_PATH}/${orb.orb_id}/result?token=${orb.token}`)).status, 404);
+  assert.equal(h.state.orbd.length, n);
+});
+
+test('P3b a failed kill after a rejected settlement is journaled as payment_rejected_kill_failed', async t => {
+  const h = await harness(t, { settleResult: { success: false, errorReason: 'insufficient_balance' }, deleteStatus: 500 });
+  const r = await paidPost(h);
+  assert.equal(r.status, 402);
+  assert.equal(r.body.token, undefined);
+  assert.equal(journal(h)[0].state, 'payment_rejected_kill_failed');
+});
+
+test('P3c a success receipt with a different amount is not released (settlement_unknown); matching amount is', async t => {
+  const bad = await harness(t, { settleResult: { success: true, transaction: TX, payer: PAYER, amount: '1' } });
+  const r = await paidPost(bad);
+  assert.equal(r.status, 503);
+  assert.equal(r.body.error, 'settlement_unknown');
+  assert.equal(r.body.token, undefined);
+  assert.equal(journal(bad)[0].state, 'settlement_unknown');
+  const good = await harness(t, { settleResult: { success: true, transaction: TX, payer: PAYER, amount: '50000' } });
+  assert.equal((await paidPost(good)).status, 200);
+});
+
+test('P3d no X-Orb-Public header reaches orbd on any route', async t => {
+  const h = await harness(t);
+  const { body: orb } = await paidPost(h);
+  await h.call('GET', `${ORBS_PATH}/${orb.orb_id}`, { headers: { Authorization: `Bearer ${orb.token}` } });
+  await h.call('GET', '/v1/internal/orbs', { headers: { Authorization: `Bearer ${OWNER}` } });
+  assert.ok(h.state.orbd.length >= 3);
+  assert.ok([...h.state.orbd, ...h.state.healthz].every(c => c.headers['x-orb-public'] === undefined));
+});
+
+test('P3e an orbd reply above 1 MB is an error, never buffered: paid create 502 without settle, token route 502', async t => {
+  const big = JSON.stringify({ pad: 'x'.repeat(1024 * 1024 + 10) });
+  const h = await harness(t, { createReply: (_req, res) => res.type('json').send(big) });
+  const r = await paidPost(h);
+  assert.equal(r.status, 502);
+  assert.match(r.body.message, /exceeds 1048576 bytes/);
+  assert.equal(h.state.settle.length, 0);
+  const owner = await harness(t, { createReply: (_req, res) => { res.type('json'); res.write(big.slice(0, 600000)); res.end(big.slice(600000)); } });
+  const o = await owner.call('POST', '/v1/internal/orbs', { body: { task: 'x' }, headers: { Authorization: `Bearer ${OWNER}` } });
+  assert.equal(o.status, 502, 'a streamed (chunked) oversized reply is cut off as well');
+});
+
+test('P1-1 deploy gate: a row in orb_payments in state creating refuses the cutover (deploy-direct.sh journal gate)', async t => {
+  const { execFileSync } = await import('node:child_process');
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  // Run the script's OWN gate program with the script's OWN table list, as journal_gate does.
+  const script = readFileSync(new URL('./scripts/deploy-direct.sh', import.meta.url), 'utf8');
+  const tables = script.match(/^JOURNAL_TABLES="([^"]+)"$/m)[1].split(' ');
+  const gateJs = script.match(/<<'JS' \|\| true\n([\s\S]*?)\nJS\n/)[1];
+  assert.ok(tables.includes('orb_payments'), 'orb_payments is a journal table of the gate');
+  const dir = mkdtempSync(join(tmpdir(), 'orbs-gate-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dbPath = join(dir, 'payments.sqlite');
+  const db = new DatabaseSync(dbPath);
+  // The real orb_payments table, created by the real mount.
+  mountOrbs(express(), { db, sellerAddress: SELLER, orbdUrl: 'http://127.0.0.1:9', ownerBearer: OWNER });
+  const insert = db.prepare("INSERT INTO orb_payments(nonce, request_id, request_hash, state) VALUES(?, 'r', 'h', ?)");
+  insert.run('n-done', 'completed');
+  insert.run('n-err', 'unpaid_error');
+  const gate = () => {
+    const out = execFileSync(process.execPath, ['--input-type=module', '-e', gateJs], { env: { ...process.env, X402_STATE_DB: dbPath, X402_JOURNAL_TABLES: tables.join(',') }, encoding: 'utf8' });
+    return Object.fromEntries(out.trim().split('\n').map(l => l.split('\t')).filter(c => c[0] === 'TOTAL' || c[1] === 'orb_payments').map(c => [c[0] === 'TOTAL' ? 'total' : 'orbs', c[0] === 'TOTAL' ? c[1] : c[3]]));
+  };
+  assert.deepEqual(gate(), { orbs: '0', total: '0' }, 'finished orb rows do not block');
+  insert.run('n-creating', 'creating');
+  assert.deepEqual(gate(), { orbs: '1', total: '1' }, 'an orb between verify and settle blocks the cutover');
+  db.prepare("UPDATE orb_payments SET state='settlement_unknown' WHERE nonce='n-creating'").run();
+  assert.deepEqual(gate(), { orbs: '1', total: '1' });
+  db.close();
 });

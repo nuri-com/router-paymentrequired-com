@@ -167,9 +167,13 @@ Rules the code keeps:
   reconciliation (`503`), never charged again automatically.
 - Public body is only `{task, model, ttl_s}`; models, time and step cap
   come from `deployment-direct.json` (`orbs`: `priceUSDC` 0.05, `models`,
-  `maxTtlS` 600, `maxCalls` 100). No client header is forwarded to orbd.
-- Token routes forward only the caller's per-orb token, marked public;
-  the owner bearer is never used there, and presenting it is a 404.
+  `maxTtlS` 600, `maxCalls` 100, `maxQueued` 4). Before the create the router
+  reads orbd `/healthz` with the owner bearer; `counts.queued >= maxQueued` (or
+  no counts) answers 503 `orbs_busy` with `Retry-After: 120`, nothing settled.
+  No client header is forwarded to orbd.
+- Token routes forward only the caller's per-orb token, read only from
+  `Authorization: Bearer` (no `?token=`); the owner bearer is never used
+  there, and presenting it is a 404. orbd is bearer-only, no tier header.
 - `/v1/internal/orbs*` (`POST`, `GET` list, `GET /{id}`, `GET
   /{id}/result`, `DELETE /{id}`) is the owner's free route: the
   `INTERNAL_BEARER` opens it, it is forwarded to orbd as admin (any model,
