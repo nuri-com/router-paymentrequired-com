@@ -8,6 +8,12 @@
 - **Frage:** Orbs gehören unter router.paymentrequired.com. — https://github.com/nuri-com/router-paymentrequired-com/pull/18
 - **Ziel:** Orbs öffentlich machen, damit Leute sie testen können. — `8769222`
 
+## 2026-10-05 — emino
+
+- "check router.paymentrequired.com, fix die models, warum geht der schon wieder nicht" — `77a5713`, `fc5c3ec`, `ad6c41c`
+- **Regel:** Änderungen auf dem Server 100% auf GitHub, mit CHANGELOG + /logs-update. — `feat/sonnet-5-5` gepusht, `fix/probe-budget`
+- Sucht Kolibri (Aleph Alpha) im LLM Gateway: nicht im Router, nicht auf llmgateway.io, nicht auf OpenRouter. — emino (direkt)
+
 ## 2026-09-20 — emino
 
 - "add stepfun.ai here in hermes and also to my router.paymentrequired.com" — Key XcAc…F2x (Subscription, /step_plan/v1).
