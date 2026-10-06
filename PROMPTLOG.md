@@ -2,6 +2,8 @@
 
 ## 2026-10-06 — emino
 
+- **Ziel:** Orbs vernünftig online deployen, mit dem eigenen Bearer gratis und mit x402 für alle anderen. — `de28b5e`
+- **Frage:** Einem Orb sagen können: nutz Modell x und MCP y und tue z. Antwort: Modell und Aufgabe ja, MCP noch nicht (Image ohne `mcp`-Paket, kein Netz zum MCP-Server). — `de28b5e`
 - **Regel:** Geld-Pfad-Review der Orbs (3×P1, P2, P3) auf beiden Orbs-Branches fixen, mit Tests, ohne Deploy. — `e8fe1b2`
 - **Regel:** Orbs unter router.paymentrequired.com: öffentlich x402-gegated, mit meinem Bearer gratis, Rechenlast bleibt auf der Agent-Box. — `6401703`, `0d40f8b`
 - **Regel:** Orbs auch mit x402 gaten, mit meinem Bearer gratis und praktisch ohne Limit (500 Schritte). — `1ee3214`, https://github.com/nuri-com/router-paymentrequired-com/pull/26
