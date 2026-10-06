@@ -5,23 +5,26 @@ An orb = one gVisor container from the pinned orb image: fresh tmpfs HERMES_HOME
 no memory/skills, read-only rootfs, NO network except the gateway below.
 
 Two listeners:
-  API      127.0.0.1:8765   behind Caddy for the public; loopback callers are admin.
+  API      127.0.0.1:8765   behind Caddy for the public; only the admin bearer is admin.
   Gateway  172.28.0.1:8766  the ONLY thing an orb can reach. It holds the real router
                             key, so the orb gets a per-orb token with a call cap and
                             a pinned model, never the key.
 
-Public requests are recognised by the X-Orb-Public header that Caddy sets; anything
-without it came from loopback (root on this box) and is admin.
+A caller is admin only with `Authorization: Bearer <ADMIN_KEY>`; everyone else,
+loopback included, is public. No header or source address grants admin.
 """
 import asyncio
+import ipaddress
 import json
 import os
 import re
 import secrets
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -62,6 +65,9 @@ MAX_TOKENS_CAP = 8192
 MAX_TASK_BYTES = 256 * 1024
 ALLOWED_FIELDS = {"task", "model", "ttl_s", "files"}
 DONE = ("done", "failed", "timeout", "killed")
+GW_IN_FLIGHT = {}
+INTERNAL_ERROR = "orbd: internal error"
+STRIP_KEYS = ("models", "provider", "route", "transforms", "fallbacks")
 
 COLUMNS = {
     "status": "TEXT", "task": "TEXT", "model": "TEXT",
@@ -95,27 +101,63 @@ def row(oid):
     return dict(r) if r else None
 
 
+def bearer(request):
+    """The credential after an exact "Bearer " prefix, else ""."""
+    h = request.headers.get("Authorization", "")
+    return h[7:] if h.startswith("Bearer ") else ""
+
+
+def token_eq(given, expected):
+    """Constant-time comparison on bytes; any odd value is simply "no match"."""
+    if not given or not expected:
+        return False
+    try:
+        return secrets.compare_digest(given.encode("utf-8"), expected.encode("utf-8"))
+    except Exception:
+        return False
+
+
 def is_admin_bearer(request):
-    tok = request.headers.get("Authorization", "")[7:]
-    return bool(tok) and secrets.compare_digest(tok, ADMIN_KEY)
+    return token_eq(bearer(request), ADMIN_KEY)
 
 
 def is_public(request):
-    return request.headers.get("X-Orb-Public") == "1" and not is_admin_bearer(request)
+    return not is_admin_bearer(request)
 
 
 def client_ip(request):
-    return (request.headers.get("X-Real-IP") or request.remote or "?")[:64]
+    raw = (request.headers.get("X-Real-IP") or request.remote or "").strip()
+    try:
+        a = ipaddress.ip_address(raw)
+        if a.version == 6:
+            if a.ipv4_mapped:
+                return str(a.ipv4_mapped)
+            return str(ipaddress.IPv6Network((int(a), 64), strict=False))
+        return str(a)
+    except Exception:
+        return "?"
 
 
 def authorized(request, job):
-    """Admin (loopback) sees everything; a public caller needs this orb's own token."""
+    """Admin (bearer) sees everything; a public caller needs this orb's own token."""
     if not job:
         return False
     if not is_public(request):
         return True
-    tok = request.headers.get("Authorization", "")[7:] or request.query.get("token", "")
-    return bool(tok) and secrets.compare_digest(tok, job["token"] or "")
+    return token_eq(bearer(request), job["token"] or "")
+
+
+def force_remove(name):
+    """docker rm -f until docker inspect no longer finds the container (max 5 tries, 1 s apart)."""
+    for i in range(5):
+        if i:
+            time.sleep(1)
+        try:
+            subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=60)
+            if subprocess.run(["docker", "inspect", name], capture_output=True, timeout=60).returncode != 0:
+                return
+        except Exception as e:
+            print(f"orbd: docker rm {name}: {e!r}", file=sys.stderr, flush=True)
 
 
 # ---------------------------------------------------------------- orb execution
@@ -128,6 +170,7 @@ def spawn(oid, model, task, ttl, workdir, gw_token, max_turns):
     argv = [
         "docker", "run", "--rm", "--network", NETWORK, "--name", oid,
         "--runtime", RUNTIME, "--read-only",
+        "--log-opt", "max-size=1m", "--log-opt", "max-file=1",
         # a default tmpfs is root:root 0700 and the orb user could not traverse it
         "--tmpfs", "/home/orb:rw,noexec,nosuid,size=256m,uid=10001,gid=10001,mode=755",
         "--tmpfs", "/tmp:rw,noexec,nosuid,size=128m,uid=10001,gid=10001,mode=1777",
@@ -138,26 +181,53 @@ def spawn(oid, model, task, ttl, workdir, gw_token, max_turns):
         "-e", f"ORB_MODEL={model}", "-e", f"ORB_MAX_TURNS={max_turns}",
         "-e", f"ORB_ROUTER_BASE=http://{GW_BIND}:{GW_PORT}/v1",
         "-e", "ORB_ROUTER_KEY",  # the per-orb gateway token, inherited from env, not argv
-        IMAGE, task,
+        "-e", "ORB_TASK",  # the task, inherited from env, never an argv element
+        IMAGE,
     ]
     t0 = now()
     code = None
     try:
-        with open(log_path, "w") as log:
-            p = subprocess.run(argv, stdout=log, stderr=subprocess.STDOUT, timeout=ttl,
-                               env={**os.environ, "ORB_ROUTER_KEY": gw_token})
+        with open(log_path, "wb") as log:
+            with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  env={**os.environ, "ORB_ROUTER_KEY": gw_token, "ORB_TASK": task}) as p:
+                def drain():
+                    remaining = 1_000_000
+                    while chunk := p.stdout.read(65536):
+                        if remaining:
+                            kept = chunk[:remaining]
+                            try:
+                                log.write(kept)
+                                log.flush()
+                                remaining -= len(kept)
+                            except OSError:
+                                remaining = 0  # keep draining even if the log cannot be written
+
+                reader = threading.Thread(target=drain)
+                reader.start()
+                try:
+                    p.wait(timeout=ttl)
+                finally:
+                    if p.poll() is None:
+                        p.kill()
+                    p.wait()
+                    reader.join()
         code = p.returncode
         status = "done" if code == 0 else "failed"
-        if status == "done" and not log_path.read_text(errors="replace").strip():
-            status = "failed"  # hermes exits 0 with empty stdout on auth/provider failure
     except subprocess.TimeoutExpired:
-        subprocess.run(["docker", "rm", "-f", oid], capture_output=True, timeout=60)
+        force_remove(oid)
         status = "timeout"
     except Exception as e:
-        with open(log_path, "a") as log:
-            log.write(f"\norbd: spawn failed: {e}\n")
+        print(f"orbd: spawn {oid} failed: {e!r}", file=sys.stderr, flush=True)
+        with open(log_path, "ab") as log:
+            remaining = max(0, 1_000_000 - log.tell())
+            log.write(f"\n{INTERNAL_ERROR}\n".encode()[:remaining])
         status = "failed"
-    out = log_path.read_text(errors="replace") if log_path.exists() else ""
+    out = ""
+    if log_path.exists():
+        with open(log_path, "rb") as log:
+            out = log.read(1_000_000).decode(errors="replace")
+    if status == "done" and not out.strip():
+        status = "failed"  # hermes exits 0 with empty stdout on auth/provider failure
     return status, out, code, round(now() - t0, 2)
 
 
@@ -180,23 +250,57 @@ def make_workdir(oid, files):
 
 def collect_artifacts(workdir):
     """Small text files an admin orb left in /work, returned with the result."""
-    out, total = {}, 0
-    for p in sorted(Path(workdir).rglob("*")):
-        if not p.is_file() or len(out) >= 20 or any(part.startswith(".") for part in p.relative_to(workdir).parts):
-            continue
-        try:
-            text = p.read_text()
-        except Exception:
-            continue  # binary or unreadable
-        if len(text) <= 100_000 and total + len(text) <= 500_000:
-            out[str(p.relative_to(workdir))] = text
-            total += len(text)
+    out, total, visited = {}, 0, 0
+    root = Path(workdir).resolve()
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
+    try:
+        pending = [(os.open(workdir, flags), Path())]
+    except OSError:
+        return out
+    try:
+        while pending and visited < 2000 and len(out) < 20 and total < 500_000:
+            directory, relative = pending.pop()
+            try:
+                with os.scandir(directory) as entries:
+                    for entry in entries:
+                        if visited >= 2000 or len(out) >= 20 or total >= 500_000:
+                            break
+                        visited += 1
+                        if entry.name.startswith("."):
+                            continue
+                        rel = relative / entry.name
+                        try:
+                            info = os.lstat(entry.name, dir_fd=directory)
+                            if stat.S_ISLNK(info.st_mode) or not (root / rel).resolve().is_relative_to(root):
+                                continue
+                            if stat.S_ISDIR(info.st_mode):
+                                pending.append((os.open(entry.name, flags, dir_fd=directory), rel))
+                            elif stat.S_ISREG(info.st_mode) and info.st_size <= min(100_000, 500_000 - total):
+                                fd = os.open(entry.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                                             dir_fd=directory)
+                                with os.fdopen(fd, "rb") as f:
+                                    info = os.fstat(f.fileno())
+                                    if not stat.S_ISREG(info.st_mode) or info.st_size > min(100_000, 500_000 - total):
+                                        continue
+                                    data = f.read(min(100_001, 500_000 - total))
+                                    total += len(data)  # binary/unusable data also consumes the read budget
+                                    if len(data) <= 100_000 and len(data) == info.st_size:
+                                        out[str(rel)] = data.decode("utf-8")
+                        except (OSError, ValueError, RuntimeError):
+                            pass  # binary, unreadable, or unresolvable
+            except OSError:
+                pass  # unreadable directory
+            finally:
+                os.close(directory)
+    finally:
+        for directory, _ in pending:
+            os.close(directory)
     return out
 
 
 async def run_one(oid):
     job = row(oid)
-    if not job:
+    if not job or job["status"] != "running":
         return
     workdir = None
     try:
@@ -208,13 +312,14 @@ async def run_one(oid):
     try:
         ttl = min(int((ROOT / "run" / oid / "ttl.txt").read_text()), MAX_TTL)
     except Exception:
-        ttl = DEFAULT_TTL
+        ttl = PUBLIC_TTL if job["public"] else DEFAULT_TTL
     try:
         status, out, code, dur = await asyncio.to_thread(
             spawn, oid, job["model"], job["task"], ttl, workdir, job["gw_token"], job["call_cap"])
-        artifacts = json.dumps(collect_artifacts(workdir)) if workdir else None
+        artifacts = json.dumps(await asyncio.to_thread(collect_artifacts, workdir)) if workdir else None
     except Exception as e:
-        status, out, code, dur = "failed", f"orbd: {e}", None, 0
+        print(f"orbd: run {oid} failed: {e!r}", file=sys.stderr, flush=True)
+        status, out, code, dur = "failed", INTERNAL_ERROR, None, 0
         artifacts = None
     c = db()
     # a DELETE may have marked it killed meanwhile; never overwrite that
@@ -238,12 +343,16 @@ async def worker(app):
                 "SELECT id FROM orbs WHERE status='queued' AND (public=0 OR "
                 "(SELECT COUNT(*) FROM orbs WHERE status='running' AND public=1) < ?) "
                 "ORDER BY created LIMIT 1", (PUBLIC_RUNNING,)).fetchone()
+            claimed = False
             if r:
-                c.execute("UPDATE orbs SET status='running', started=? WHERE id=?", (now(), r[0]))
+                claimed = c.execute("UPDATE orbs SET status='running', started=? WHERE id=? AND status='queued'",
+                                    (now(), r[0])).rowcount == 1
                 c.commit()
             c.close()
             if not r:
                 await asyncio.sleep(1)
+                continue
+            if not claimed:
                 continue
             live.add(asyncio.create_task(run_one(r[0])))
         except Exception as e:
@@ -255,10 +364,17 @@ async def worker(app):
 
 async def create(request):
     public = is_public(request)
-    if public and (request.content_length or 0) > PUBLIC_BODY_BYTES:
-        raise web.HTTPRequestEntityTooLarge(max_size=PUBLIC_BODY_BYTES, actual_size=request.content_length or 0)
+    if public:
+        data = bytearray()
+        while len(data) <= PUBLIC_BODY_BYTES:
+            chunk = await request.content.read(PUBLIC_BODY_BYTES + 1 - len(data))
+            if not chunk:
+                break
+            data.extend(chunk)
+        if len(data) > PUBLIC_BODY_BYTES:
+            raise web.HTTPRequestEntityTooLarge(max_size=PUBLIC_BODY_BYTES, actual_size=len(data))
     try:
-        body = await request.json()
+        body = json.loads(data) if public else await request.json()
     except Exception:
         raise web.HTTPBadRequest(text="JSON body required")
     if not isinstance(body, dict) or len(json.dumps(body)) > MAX_TASK_BYTES:
@@ -278,7 +394,10 @@ async def create(request):
         model = body.get("model") or PUBLIC_MODELS[0]
         if model not in PUBLIC_MODELS:
             raise web.HTTPBadRequest(text=f"model must be one of {PUBLIC_MODELS}")
-        ttl = min(int(body.get("ttl_s") or PUBLIC_TTL), PUBLIC_TTL)
+        ttl = body.get("ttl_s", PUBLIC_TTL)
+        if type(ttl) is not int:
+            raise web.HTTPBadRequest(text="ttl_s must be an integer")
+        ttl = max(30, min(ttl, PUBLIC_TTL))
         cap = PUBLIC_CALLS
         c = db()
         hour = c.execute("SELECT COUNT(*) FROM orbs WHERE public=1 AND ip=? AND created>?", (ip, now() - 3600)).fetchone()[0]
@@ -294,7 +413,10 @@ async def create(request):
             raise web.HTTPTooManyRequests(text=why, headers={"Retry-After": "600"})
     else:
         model = body.get("model") or DEFAULT_MODEL
-        ttl = min(int(body.get("ttl_s") or DEFAULT_TTL), MAX_TTL)
+        ttl = body.get("ttl_s", DEFAULT_TTL)
+        if type(ttl) is not int:
+            raise web.HTTPBadRequest(text="ttl_s must be an integer")
+        ttl = max(30, min(ttl, MAX_TTL))
         cap = ADMIN_CALLS
     oid = "orb-" + uuid.uuid4().hex[:12]
     token = secrets.token_urlsafe(24)
@@ -317,7 +439,10 @@ async def status(request):
     tail = ""
     lp = LOG_DIR / f"{job['id']}.log"
     if lp.exists():
-        tail = "\n".join(lp.read_text(errors="replace").splitlines()[-40:])
+        with open(lp, "rb") as log:
+            log.seek(0, os.SEEK_END)
+            log.seek(max(0, log.tell() - 8192))
+            tail = "\n".join(log.read(8192).decode(errors="replace").splitlines()[-40:])
     return web.json_response({k: job[k] for k in ("id", "status", "model", "created", "started", "finished",
                                                   "duration_s", "exit_code", "calls")} | {"log_tail": tail})
 
@@ -345,7 +470,7 @@ async def delete(request):
                   (now(), oid))
         c.commit()
         c.close()
-        subprocess.run(["docker", "rm", "-f", oid], capture_output=True, timeout=30)
+        await asyncio.to_thread(force_remove, oid)
         # a queued orb never reaches run_one, so nothing else would remove its run dir
         shutil.rmtree(ROOT / "run" / oid, ignore_errors=True)
     return web.json_response({"orb_id": oid, "status": "killed"})
@@ -388,51 +513,75 @@ async def llms(request):
 # --------------------------------------------------------------------- gateway
 
 def gw_job(request):
-    tok = request.headers.get("Authorization", "")[7:]
+    tok = bearer(request)
+    try:
+        tok.encode("utf-8")
+    except UnicodeError:
+        tok = ""
     if not tok:
         raise web.HTTPUnauthorized()
     c = db()
     c.row_factory = sqlite3.Row
     r = c.execute("SELECT * FROM orbs WHERE gw_token=? AND status='running'", (tok,)).fetchone()
     c.close()
-    if not r:
+    if not r or not token_eq(tok, r["gw_token"] or ""):
         raise web.HTTPUnauthorized()
     return dict(r)
 
 
 async def gw_chat(request):
     job = gw_job(request)
-    if job["calls"] >= job["call_cap"]:
-        raise web.HTTPTooManyRequests(text="model call limit for this orb reached")
+    oid = job["id"]
+    if GW_IN_FLIGHT.get(oid, 0) >= 4:
+        raise web.HTTPTooManyRequests(text="too many in-flight requests for this orb")
+    GW_IN_FLIGHT[oid] = GW_IN_FLIGHT.get(oid, 0) + 1
     try:
-        body = await asyncio.wait_for(request.json(), timeout=10)
-    except Exception:
-        raise web.HTTPBadRequest()
-    body["model"] = job["model"]  # the orb can only ever use the model it was dispatched with
-    for k in ("max_tokens", "max_completion_tokens"):
-        if isinstance(body.get(k), int):
-            body[k] = min(body[k], MAX_TOKENS_CAP)
-    c = db()
-    c.execute("UPDATE orbs SET calls=calls+1 WHERE id=?", (job["id"],))
-    c.commit()
-    c.close()
-    async with ClientSession(timeout=ClientTimeout(total=300)) as s:
-        async with s.post(ROUTER_BASE + "/chat/completions", json=body,
-                          headers={"Authorization": "Bearer " + ROUTER_KEY}) as up:
-            resp = web.StreamResponse(status=up.status,
-                                      headers={"Content-Type": up.headers.get("Content-Type", "application/json")})
-            await resp.prepare(request)
-            async for chunk in up.content.iter_chunked(8192):
-                await resp.write(chunk)
-            await resp.write_eof()
-            return resp
+        try:
+            body = await asyncio.wait_for(request.json(), timeout=10)
+        except Exception:
+            raise web.HTTPBadRequest()
+        if not isinstance(body, dict):
+            raise web.HTTPBadRequest()
+        for k in STRIP_KEYS:
+            body.pop(k, None)  # router-specific routing keys could bypass model pinning
+        body["model"] = job["model"]  # the orb can only ever use its pinned model
+        for k in ("max_tokens", "max_completion_tokens"):
+            if k in body:
+                if type(body[k]) is not int or body[k] <= 0:
+                    raise web.HTTPBadRequest(text=f"{k} must be a positive integer")
+                body[k] = min(body[k], MAX_TOKENS_CAP)
+        if "max_tokens" not in body and "max_completion_tokens" not in body:
+            body["max_tokens"] = MAX_TOKENS_CAP
+        body["n"] = 1
+        c = db()
+        try:
+            reserved = c.execute(
+                "UPDATE orbs SET calls=calls+1 WHERE id=? AND gw_token=? "
+                "AND status='running' AND calls<call_cap", (oid, job["gw_token"])).rowcount
+            c.commit()
+        finally:
+            c.close()
+        if reserved != 1:
+            raise web.HTTPTooManyRequests(text="model call limit for this orb reached")
+        async with ClientSession(timeout=ClientTimeout(total=300)) as s:
+            async with s.post(ROUTER_BASE + "/chat/completions", json=body,
+                              headers={"Authorization": "Bearer " + ROUTER_KEY}) as up:
+                resp = web.StreamResponse(status=up.status,
+                                          headers={"Content-Type": up.headers.get("Content-Type", "application/json")})
+                await resp.prepare(request)
+                async for chunk in up.content.iter_chunked(8192):
+                    await resp.write(chunk)
+                await resp.write_eof()
+                return resp
+    finally:
+        GW_IN_FLIGHT[oid] -= 1
+        if not GW_IN_FLIGHT[oid]:
+            del GW_IN_FLIGHT[oid]
 
 
 async def gw_models(request):
-    gw_job(request)
-    async with ClientSession(timeout=ClientTimeout(total=30)) as s:
-        async with s.get(ROUTER_BASE + "/models", headers={"Authorization": "Bearer " + ROUTER_KEY}) as up:
-            return web.Response(status=up.status, body=await up.read(), content_type="application/json")
+    job = gw_job(request)
+    return web.json_response({"object": "list", "data": [{"id": job["model"], "object": "model"}]})
 
 
 # ------------------------------------------------------------------------ main
@@ -447,6 +596,14 @@ def main():
               "WHERE status='running'", (now(),))
     c.commit()
     c.close()
+    # the orbs just marked failed may still have live containers; remove every orb- container
+    try:
+        ids = subprocess.run(["docker", "ps", "-aq", "--filter", "name=^orb-"],
+                             capture_output=True, text=True, timeout=60).stdout.split()
+        for cid in ids:
+            subprocess.run(["docker", "rm", "-f", cid], capture_output=True, timeout=60)
+    except Exception as e:
+        print(f"orbd: startup cleanup failed: {e!r}", file=sys.stderr, flush=True)
 
     app = web.Application(client_max_size=1024 * 1024)
     app.router.add_get("/", index)

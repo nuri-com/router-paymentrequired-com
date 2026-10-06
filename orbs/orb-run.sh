@@ -32,4 +32,5 @@ plugins:
 EOF
 : > "$HERMES_HOME/.env"
 export ORB_ROUTER_KEY="${ORB_ROUTER_KEY:-}"
-exec /usr/local/bin/hermes -z "$1" --ignore-user-config --ignore-rules --yolo --toolset terminal,file,search
+# The task arrives in ORB_TASK, never as an argument: a task starting with "-" must not be read as a flag.
+exec /usr/local/bin/hermes -z "${ORB_TASK:-$1}" --ignore-user-config --ignore-rules --yolo --toolset terminal,file,search

@@ -12,9 +12,9 @@ Status: **v0.1.0**, 2026-10-06, Hermes agent for emino. Runs on the agent box `1
 
 ```mermaid
 flowchart LR
-    V[Visitor / agent] -->|HTTPS| C[Caddy<br/>sets X-Orb-Public + X-Real-IP]
+    V[Visitor / agent] -->|HTTPS| C[Caddy<br/>sets X-Real-IP]
     C -->|only / /llms.txt /healthz /v1/orbs*| D[orbd API<br/>127.0.0.1:8765]
-    A[Admin on the box<br/>no header = admin] -->|loopback| D
+    A[Owner<br/>Bearer = router key] -->|Bearer| D
     D -->|docker run --runtime runsc| O[orb<br/>gVisor, read-only, no network]
     O -->|per-orb token| G[orbd gateway<br/>172.28.0.1:8766]
     G -->|real router key<br/>model pinned, call cap| R[router.paymentrequired.com<br/>/v1/internal]
@@ -43,7 +43,7 @@ sequenceDiagram
 
 ## Endpoints (read from `orbd.py`)
 
-API on `127.0.0.1:8765`. Public callers come through Caddy; a request without `X-Orb-Public: 1` came from loopback and is admin.
+API on `127.0.0.1:8765`. Public callers come through Caddy. A caller is admin only with `Authorization: Bearer <router key>`; no header, no source address (loopback included) grants admin.
 
 | Method + path | Who | What |
 |---|---|---|
@@ -57,7 +57,7 @@ API on `127.0.0.1:8765`. Public callers come through Caddy; a request without `X
 | `GET /v1/orbs/{id}/result` | token | output once finished (409 while running) |
 | `DELETE /v1/orbs/{id}` | token | kill; the kill is not overwritten by a late finish |
 
-Token = `Authorization: Bearer <token>` or `?token=`. Admin needs none: either a loopback call without the Caddy header, or `Authorization: Bearer <router key>` (the owner's `ROUTER_INTERNAL_KEY`) even through Caddy; a wrong bearer gets the public trial rules. A wrong or missing token returns 404, never 403, so ids cannot be probed.
+Orb token = `Authorization: Bearer <token>` (header only, the `?token=` fallback is gone). Admin = `Authorization: Bearer <router key>` (the owner's `ROUTER_INTERNAL_KEY`) with an exact `Bearer ` prefix, compared in constant time; anything else, including a wrong bearer, gets the public trial rules.
 
 Gateway on `172.28.0.1:8766` (reachable only from `orb-net`): `POST /v1/chat/completions` (model forced to the orb's model, `max_tokens` capped at 8192, call cap per orb, streams through) and `GET /v1/models`. Any other token returns 401.
 
@@ -99,7 +99,7 @@ Each row is a check in [`smoke.py`](smoke.py), run on the box against the live d
 | Every model the router lists, through the dispatcher | `8 model sweep` |
 | No leftover containers or run dirs | `9` |
 
-Also checked from outside through the real Caddy edge: a public orb ran and returned `edge-42`; the job list returns 404; `X-Orb-Public: 0` is overwritten by Caddy and does not grant admin.
+Also checked from outside through the real Caddy edge: a public orb ran and returned `edge-42`; the job list returns 404; `X-Orb-Public` is no longer read at all.
 
 ## Files
 
@@ -114,7 +114,7 @@ Also checked from outside through the real Caddy edge: a public orb ran and retu
 
 ## Run and deploy
 
-On the box: `/srv/orbd.py`, `/srv/index.html`, `/srv/llms.txt`, units in `/etc/systemd/system/`, key in `/root/.router_key`, state in `/srv/orbd/`, Caddy site in `/etc/caddy/Caddyfile` (backup `Caddyfile.before-orb`). Image `orb:6`. Client: skill `orb-dispatch` (`scripts/orb.py run "task" --model M --file F --out DIR`). Check: `systemctl is-active orbd orb-firewall caddy`, then `python3 smoke.py` (add `SWEEP=0` to skip the model sweep).
+On the box: `/srv/orbd.py`, `/srv/index.html`, `/srv/llms.txt`, units in `/etc/systemd/system/`, key in `/root/.router_key`, state in `/srv/orbd/`, Caddy site in `/etc/caddy/Caddyfile` (backup `Caddyfile.before-orb`). Image `orb:7`. Client: skill `orb-dispatch` (`scripts/orb.py run "task" --model M --file F --out DIR`). Check: `systemctl is-active orbd orb-firewall caddy`, then `python3 smoke.py` (add `SWEEP=0` to skip the model sweep).
 
 Rollback: remove the `orb.…sslip.io` block from the Caddyfile and `systemctl reload caddy` (public access gone at once); `systemctl stop orbd` stops dispatching.
 

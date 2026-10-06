@@ -29,6 +29,9 @@ PUB = {"X-Orb-Public": "1", "X-Real-IP": f"198.51.100.{random.randint(1, 250)}"}
 
 
 def call(method, path, body=None, headers=None, timeout=20, base=ORBD):
+    headers = dict(headers or {})
+    if not {"X-Real-IP", "Authorization", "X-Smoke-Anon"} & set(headers):
+        headers["Authorization"] = "Bearer " + KEY  # admin is bearer-only since the hardening
     req = urllib.request.Request(base + path, method=method,
                                  data=json.dumps(body).encode() if body is not None else None,
                                  headers={"Content-Type": "application/json", **(headers or {})})
@@ -186,6 +189,74 @@ gwtok = dbc.execute("SELECT gw_token, calls FROM orbs WHERE id=?", (pid,)).fetch
 check("P6 gateway token cleared after the orb finished, calls counted", gwtok and gwtok[0] is None and gwtok[1] >= 1, gwtok)
 st401 = sh("curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Authorization: Bearer nope' -d '{}' http://172.28.0.1:8766/v1/chat/completions")
 check("P7 gateway rejects unknown token", st401 == "401", st401)
+
+
+# N hardening from the two security reviews
+import concurrent.futures
+ANON = {"X-Smoke-Anon": "1"}
+check("N1 loopback without a bearer is NOT admin", call("GET", "/v1/orbs", headers=ANON)[0] != 200
+      and call("GET", "/healthz", headers=ANON)[1] == {"ok": True}, call("GET", "/healthz", headers=ANON))
+check("N2 X-Orb-Public: 0 grants nothing", call("GET", "/v1/orbs", headers={"X-Orb-Public": "0", **ANON})[0] != 200)
+check("N3 admin bearer works with edge headers present", call("GET", "/v1/orbs", headers={**PUB, "Authorization": "Bearer " + KEY})[0] == 200)
+odd = ["Bearer \u00e9", "Bearer", "bearer " + KEY, "Bearer  " + KEY, "Bearer " + KEY + "x", "Basic " + KEY]
+codes_odd = [call("GET", "/v1/orbs", headers={**PUB, "Authorization": b})[0] for b in odd]
+check("N4 odd or near-miss bearers are never admin and never 500", all(c in (401, 403, 404) for c in codes_odd), codes_odd)
+codes_ttl = [call("POST", "/v1/orbs", {"task": "x", "ttl_s": v})[0] for v in (True, "abc", None, 1.5)]
+check("N5 ttl_s must be an integer", codes_ttl == [400, 400, 400, 400], codes_ttl)
+st, d = call("POST", "/v1/orbs", {"task": "ttl floor", "ttl_s": -5})
+check("N5 negative ttl_s is clamped to 30, not accepted as-is", st == 200 and d.get("ttl_s") == 30, (st, d))
+if st == 200:
+    call("DELETE", f"/v1/orbs/{d['orb_id']}")
+dbn = sqlite3.connect("/srv/orbd/orbd.db")
+seg, last = random.randint(1, 9999), random.randint(1, 250)
+for ip, want in ((f"2001:db8:{seg:x}:2::abcd", f"2001:db8:{seg:x}:2::/64"), (f"::ffff:203.0.113.{last}", f"203.0.113.{last}")):
+    st, d = call("POST", "/v1/orbs", {"task": "ip probe"}, {**PUB, "X-Real-IP": ip})
+    got = dbn.execute("SELECT ip FROM orbs WHERE id=?", (d["orb_id"],)).fetchone() if st == 200 else None
+    check(f"N6 client ip {ip} is stored as {want}", st == 200 and got and got[0] == want, (st, got))
+    if st == 200:
+        call("DELETE", f"/v1/orbs/{d['orb_id']}", headers={**PUB, "X-Real-IP": ip, "Authorization": "Bearer " + d["token"]})
+
+# N7 gateway: call-cap race, odd limits, pinned model list (needs an orb that stays running)
+rid, _ = submit("Use the terminal tool to run `sleep 150`, then reply DONE.", model=pm, ttl=200)
+gw, t0 = None, time.time()
+while time.time() - t0 < 120 and not gw:
+    row = dbn.execute("SELECT gw_token, calls FROM orbs WHERE id=? AND status='running'", (rid,)).fetchone()
+    gw = row[0] if row and row[0] else None
+    time.sleep(0.5)
+if not gw:
+    check("N7 orb reached running with a gateway token", False, "never running")
+else:
+    G = "http://172.28.0.1:8766"
+    H = {"Authorization": "Bearer " + gw}
+    msg = [{"role": "user", "content": "Say OK"}]
+    check("N7 non-positive or non-integer max_tokens rejected",
+          [call("POST", "/v1/chat/completions", {"messages": msg, "max_tokens": v}, H, 30, G)[0] for v in (-1, "5", 0)] == [400, 400, 400])
+    st, ml = call("GET", "/v1/models", headers=H, base=G)
+    check("N7 gateway lists only the pinned model", st == 200 and [m["id"] for m in ml["data"]] == [pm], (st, ml))
+    before = dbn.execute("SELECT calls FROM orbs WHERE id=?", (rid,)).fetchone()[0]
+    cap = before + 3
+    dbn.execute("UPDATE orbs SET call_cap=? WHERE id=?", (cap, rid)); dbn.commit()
+    def one(_):
+        return call("POST", "/v1/chat/completions", {"messages": msg, "max_tokens": 5, "n": 3, "models": ["x"]}, H, 90, G)
+    with concurrent.futures.ThreadPoolExecutor(12) as ex:
+        res = list(ex.map(one, range(12)))
+    n200 = sum(1 for st_, _b in res if st_ == 200)
+    n429 = sum(1 for st_, _b in res if st_ == 429)
+    after = dbn.execute("SELECT calls FROM orbs WHERE id=?", (rid,)).fetchone()[0]
+    check("N7 call cap holds under 12 parallel calls", after <= cap and n200 <= 3 and n200 + n429 >= 10,
+          f"before={before} cap={cap} after={after} 200={n200} 429={n429} codes={[r[0] for r in res]}")
+    ok_body = next((b for st_, b in res if st_ == 200 and isinstance(b, dict)), None)
+    check("N7 n is forced to 1", ok_body is None or len(ok_body.get("choices", [])) == 1, ok_body and len(ok_body.get("choices", [])))
+call("DELETE", f"/v1/orbs/{rid}")
+
+# N8 symlinks planted by an admin orb must not leak host files through artifacts
+sid, _ = submit("Use the terminal tool to run exactly: ln -s /etc/hostname /work/leak.txt; ln -s /etc /work/etcdir; echo ok > /work/ok.txt   Then reply DONE.", model="step-5-preview", ttl=240)
+ss, _o = wait(sid, 300)
+arts = call("GET", f"/v1/orbs/{sid}/result")[1].get("artifacts", {})
+hostname = open("/etc/hostname").read().strip()
+check("N8 symlinks are not followed, regular files still returned",
+      "ok.txt" in arts and not any(k.startswith(("leak", "etcdir")) for k in arts) and not any(hostname in v for v in arts.values()),
+      (ss.get("status"), list(arts)))
 
 # 8 model sweep (admin path, every router model)
 if SWEEP:
