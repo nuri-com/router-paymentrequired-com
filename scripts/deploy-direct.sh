@@ -39,7 +39,7 @@ RELEASES_DIR="$HOST_ROOT/releases"
 RUNTIME_ENV=/opt/llmgateway/x402/runtime.env
 CONFIG_FILE=./deployment-direct.json
 CONTAINER_STATE_DB=/state/payments.sqlite
-JOURNAL_TABLES="payments postpriced_invoices postpriced_nonces gateway_chat gateway_chat_nonces"
+JOURNAL_TABLES="payments postpriced_invoices postpriced_nonces gateway_chat gateway_chat_nonces orb_payments"
 HEALTH_URL=http://127.0.0.1:8404/healthz
 CHALLENGE_URL=http://127.0.0.1:8404/v1/chat/completions
 HEALTH_TIMEOUT_S=60
@@ -129,7 +129,10 @@ build_image() {
     die "built image revision label is '$label', expected '$SHA'; the health assertion could never pass"
 }
 
-# --- step 3: in-flight payment gate (all five journal tables) ----------------------------------
+# --- step 3: in-flight payment gate (all six journal tables) -----------------------------------
+# orb_payments (orbs-gate.mjs) uses the same `state` column; its in-flight states are 'creating'
+# (orb being created between verify and settle) and 'settlement_unknown'. 'creating' is counted
+# for every table; no other table uses it.
 # The gate body is read with `read -d ''` rather than `$(cat <<'JS' …)`: that nesting mis-parses on
 # the BSD bash 3.2 that operators run locally, while `read` behaves identically on bash 3.2 and 5.
 IFS= read -r -d '' JOURNAL_JS <<'JS' || true
@@ -142,7 +145,7 @@ let total = 0;
 for (const t of tables) {
   const present = !!has.get(t);
   const n = present
-    ? Number(db.prepare('SELECT count(*) AS n FROM "' + t + '" WHERE state IN (\'generating\',\'settling\',\'settlement_unknown\')').get().n)
+    ? Number(db.prepare('SELECT count(*) AS n FROM "' + t + '" WHERE state IN (\'creating\',\'generating\',\'settling\',\'settlement_unknown\')').get().n)
     : 0;
   total += n;
   console.log('TABLE\t' + t + '\t' + (present ? 1 : 0) + '\t' + n);
@@ -192,7 +195,7 @@ $out
 EOF
   emit journalGate "$(kv tables "[$tables_json]")" "$(kv inFlight "$total")" "$(kv openQuotes "${quotes:-0}")" "$(kv result "$(jstr "$verdict")")"
   [ "$total" = "0" ] ||
-    die "$total payment(s) in generating/settling/settlement_unknown; cutover would strand them"
+    die "$total payment(s) in creating/generating/settling/settlement_unknown; cutover would strand them"
 }
 
 # --- step 4: database backup through the sqlite3 online backup API -----------------------------
@@ -400,7 +403,7 @@ dry_run() {
   for t in $JOURNAL_TABLES; do
     tables_json="${tables_json:+$tables_json,}$(jstr "$t")"
   done
-  local steps='["archive-verify(mandatory .sha256 sidecar)","release-extract","docker-build(BUILD_SHA)","in-flight-gate(5-journal-tables + open-quotes report)","sqlite3-online-backup","stale-rollback-name-guard","in-flight-gate-recheck","stop+rename-rollback-handle","docker-run(read-only,cap-drop-ALL,network-host)","health-assert(revision==SHA)","endpoint-assert(402 challenge publishes config resource URL)","rollback-on-failure"]'
+  local steps='["archive-verify(mandatory .sha256 sidecar)","release-extract","docker-build(BUILD_SHA)","in-flight-gate(6-journal-tables + open-quotes report)","sqlite3-online-backup","stale-rollback-name-guard","in-flight-gate-recheck","stop+rename-rollback-handle","docker-run(read-only,cap-drop-ALL,network-host)","health-assert(revision==SHA)","endpoint-assert(402 challenge publishes config resource URL)","rollback-on-failure"]'
 
   emit plan "$(kv steps "$steps")" \
     "$(kv journalTables "[$tables_json]")" \
@@ -422,7 +425,7 @@ dry_run() {
     echo "plan (nothing was changed, docker was never called):"
     echo "  1. verify $ARCHIVE against the MANDATORY ${ARCHIVE}.sha256 sidecar (refuse if missing or mismatched)"
     echo "  2. extract to $RELEASES_DIR/$SHA and docker build --build-arg BUILD_SHA=$SHA -t llm-x402-direct:$SHA"
-    echo "  3. in-flight gate in $CONTAINER: $JOURNAL_TABLES must each have zero generating/settling/settlement_unknown (open quotes are reported, not blocked)"
+    echo "  3. in-flight gate in $CONTAINER: $JOURNAL_TABLES must each have zero creating/generating/settling/settlement_unknown (open quotes are reported, not blocked)"
     echo "  4. sqlite3 backup API: $STATE_DB -> $STATE_DIR/before-$SHA8.sqlite (+ PRAGMA integrity_check)"
     echo "  5. re-run the in-flight gate; refuse stale $CONTAINER-failed-$SHA8 / $CONTAINER-rollback-$PREV8 names"
     echo "  6. docker stop $CONTAINER; docker rename $CONTAINER $CONTAINER-rollback-$PREV8"

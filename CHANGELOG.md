@@ -2,6 +2,26 @@
 
 Newest first. Every entry has a date and a short SHA that resolves in `git log`. `[RELEASE]` entries name the deploy target and are the source for GitHub release notes.
 
+## 2026-10-06 — Orbs gate: money-path review fixes (3×P1, P2, P3a-e), not deployed
+
+- `40cc901` P1-1: `scripts/deploy-direct.sh` in-flight gate now reads `orb_payments` too and counts `creating` (orb between verify and settle) as in flight for every table. A test runs the script's own gate program against a throwaway sqlite file: a `creating` orb row refuses the cutover.
+- `40cc901` P1-2: when orbd answers 200 with a valid `orb_id` but a bad token, wrong model/ttl or too many steps, the router kills that orb (DELETE, owner bearer) before refusing; nothing settles. A timeout or lost reply is journaled as `unpaid_error` with `orbd_create: outcome_unknown` in the receipt column (no schema change); such an orb ends with its ttl (max 600 s) or 100 steps.
+- `40cc901` P1-3: an error after settle (journal read, reply) answers 503 `settlement_unknown` with requestId, never a raw 500, never an unhandled rejection, no internal message.
+- `40cc901` P2: before creating, `GET /healthz` on orbd with the owner bearer; `counts.queued >= orbs.maxQueued` (new, default 4, in `deployment-direct.json`) or no counts gives 503 `orbs_busy`, `Retry-After: 120`, no create, no settle, journal `unpaid_error`.
+- `40cc901` P3: no `?token=` (Bearer header only); failed kill after a rejected settlement journals `payment_rejected_kill_failed`; `receipt.amount` checked when present; `X-Orb-Public` dropped (orbd is bearer-only); orbd replies capped at 1 MB.
+- Same `orbs-gate.mjs` as `e8fe1b2` on `release/orbs-on-live`. Verified: `npm test` 235/235 (before 222/222). Not verified: no paid orb, nothing deployed.
+
+## 2026-10-06 — Paid orbs on router.paymentrequired.com (x402, not deployed)
+
+- `6401703` `POST /v1/orbs` sells one orb for a fixed 0.05 USDC on the Circle Gateway rail (same official middleware as `/v1/gateway/chat/completions`). Unsigned calls get the 402 and never reach orbd. After verify the router creates the orb with the owner bearer and `max_calls: 100`, then settles; orbd failure settles nothing, a rejected settlement kills the orb. One payment or private Idempotency-Key gives at most one orb; a replay with the key returns the same orb at zero charge. Status, result and delete are proxied with the per-orb token only (wrong token 404). `/v1/internal/orbs*` is the owner's free route to orbd's admin tier. Price, models, 600 s and 100 steps live in `deployment-direct.json`; `ORBD_URL` and `INTERNAL_BEARER` come from env, without both the routes are off.
+  orbd: an admin caller may pass `max_calls` (integer, clamped to `ORB_ADMIN_CALLS`); public callers get 400. Smoke check `M`.
+  Verified: `npm test` 222/222, fixture-only (base `af8ae75` 209/209, no new failures). Not verified: no paid orb bought, nothing deployed.
+  Verified on the box with this `orbd.py` (no Router deploy, no payment): `smoke.py` 44 of 44 checks without the model sweep, including `M admin max_calls honoured and clamped to ADMIN_CALLS` and `P4 max_calls rejected for public`; evidence `orbs/evidence/smoke-maxcalls-44of44.json`. The paid route itself (402, payment, orb) is covered by 13 fixture tests only; no live paid proof yet.
+
+## 2026-10-06 — [DECISION] Paid orbs use the fixed-price Gateway rail, not the after-answer rail
+
+- `6401703` The after-answer rail works first and invoices after, so an unsigned call would start a sandbox for nobody. The Gateway rail answers unsigned calls with a 402 only and lets the router create the orb between verify and settle.
+  Rejected: running orbs on the router box (user workloads stay off the money path); a new payment protocol.
 ## 2026-10-06 — Security hardening from two orb-run reviews; admin is bearer-only
 
 - `4925d1ec` Two reviews of `orbd.py` ran inside orbs (gpt-6-astra, claude-opus-5-5); the fixes were written by orbs too. Every finding was checked against the code before it was patched.

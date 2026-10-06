@@ -137,6 +137,13 @@
     "llmgateway-devpass/glm-5v-turbo",
     "llmgateway-devpass/Qwen3.8-27B"
   ],
+  "orbs": {
+    "priceUSDC": "0.05",
+    "models": ["mimo-v2.6-flash", "muse-spark-1.3", "gpt-5.6-luna"],
+    "maxTtlS": 600,
+    "maxCalls": 100,
+    "maxQueued": 4
+  },
   "task": "https://github.com/nuri-com/router-paymentrequired-com/issues/5",
   "l402IssuerModule": "./l402-issuer-spark.mjs",
   "l402MinSats": 1

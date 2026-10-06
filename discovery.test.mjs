@@ -42,7 +42,7 @@ test('agent guidance, human contact and linked text docs are present and concise
 });
 test('all declared paid operations have typed request schemas and honest protocol metadata', () => {
   const operations = Object.values(spec.paths).flatMap(path => Object.values(path)).filter(op => op['x-payment-info']);
-  assert.equal(operations.length, 1);
+  assert.equal(operations.length, 2, 'Gateway chat and paid orbs');
   for (const op of operations) {
     const price = op['x-payment-info'].price;
     assert.match(price.amount, /^\d+\.\d{6}$/);
@@ -71,4 +71,22 @@ test('deployed app wiring serves OpenAPI aliases and docs without payment', asyn
   }
   const docs=await fetch(origin+'/docs');assert.equal(docs.status,200);assert.match(await docs.text(),/API documentation/);
   assert.equal(core.db.prepare('SELECT count(*) AS n FROM gateway_chat_nonces').get().n,0);
+});
+
+test('OpenAPI paid orbs route matches the deployment config and the token routes are free', () => {
+  const orbs = spec.paths['/v1/orbs'].post;
+  assert.deepEqual(orbs['x-payment-info'], { price: { mode: 'fixed', currency: 'USDC', amount: Number(config.orbs.priceUSDC).toFixed(6) }, protocols: [{ x402: {} }] });
+  const schema = orbs.requestBody.content['application/json'].schema;
+  assert.equal(schema.additionalProperties, false);
+  assert.deepEqual(Object.keys(schema.properties).sort(), ['model', 'task', 'ttl_s']);
+  assert.deepEqual(schema.properties.model.enum, config.orbs.models);
+  assert.equal(schema.properties.ttl_s.maximum, config.orbs.maxTtlS);
+  assert.ok(orbs.responses['402'].headers['PAYMENT-REQUIRED']);
+  for (const path of ['/v1/orbs/{id}', '/v1/orbs/{id}/result', '/v1/orbs/limits']) {
+    for (const op of Object.values(spec.paths[path])) assert.equal(op['x-payment-info'], undefined, `${path} is free`);
+  }
+  assert.ok(!JSON.stringify(spec).includes('sslip.io'), 'single public hostname');
+  assert.ok(!JSON.stringify(spec).includes('/v1/internal'), 'owner routes are not advertised');
+  const llms = read('./public/llms.txt');
+  assert.ok(llms.includes('https://router.paymentrequired.com/v1/orbs') && llms.includes(`${config.orbs.priceUSDC} USDC`));
 });

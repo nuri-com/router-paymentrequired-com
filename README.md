@@ -107,9 +107,83 @@ Paid:
   unpaid `chat` returns both challenges when rail C is enabled.
   Registering the server pays nothing.
 - `POST /v1/gateway/chat/completions` — rail B, fixed 0.010000 USDC.
+- `POST /v1/orbs` — one paid orb on rail B, fixed 0.05 USDC (see
+  [Paid orbs](#paid-orbs)). `GET /v1/orbs/{id}`, `GET /v1/orbs/{id}/result`
+  and `DELETE /v1/orbs/{id}` are free with the per-orb token; `GET
+  /v1/orbs/limits` is free.
 
 An ordinary OpenAI or MCP client still needs something that can sign an
 x402 payment; changing a `base_url` alone does not add payment handling.
+
+## Paid orbs
+
+An orb is one throwaway Hermes CLI sandbox (no network, no memory) that
+runs one task and is deleted. Compute runs on the agent box behind
+`orbd` ([orbs/README.md](orbs/README.md)); the router never runs an orb.
+Code: [`orbs-gate.mjs`](orbs-gate.mjs), tests:
+[`orbs-gate.test.mjs`](orbs-gate.test.mjs).
+
+**Rail.** Orbs reuse rail B, the fixed-price Circle Gateway pattern of
+`gateway-chat.mjs` (official `createGatewayMiddleware().require(price)`),
+not rail A. Rail A (`postpriced.mjs`) does the work first and invoices the
+metered amount afterwards, so an unsigned call already costs a generation;
+for an orb that would mean starting a sandbox for nobody. Rail B answers an
+unsigned call with the 402 from the middleware and nothing else, and its
+`onAfterVerify` hook is exactly the place to do paid work after the
+payment is verified and before it is settled. An orb's price is fixed
+(the caps bound the cost), so there is nothing to meter.
+
+```mermaid
+sequenceDiagram
+    participant A as Agent + Gateway wallet
+    participant R as router.paymentrequired.com
+    participant F as Circle Gateway facilitator
+    participant D as orbd (agent box)
+    A->>R: POST /v1/orbs {task, model, ttl_s}
+    R-->>A: 402 PAYMENT-REQUIRED (no call to orbd)
+    A->>A: sign the 0.05 USDC authorization
+    A->>R: same POST + PAYMENT-SIGNATURE + Idempotency-Key
+    R->>F: verify
+    F-->>R: valid
+    R->>D: POST /v1/orbs (owner bearer, max_calls 100)
+    D-->>R: orb_id + per-orb token
+    R->>F: settle (only if the orb exists)
+    F-->>R: receipt
+    R-->>A: 200 {orb_id, token, x402}
+    A->>R: GET /v1/orbs/{id}/result (Bearer token)
+    R->>D: same, with that token only
+    D-->>A: output
+```
+
+Rules the code keeps:
+
+- One payment, at most one orb. The authorization nonce and the private
+  `Idempotency-Key` are claimed atomically in `orb_payments` before orbd is
+  called. Same key + same body returns the same `orb_id` and token at zero
+  charge; the payment signature alone (public calldata) never does.
+- orbd refuses or is down: nothing is settled (`502 orb_create_failed`).
+  Settlement definitively rejected: the orb is killed, no token is
+  returned. Settlement unknown: the orb and receipt stay for
+  reconciliation (`503`), never charged again automatically.
+- Public body is only `{task, model, ttl_s}`; models, time and step cap
+  come from `deployment-direct.json` (`orbs`: `priceUSDC` 0.05, `models`,
+  `maxTtlS` 600, `maxCalls` 100, `maxQueued` 4). Before the create the router
+  reads orbd `/healthz` with the owner bearer; `counts.queued >= maxQueued` (or
+  no counts) answers 503 `orbs_busy` with `Retry-After: 120`, nothing settled.
+  No client header is forwarded to orbd.
+- Token routes forward only the caller's per-orb token, read only from
+  `Authorization: Bearer` (no `?token=`); the owner bearer is never used
+  there, and presenting it is a 404. orbd is bearer-only, no tier header.
+- `/v1/internal/orbs*` (`POST`, `GET` list, `GET /{id}`, `GET
+  /{id}/result`, `DELETE /{id}`) is the owner's free route: the
+  `INTERNAL_BEARER` opens it, it is forwarded to orbd as admin (any model,
+  files, 500 steps). Not advertised in OpenAPI or `llms.txt`.
+
+Deploy env (router container, never in git): `ORBD_URL` (orbd's HTTPS
+origin, today the agent box edge), `INTERNAL_BEARER` (the owner bearer;
+must equal orbd's `ORB_ROUTER_KEY`, which orbd accepts as admin). Without
+both, the routes are not mounted. orbd needs the `max_calls` change in
+this PR deployed first.
 
 ## Naming and hostnames
 
@@ -159,9 +233,15 @@ x402 payment; changing a `base_url` alone does not add payment handling.
   issuer**: no Lightning node, no sats, no live payment proof, and its
   USDC→sats price is a labelled PoC constant until a real price feed is
   wired in. It is in rollout, not on sale.
-- Orbs (`orbs/`) are a separate free-trial service on the agent box, not
-  part of the paid router and not in the router image. They have no x402
-  gate yet and draw on shared model quota, capped per visitor and per day.
+- Paid orbs (`POST /v1/orbs`) are implemented and fixture-tested only:
+  no paid orb has been bought, so there is no payment proof, and the route
+  is off until `ORBD_URL` and `INTERNAL_BEARER` are set on the router. The
+  sandbox runs on the agent box; the router only sells and proxies. A paid
+  orb is not refunded when its model fails, times out or is killed; only
+  "no orb could be created" or a rejected settlement charge nothing. The
+  router calls orbd over HTTPS with the owner bearer, so whoever holds
+  `INTERNAL_BEARER` can also use orbd's admin tier directly. The free
+  trial on the agent box (`orbs/`) stays as before, with smaller caps.
 - Legacy canaries are preserved but isolated: `llm-x402` (Base Sepolia
   Gateway, loopback 8402) and `llm-x402-mainnet` (payer-restricted
   Polygon Gateway, loopback 8403) still exist and are not part of this
@@ -187,7 +267,8 @@ private, loopback-only inference upstream.
 Configuration is by environment **names** only — values never live in
 git: `CONFIG_FILE` (which deployment file), `UPSTREAM_KEY` (a private
 server credential, not a customer API key), `DB_PATH` (SQLite journal),
-`BUILD_SHA` (revision stamp). Provider credentials come from 1Password
+`BUILD_SHA` (revision stamp), and for paid orbs `ORBD_URL` (orbd's HTTPS
+origin) plus `INTERNAL_BEARER` (owner bearer). Provider credentials come from 1Password
 at the runtime boundary.
 
 Container build and the from-clean-checkout deployment recipe:

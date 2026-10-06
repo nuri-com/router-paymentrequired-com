@@ -96,9 +96,9 @@ What the script does, in order, stopping at the first problem:
    then assert the image label `org.opencontainers.image.revision` equals the SHA — otherwise the
    health assertion could never pass and the deploy would roll back for nothing;
 3. **in-flight payment gate** — inside the *running* container, read `/state/payments.sqlite`
-   read-only and count rows in `generating`, `settling` or `settlement_unknown` in all five journal
-   tables (`payments`, `postpriced_invoices`, `postpriced_nonces`, `gateway_chat`,
-   `gateway_chat_nonces`). Any non-zero total refuses the cutover, because replacing the container
+   read-only and count rows in `creating`, `generating`, `settling` or `settlement_unknown` in all six
+   journal tables (`payments`, `postpriced_invoices`, `postpriced_nonces`, `gateway_chat`,
+   `gateway_chat_nonces`, `orb_payments`; `creating` is the paid-orb state between verify and settle). Any non-zero total refuses the cutover, because replacing the container
    mid-payment strands a signed authorization without a settlement path. Outstanding unpaid quotes
    (`quoted`, unexpired) are counted and printed as `openQuotes` — reported, not blocked, because
    they carry no money (see the endpoint-namespace runbook in §6);
@@ -159,6 +159,8 @@ docker run -d \
 - The only writable mount is `/state` (SQLite via `DB_PATH=/state/payments.sqlite` from the image)
   plus the 16 MiB tmpfs on `/tmp`. Do not add mounts: the balances are nothing but this database.
 - Never pass `-e UPSTREAM_KEY=…` on the command line or in the repo — it belongs in the env file.
+- Paid orbs refuse with `503 orbs_busy` (`Retry-After: 120`, nothing settled) when orbd's `/healthz` reports `counts.queued >= orbs.maxQueued` (deployment JSON, 4) or gives no counts.
+- Paid orbs need `ORBD_URL` (HTTPS origin of orbd on the agent box) and `INTERNAL_BEARER` (the owner bearer, equal to orbd's `ORB_ROUTER_KEY`) in the same env file. Without both, `/v1/orbs*` is not mounted and the log says `orbs: disabled`. Deploy the orbd `max_calls` change first, or paid orbs get orbd's admin cap of 500 steps instead of 100 (the router refuses an orb whose returned `max_calls` exceeds the paid cap, so nothing is settled in that case).
 - `deployment-direct.json` can stay where the repo puts it: the archive extracts the config next to
   `server.mjs`, and `CONFIG_FILE=./deployment-direct.json` is relative to `/app`.
 

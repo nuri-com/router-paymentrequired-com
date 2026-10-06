@@ -551,6 +551,508 @@
           }
         }
       }
+    },
+    "/v1/orbs": {
+      "post": {
+        "operationId": "createPaidOrb",
+        "summary": "Buy one isolated agent orb (fixed price, Circle Gateway)",
+        "description": "Pay exactly 0.050000 USDC for one orb: a fresh Hermes CLI sandbox with no network and no memory that runs one task and is deleted. An unsigned request returns the 402 challenge and starts nothing. After the facilitator verifies the payment the router asks the orb dispatcher for one orb, then settles; if no orb could be created nothing is settled. Returns orb_id and a private per-orb token for the status, result and delete routes.",
+        "x-payment-info": {
+          "price": {
+            "mode": "fixed",
+            "currency": "USDC",
+            "amount": "0.050000"
+          },
+          "protocols": [
+            {
+              "x402": {}
+            }
+          ]
+        },
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "description": "A private, randomly generated UUIDv4 for this orb purchase. Re-send it with the identical body to recover the same orb_id and token at zero charge; never publish it.",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "description": "Private per-purchase UUIDv4 recovery capability."
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "One task for one orb.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "One orb task. Fixed 0.050000 USDC per orb regardless of how many of the 100 model steps it uses.",
+                "additionalProperties": false,
+                "required": [
+                  "task"
+                ],
+                "properties": {
+                  "task": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 8000,
+                    "description": "What the orb should do, in plain text."
+                  },
+                  "model": {
+                    "type": "string",
+                    "enum": [
+                      "mimo-v2.6-flash",
+                      "muse-spark-1.3",
+                      "gpt-5.6-luna"
+                    ],
+                    "description": "Model the orb uses for every step; defaults to the first listed."
+                  },
+                  "ttl_s": {
+                    "type": "integer",
+                    "minimum": 30,
+                    "maximum": 600,
+                    "description": "Wall-clock limit in seconds (default 600)."
+                  }
+                }
+              },
+              "example": {
+                "task": "Write a haiku about sandboxes to /work/haiku.txt and print it.",
+                "model": "mimo-v2.6-flash",
+                "ttl_s": 300
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Orb created and paid, or the same orb recovered with the private Idempotency-Key at zero charge.",
+            "headers": {
+              "PAYMENT-RESPONSE": {
+                "description": "Base64 x402 settlement receipt.",
+                "schema": {
+                  "type": "string",
+                  "description": "Base64-encoded JSON settlement receipt."
+                }
+              },
+              "X-Charged-USDC": {
+                "description": "0.05 on the paid call, 0 on recovery.",
+                "schema": {
+                  "type": "string",
+                  "description": "Decimal USDC newly charged."
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "The orb handle and the payment metadata.",
+                  "required": [
+                    "orb_id",
+                    "token"
+                  ],
+                  "properties": {
+                    "orb_id": {
+                      "type": "string",
+                      "description": "Orb identifier."
+                    },
+                    "token": {
+                      "type": "string",
+                      "description": "Private per-orb bearer token for GET /v1/orbs/{id}, GET /v1/orbs/{id}/result and DELETE /v1/orbs/{id}."
+                    },
+                    "model": {
+                      "type": "string",
+                      "description": "Model pinned to this orb."
+                    },
+                    "ttl_s": {
+                      "type": "integer",
+                      "description": "Applied wall-clock limit."
+                    },
+                    "max_calls": {
+                      "type": "integer",
+                      "description": "Applied model-step cap."
+                    },
+                    "x402": {
+                      "type": "object",
+                      "description": "Fixed-price payment metadata (network, asset, payTo, amount, transaction, charged_usdc, replayed)."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid body or Idempotency-Key; nothing was charged.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "Error object.",
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "description": "Machine-readable error code."
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable detail."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Request identifier for support."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "402": {
+            "description": "Payment required (PAYMENT-REQUIRED header) or the payment was invalid or rejected. No orb is running.",
+            "headers": {
+              "PAYMENT-REQUIRED": {
+                "description": "Base64 x402 v2 PaymentRequired with every Circle Gateway network on offer.",
+                "schema": {
+                  "type": "string",
+                  "description": "Base64-encoded JSON challenge."
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "Empty object on the challenge, or an error object."
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Authorization or key already used, or a recovery without the private key; no second orb, no second charge.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "Error object.",
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "description": "Machine-readable error code."
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable detail."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Request identifier for support."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The orb dispatcher refused or was unreachable; no payment was submitted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "Error object.",
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "description": "Machine-readable error code."
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable detail."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Request identifier for support."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Settlement outcome unknown; do not pay again, contact support.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "Error object.",
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "description": "Machine-readable error code."
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable detail."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Request identifier for support."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/orbs/limits": {
+      "get": {
+        "operationId": "getOrbLimits",
+        "summary": "Paid orb price and caps (free)",
+        "description": "Price, allowed models, time and step caps for POST /v1/orbs.",
+        "responses": {
+          "200": {
+            "description": "Orb price and limits.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "Orb price and limits."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/orbs/{id}": {
+      "get": {
+        "operationId": "getOrbStatus",
+        "summary": "Orb status (per-orb token, free)",
+        "description": "Status, step count and log tail of one orb.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "description": "The orb_id returned by POST /v1/orbs.",
+            "schema": {
+              "type": "string",
+              "pattern": "^orb-[0-9a-f]{12}$",
+              "description": "Orb identifier."
+            }
+          },
+          {
+            "in": "header",
+            "name": "Authorization",
+            "required": true,
+            "description": "Bearer <token>, the per-orb token returned by POST /v1/orbs. A wrong or missing token returns 404.",
+            "schema": {
+              "type": "string",
+              "description": "Bearer per-orb token."
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Orb status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "Orb status."
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown orb or wrong token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "Error object.",
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "description": "Machine-readable error code."
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable detail."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Request identifier for support."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "killOrb",
+        "summary": "Kill an orb (per-orb token, free)",
+        "description": "Stops the orb and deletes its sandbox. No refund.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "description": "The orb_id returned by POST /v1/orbs.",
+            "schema": {
+              "type": "string",
+              "pattern": "^orb-[0-9a-f]{12}$",
+              "description": "Orb identifier."
+            }
+          },
+          {
+            "in": "header",
+            "name": "Authorization",
+            "required": true,
+            "description": "Bearer <token>, the per-orb token returned by POST /v1/orbs. A wrong or missing token returns 404.",
+            "schema": {
+              "type": "string",
+              "description": "Bearer per-orb token."
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Orb killed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "Orb killed."
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown orb or wrong token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "Error object.",
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "description": "Machine-readable error code."
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable detail."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Request identifier for support."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/orbs/{id}/result": {
+      "get": {
+        "operationId": "getOrbResult",
+        "summary": "Orb result (per-orb token, free)",
+        "description": "Final output once the orb finished; 409 while it is still running.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "description": "The orb_id returned by POST /v1/orbs.",
+            "schema": {
+              "type": "string",
+              "pattern": "^orb-[0-9a-f]{12}$",
+              "description": "Orb identifier."
+            }
+          },
+          {
+            "in": "header",
+            "name": "Authorization",
+            "required": true,
+            "description": "Bearer <token>, the per-orb token returned by POST /v1/orbs. A wrong or missing token returns 404.",
+            "schema": {
+              "type": "string",
+              "description": "Bearer per-orb token."
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Orb output, exit status and text artifacts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "Orb output, exit status and text artifacts."
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown orb or wrong token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "Error object.",
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "description": "Machine-readable error code."
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable detail."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Request identifier for support."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Orb not finished yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "Error object.",
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "description": "Machine-readable error code."
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable detail."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Request identifier for support."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   }
 }
