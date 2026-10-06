@@ -6,56 +6,37 @@
   "facilitatorUrl": "https://facilitator.payai.network",
   "endpoint": "https://router.paymentrequired.com/v1/chat/completions",
   "modelIds": [
-    "gemini-3.7-flash-high",
-    "gemini-3.8-flash-high",
-    "gemini-3.6-flash-high",
-    "gemini-3.1-pro-low",
-    "gemini-3.5-flash-lite",
-    "gemini-3.1-flash-lite",
-    "gemini-pro-agent",
-    "claude-sonnet-4-6",
-    "claude-opus-4-6-thinking",
-    "gpt-oss-120b-medium",
-    "gpt-5.6-luna",
-    "muse-spark-1.3",
-    "muse-spark-1.3-contributor",
-    "muse-spark-1.2",
-    "muse-spark-1.2-contributor",
+    "abliterated-model-large-v2",
     "atria-dawn-preview",
-    "claude-sonnet-5",
-    "claude-sonnet-5-5",
-    "claude-opus-5",
-    "claude-opus-5-5",
     "claude-fable-5-1",
-    "claude-opus-4-8",
     "claude-haiku-4-5-20251001",
-    "zai-glm-5.3",
-    "zai-glm-5.2",
-    "zai-glm-4.7",
-    "zai-glm-4.6",
-    "deepseek-chat",
-    "deepseek-reasoner",
-    "gpt-5.5",
-    "gpt-5.6-sol",
-    "gpt-5.6-terra",
-    "gpt-6-astra",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
     "codex-auto-review",
-    "step-3.5-flash",
-    "step-3.5-flash-2603",
-    "step-3.7-flash",
-    "step-5-preview",
-    "devin-fusion",
     "devin-fable-5-1-high",
-    "mimo-v2.6-pro",
-    "mimo-v2.6-flash",
+    "devin-fusion",
+    "gemini-3.1-flash-lite",
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash-high",
+    "gemini-pro-agent",
+    "gpt-6-astra",
+    "gpt-6-luna",
+    "gpt-6-sol",
+    "gpt-6.1-sol",
     "k3",
     "k3-256k",
     "kimi-for-coding",
-    "kimi-for-coding-highspeed"
+    "kimi-for-coding-highspeed",
+    "mimo-v2.6-flash",
+    "mimo-v2.6-pro",
+    "muse-spark-1.3",
+    "muse-spark-1.3-contributor",
+    "step-3.7-flash",
+    "step-5-preview",
+    "zai-glm-5.3"
   ],
   "expertModelIds": [
-    "claude-opus-5-5",
-    "gpt-5.5"
+    "claude-opus-5-5"
   ],
   "adaptiveThinkingModelIds": [
     "claude-fable-5-1"
@@ -87,11 +68,15 @@
   "upstreamUrl": "http://127.0.0.1:8317/v1/chat/completions",
   "thinkingConsumingModelIds": [
     "mimo-v2.6-pro",
-    "mimo-v2.6-flash"
+    "mimo-v2.6-flash",
+    "abliterated-model-large-v2"
   ],
   "answerableModelIds": [
     "mimo-v2.6-pro",
     "mimo-v2.6-flash",
     "claude-haiku-4-5-20251001"
+  ],
+  "abliteratedModelIds": [
+    "abliterated-model-large-v2"
   ]
 }
