@@ -1,0 +1,13 @@
+[Unit]
+Description=orb-net egress boundary (router + DNS only)
+After=docker.service hermes-fleet-firewall.service
+Requires=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/orb-firewall.sh
+
+[Install]
+WantedBy=multi-user.target

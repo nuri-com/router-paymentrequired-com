@@ -1,3 +1,28 @@
+## 2026-10-06 — Paid orbs are live on router.paymentrequired.com (`de28b5e`)
+
+- `de28b5e` Deployed to `46.225.27.102` at 2026-10-06T04:41Z; previous revision `ad6c41c` (the live line, byte-identical to the container that ran before, 43 files md5-checked). Cutover by script (flock on `deploy.lock`, watchdog timer stopped and restarted by trap, in-flight and GPU gate, SQLite online backup with integrity check): about 12 s without a router. Env for the new container is rebuilt from the old one plus `ORBD_URL`; no secret is in git.
+  Proof from the public domain (not loopback): `/healthz` reports `revision de28b5e` and `orbs true`; three unpaid `POST /v1/orbs` answer 402 with a 12-network challenge, every entry 50000 atomic USDC to the one seller address, and the orbd row count stayed 246 (no compute for unpaid calls); the owner route created an orb through router and orbd and it answered `ROUTER_ORB_OK`; the per-orb token route answers 200 for the right token and 404 for no token, a wrong token, `?token=` and the owner bearer; `/v1/internal` completions still work; public paid chat is still 402. All 35 paid models are in `/v1/models` before and after; three `:free` models are absent because their live probes fail upstream (Nvidia ResourceExhausted and overload, one 429), which is the availability filter doing its job.
+  Rollback: container `llm-x402-direct-rollback-20261006T044129Z` (stopped), database copy `state/before-de28b5e.sqlite`.
+  Not proven: a real paid orb (needs one 0.05 USDC Circle Gateway payment and the owner's OK) and whether a rejected Gateway settlement is visible synchronously.
+
+## 2026-10-06 — Orbs gate: money-path review fixes (3×P1, P2, P3a-e), not deployed — emino
+- `e8fe1b2` P1-2: antwortet orbd 200 mit gültiger `orb_id`, aber kaputtem Token/falschem Modell/ttl/max_calls, killt der Router den Orb (DELETE mit Owner-Bearer) bevor er ablehnt; kein Settle. Timeout/verlorene Antwort: Journal `unpaid_error` + Vermerk `orbd_create: outcome_unknown` in der Spalte `receipt` (kein Schema-Change); der Orb läuft max. ttl (600 s) / 100 Schritte aus.
+- `e8fe1b2` P1-3: `guard` fängt Fehler nach dem Settle (Journal-Read, Antwort) ab → 503 `settlement_unknown` mit requestId, nie roher 500, nie unhandled rejection; keine internen Fehlertexte in der Antwort.
+- `e8fe1b2` P2: vor dem Create `GET /healthz` (Owner-Bearer); `counts.queued >= orbs.maxQueued` (neu, Default 4, in `deployment-direct.json`) oder healthz kaputt → 503 `orbs_busy`, `Retry-After: 120`, kein Create, kein Settle, Journal `unpaid_error`.
+- `e8fe1b2` P3: `?token=` entfernt (nur `Authorization: Bearer`); Kill-Fehler nach abgelehntem Settle → `payment_rejected_kill_failed`; `receipt.amount` wird geprüft, wenn vorhanden; `X-Orb-Public` entfernt (orbd ist bearer-only); orbd-Antworten max. 1 MB.
+- Verified: `npm test` 236/236 (vorher 224/224). Die 12 neuen Tests schlagen gegen den alten Gate-Code fehl (14 not ok inkl. 3 angepasster). Nicht verifiziert: kein bezahlter Orb, nichts deployed.
+
+## 2026-10-06 — Paid orbs transplanted onto the live line (ad6c41c), not deployed — emino
+- `0d40f8b` `orbs-gate.mjs` + 12 Tests unverändert aus PR #26 (`6401703`): `POST /v1/orbs` fix 0.05 USDC über Circle Gateway (x402 v2 exact, GatewayWalletBatched). Unsigned → 402, kein orbd-Call. Nach verify: Orb mit Owner-Bearer und `max_calls: 100`, dann settle; orbd-Fehler settlet nichts, abgelehntes Settlement killt den Orb. Status/Result/Delete nur mit Per-Orb-Token (falsch → 404). `/v1/internal/orbs*` = Owner-Route. +1 Test: Orbs aus → 404; Orbs an → unsigned POST 402, null orbd-Calls, kein verify/settle.
+- `0d40f8b` server.mjs/postpriced.mjs: nur die Orbs-Hunks. Orbs werden nur gemountet, wenn `ORBD_URL` und `INTERNAL_BEARER` beide gesetzt sind (Env, nie Git), sonst Log `orbs: disabled`. Mount vor `/v1/internal` und dem 100mb-Parser. `/healthz` bekommt `orbs: true` nur wenn an.
+- `993e60d` `deployment-direct.json`: nur Block `orbs` (0.05, mimo-v2.6-flash / muse-spark-1.3 / gpt-5.6-luna, 600 s, 100 Schritte). Live-Katalog unverändert (Sonnet 5.5, GPU, probe-budget).
+- `d0928ad` `public/llms.txt`: Orbs-Endpunkte; nur Host router.paymentrequired.com, kein Trial-Host.
+- `b122981` `orbs/` (orbd-Quellen, Smoke, Evidence) für die Akte, nicht im Router-Image.
+- Verified: `npm test` 224/224 (Basis ad6c41c 211/211, Failure-Set leer vorher und nachher). Nicht verifiziert: kein bezahlter Orb, nichts deployed.
+
+## 2026-10-06 — [DECISION] Paid orbs use the fixed-price Gateway rail, not the after-answer rail
+- `6401703` Der After-Answer-Rail arbeitet zuerst und rechnet danach ab; ein unsigned Call würde einen Sandbox-Lauf für niemanden starten. Der Gateway-Rail beantwortet unsigned Calls nur mit 402, der Orb entsteht zwischen verify und settle. Verworfen: Orbs auf der Router-Box; ein neues Zahlprotokoll.
+
 ## 2026-10-05 — [RELEASE] v0.3.0 Probe-Budget (Katalog 34 → 35 paid, 0 free sichtbar wegen OpenRouter-Tageslimit) — emino
 
 ```mermaid

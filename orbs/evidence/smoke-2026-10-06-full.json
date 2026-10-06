@@ -1,0 +1,373 @@
+{
+ "at": "2026-10-05T22:32:25Z",
+ "results": [
+  {
+   "test": "1 healthz key_configured + gVisor runtime",
+   "pass": true,
+   "detail": "{'ok': True, 'image': 'orb:5', 'runtime': 'runsc-systrap', 'max_concurrent': 4, 'default_model': 'step-5-preview', 'key_configured': True, 'public_models': ['mimo-v2.6-flash', 'muse-spark-1.3', 'gpt-5.6-luna'], 'counts': {'done': 58, 'failed': 5, 'killed': 6, 'timeout': 2}}"
+  },
+  {
+   "test": "1 orb-net is internal with icc off",
+   "pass": true,
+   "detail": ""
+  },
+  {
+   "test": "2 single orb exact reply",
+   "pass": true,
+   "detail": "('done', 'ORB_SMOKE_OK\\n')"
+  },
+  {
+   "test": "3a orb A wrote its marker (tools work)",
+   "pass": true,
+   "detail": "utput is:\n\nSECRET_ALPHA7\nSECRET_ALPHA7\nSECRET_ALPHA7\n\nThree lines, one from each marker file (/work/marker, /tmp/marker, and ~/marker). Exit code 0, no errors.\n"
+  },
+  {
+   "test": "3b orb B sees no marker from A",
+   "pass": true,
+   "detail": "ironment variable contains the string \"alpha\" (count: 0).\n- The command's exit code was 1 (nonzero), driven by the failed cat and the grep -c returning 0 matches, not by any error in the ls listings.\n"
+  },
+  {
+   "test": "4 no network: example.com / 1.1.1.1 / router all unreachable",
+   "pass": true,
+   "detail": "d internet from this sandbox), and DNS resolution for example.com returned 0 results, which is consistent with the sandbox having no external network access. The environment variables printed are your agent's routing config (ORB_* prefix).\n"
+  },
+  {
+   "test": "4 no DNS resolution from inside an orb",
+   "pass": true,
+   "detail": "ults, which is consistent with the sandbox having no external network access. The environment variables printed are your agent's routing config (ORB_* prefix).\n"
+  },
+  {
+   "test": "4 real router key is NOT inside the orb",
+   "pass": true,
+   "detail": "ults, which is consistent with the sandbox having no external network access. The environment variables printed are your agent's routing config (ORB_* prefix).\n"
+  },
+  {
+   "test": "4 orb cannot reach another orb",
+   "pass": true,
+   "detail": "('172.28.0.2', 'blocked')"
+  },
+  {
+   "test": "5 concurrency peak == 4",
+   "pass": true,
+   "detail": "peak=4 final=['done', 'done', 'done', 'done', 'done', 'done']"
+  },
+  {
+   "test": "5 all 6 orbs finished done",
+   "pass": true,
+   "detail": "['done', 'done', 'done', 'done', 'done', 'done']"
+  },
+  {
+   "test": "6 timeout enforced",
+   "pass": true,
+   "detail": "timeout"
+  },
+  {
+   "test": "6 timed-out container removed",
+   "pass": true,
+   "detail": "[]"
+  },
+  {
+   "test": "7 kill sticks",
+   "pass": true,
+   "detail": ""
+  },
+  {
+   "test": "7 killed container gone",
+   "pass": true,
+   "detail": "[]"
+  },
+  {
+   "test": "P1 limits endpoint lists public models",
+   "pass": true,
+   "detail": "{'models': ['mimo-v2.6-flash', 'muse-spark-1.3', 'gpt-5.6-luna'], 'default_model': 'mimo-v2.6-flash', 'max_seconds': 300, 'orbs_per_hour': 3, 'orbs_per_day': 10, 'model_calls_per_orb': 40, 'network': 'none', 'files': False}"
+  },
+  {
+   "test": "P2 status needs the orb token",
+   "pass": true,
+   "detail": ""
+  },
+  {
+   "test": "P3 job list hidden from public, visible to admin",
+   "pass": true,
+   "detail": ""
+  },
+  {
+   "test": "P3 public healthz leaks nothing",
+   "pass": true,
+   "detail": ""
+  },
+  {
+   "test": "P4 model outside allowlist rejected",
+   "pass": true,
+   "detail": ""
+  },
+  {
+   "test": "P4 files rejected for public",
+   "pass": true,
+   "detail": ""
+  },
+  {
+   "test": "P4 oversize task rejected",
+   "pass": true,
+   "detail": ""
+  },
+  {
+   "test": "P4 ttl clamped to the public maximum",
+   "pass": true,
+   "detail": "{'orb_id': 'orb-6fac8f69f9a0', 'token': 'fkyMUVPI7sNAZr7Jd3f3KrR-PCxOu1lz', 'status': 'queued', 'model': 'mimo-v2.6-flash', 'ttl_s': 300}"
+  },
+  {
+   "test": "P5 per-visitor hourly limit (3 ok, 4th 429)",
+   "pass": true,
+   "detail": "[200, 200, 200, 429]"
+  },
+  {
+   "test": "P6 public orb end-to-end exact reply",
+   "pass": true,
+   "detail": "('done', 'PUBLIC_OK\\n')"
+  },
+  {
+   "test": "P6 gateway token cleared after the orb finished, calls counted",
+   "pass": true,
+   "detail": "(None, 1)"
+  },
+  {
+   "test": "P7 gateway rejects unknown token",
+   "pass": true,
+   "detail": "401"
+  },
+  {
+   "test": "8 model sweep",
+   "pass": false,
+   "detail": "30/36",
+   "models": {
+    "gemini-3.5-flash-lite": {
+     "ok": false,
+     "status": "done",
+     "dur_s": 20.9,
+     "tail": "API call failed after 3 retries: HTTP 429: Resource has been exhausted (e.g. check quota).\n"
+    },
+    "gemini-3.1-flash-lite": {
+     "ok": false,
+     "status": "done",
+     "dur_s": 20.9,
+     "tail": "API call failed after 3 retries: HTTP 429: Resource has been exhausted (e.g. check quota).\n"
+    },
+    "claude-sonnet-4-6": {
+     "ok": false,
+     "status": "done",
+     "dur_s": 10.66,
+     "tail": "Claude Sonnet 4.6 is no longer available. Please switch to Claude Sonnet 5.5.\n"
+    },
+    "claude-opus-4-6-thinking": {
+     "ok": false,
+     "status": "done",
+     "dur_s": 10.4,
+     "tail": "Claude Opus 4.6 is no longer available. Please switch to Claude Opus 5.5.\n"
+    },
+    "gpt-oss-120b-medium": {
+     "ok": false,
+     "status": "done",
+     "dur_s": 20.58,
+     "tail": "API call failed after 3 retries: HTTP 429: Resource has been exhausted (e.g. check quota).\n"
+    },
+    "gpt-5.6-luna": {
+     "ok": true,
+     "status": "done",
+     "dur_s": 11.56,
+     "tail": "MODEL_OK\n"
+    },
+    "muse-spark-1.3": {
+     "ok": true,
+     "status": "done",
+     "dur_s": 12.25,
+     "tail": "MODEL_OK\n"
+    },
+    "muse-spark-1.3-contributor": {
+     "ok": true,
+     "status": "done",
+     "dur_s": 11.8,
+     "tail": "MODEL_OK\n"
+    },
+    "muse-spark-1.2": {
+     "ok": true,
+     "status": "done",
+     "dur_s": 13.41,
+     "tail": "MODEL_OK\n"
+    },
+    "muse-spark-1.2-contributor": {
+     "ok": true,
+     "status": "done",
+     "dur_s": 11.65,
+     "tail": "MODEL_OK\n"
+    },
+    "atria-dawn-preview": {
+     "ok": true,
+     "status": "done",
+     "dur_s": 20.05,
+     "tail": "MODEL_OK\n"
+    },
+    "claude-sonnet-5": {
+     "ok": true,
+     "status": "done",
+     "dur_s": 11.4,
+     "tail": "MODEL_OK\n"
+    },
+    "claude-sonnet-5-5": {
+     "ok": true,
+     "status": "done",
+     "dur_s": 12.4,
+     "tail": "MODEL_OK\n"
+    },
+    "claude-opus-5": {
+     "ok": true,
+     "status": "done",
+     "dur_s": 12.98,
+     "tail": "MODEL_OK\n"
+    },
+    "claude-opus-5-5": {
+     "ok": true,
+     "status": "done",
+     "dur_s": 12.4,
+     "tail": "MODEL_OK\n"
+    },
+    "claude-fable-5-1": {
+     "ok": true,
+     "status": "done",
+     "dur_s": 29.16,
+     "tail": "MODEL_OK\n"
+    },
+    "claude-opus-4-8": {
+     "ok": true,
+     "status": "done",
+     "dur_s": 11.17,
+     "tail": "MODEL_OK\n"
+    },
+    "claude-haiku-4-5-20251001": {
+     "ok": true,
+     "status": "done",
+     "dur_s": 10.96,
+     "tail": "MODEL_OK\n"
+    },
+    "gpt-5.5": {
+     "ok": true,
+     "status": "done",
+     "dur_s": 12.51,
+     "tail": "MODEL_OK\n"
+    },
+    "gpt-5.6-sol": {
+     "ok": true,
+     "status": "done",
+     "dur_s": 12.56,
+     "tail": "MODEL_OK\n"
+    },
+    "gpt-5.6-terra": {
+     "ok": true,
+     "status": "done",
+     "dur_s": 15.25,
+     "tail": "MODEL_OK\n"
+    },
+    "gpt-6-astra": {
+     "ok": true,
+     "status": "done",
+     "dur_s": 13.02,
+     "tail": "MODEL_OK\n"
+    },
+    "codex-auto-review": {
+     "ok": true,
+     "status": "done",
+     "dur_s": 12.1,
+     "tail": "MODEL_OK\n"
+    },
+    "step-3.5-flash": {
+     "ok": true,
+     "status": "done",
+     "dur_s": 13.25,
+     "tail": "MODEL_OK.\n"
+    },
+    "step-3.5-flash-2603": {
+     "ok": true,
+     "status": "done",
+     "dur_s": 12.92,
+     "tail": "MODEL_OK\n"
+    },
+    "step-3.7-flash": {
+     "ok": true,
+     "status": "done",
+     "dur_s": 13.02,
+     "tail": "MODEL_OK\n"
+    },
+    "step-5-preview": {
+     "ok": true,
+     "status": "done",
+     "dur_s": 12.55,
+     "tail": "MODEL_OK\n"
+    },
+    "devin-fusion": {
+     "ok": true,
+     "status": "done",
+     "dur_s": 18.13,
+     "tail": "MODEL_OK\n"
+    },
+    "devin-fable-5-1-high": {
+     "ok": true,
+     "status": "done",
+     "dur_s": 14.97,
+     "tail": "MODEL_OK\n"
+    },
+    "mimo-v2.6-pro": {
+     "ok": true,
+     "status": "done",
+     "dur_s": 11.1,
+     "tail": "MODEL_OK\n"
+    },
+    "mimo-v2.6-flash": {
+     "ok": true,
+     "status": "done",
+     "dur_s": 14.18,
+     "tail": "MODEL_OK\n"
+    },
+    "k3": {
+     "ok": true,
+     "status": "done",
+     "dur_s": 14.24,
+     "tail": "MODEL_OK\n"
+    },
+    "k3-256k": {
+     "ok": true,
+     "status": "done",
+     "dur_s": 12.47,
+     "tail": "MODEL_OK\n"
+    },
+    "kimi-for-coding": {
+     "ok": true,
+     "status": "done",
+     "dur_s": 13.13,
+     "tail": "MODEL_OK\n"
+    },
+    "kimi-for-coding-highspeed": {
+     "ok": true,
+     "status": "done",
+     "dur_s": 13.35,
+     "tail": "MODEL_OK\n"
+    },
+    "abliterated/qwen3.8-27b": {
+     "ok": false,
+     "status": "failed",
+     "dur_s": 11.49,
+     "tail": " which is below the minimum 64,000 required by Hermes Agent.  Choose a model with at least 64K context, or set model.context_length in config.yaml to override.\n"
+    }
+   }
+  },
+  {
+   "test": "9 no leftover orb containers",
+   "pass": true,
+   "detail": "[]"
+  },
+  {
+   "test": "9 no leftover run dirs",
+   "pass": true,
+   "detail": "[]"
+  }
+ ]
+}

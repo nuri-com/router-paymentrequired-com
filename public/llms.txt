@@ -24,6 +24,9 @@ Native ask_expert accepts question (1–32768 characters) and optional private U
 - POST /v1/chat/completions — prepare an answer without a signature, then submit an approved payment to retrieve it. Paid responses are buffered JSON, not streamed.
 - GET /healthz — free service liveness and deployment metadata; not evidence of model availability or payment success.
 - GET /llms.txt — this contract.
+- POST /v1/orbs — paid orb: exactly 0.05 USDC per orb through Circle Gateway (x402 v2 exact, GatewayWalletBatched), not the PayAI invoice flow above. Body {task, model?, ttl_s?}; model one of mimo-v2.6-flash, muse-spark-1.3, gpt-5.6-luna; ttl_s 30–600. One orb is a fresh Hermes CLI sandbox with no network and no memory that runs the task (up to 600 s and 100 model steps) and is then deleted. An unsigned request returns the 402 challenge and starts nothing. Returns orb_id and a private per-orb token. Keep a private UUIDv4 Idempotency-Key to recover the same orb at zero charge.
+- GET /v1/orbs/limits — free orb price and caps.
+- GET /v1/orbs/{id}, GET /v1/orbs/{id}/result, DELETE /v1/orbs/{id} — free status, result and kill with Authorization: Bearer <per-orb token>; a wrong token returns 404.
 
 ## Discover and connect
 
