@@ -1,5 +1,12 @@
 # Promptlog
 
+## 2026-10-06 — emino
+
+- **Regel:** Orbs unter router.paymentrequired.com: öffentlich x402-gegated, mit meinem Bearer gratis, Rechenlast bleibt auf der Agent-Box. — `6401703`, `0d40f8b`
+- **Regel:** Orbs auch mit x402 gaten, mit meinem Bearer gratis und praktisch ohne Limit (500 Schritte). — `1ee3214`, https://github.com/nuri-com/router-paymentrequired-com/pull/26
+- **Frage:** Orbs gehören unter router.paymentrequired.com. — https://github.com/nuri-com/router-paymentrequired-com/pull/18
+- **Ziel:** Orbs öffentlich machen, damit Leute sie testen können. — `8769222`
+
 ## 2026-09-20 — emino
 
 - "add stepfun.ai here in hermes and also to my router.paymentrequired.com" — Key XcAc…F2x (Subscription, /step_plan/v1).

@@ -1,3 +1,14 @@
+## 2026-10-06 — Paid orbs transplanted onto the live line (ad6c41c), not deployed — emino
+- `0d40f8b` `orbs-gate.mjs` + 12 Tests unverändert aus PR #26 (`6401703`): `POST /v1/orbs` fix 0.05 USDC über Circle Gateway (x402 v2 exact, GatewayWalletBatched). Unsigned → 402, kein orbd-Call. Nach verify: Orb mit Owner-Bearer und `max_calls: 100`, dann settle; orbd-Fehler settlet nichts, abgelehntes Settlement killt den Orb. Status/Result/Delete nur mit Per-Orb-Token (falsch → 404). `/v1/internal/orbs*` = Owner-Route. +1 Test: Orbs aus → 404; Orbs an → unsigned POST 402, null orbd-Calls, kein verify/settle.
+- `0d40f8b` server.mjs/postpriced.mjs: nur die Orbs-Hunks. Orbs werden nur gemountet, wenn `ORBD_URL` und `INTERNAL_BEARER` beide gesetzt sind (Env, nie Git), sonst Log `orbs: disabled`. Mount vor `/v1/internal` und dem 100mb-Parser. `/healthz` bekommt `orbs: true` nur wenn an.
+- `993e60d` `deployment-direct.json`: nur Block `orbs` (0.05, mimo-v2.6-flash / muse-spark-1.3 / gpt-5.6-luna, 600 s, 100 Schritte). Live-Katalog unverändert (Sonnet 5.5, GPU, probe-budget).
+- `d0928ad` `public/llms.txt`: Orbs-Endpunkte; nur Host router.paymentrequired.com, kein Trial-Host.
+- `b122981` `orbs/` (orbd-Quellen, Smoke, Evidence) für die Akte, nicht im Router-Image.
+- Verified: `npm test` 224/224 (Basis ad6c41c 211/211, Failure-Set leer vorher und nachher). Nicht verifiziert: kein bezahlter Orb, nichts deployed.
+
+## 2026-10-06 — [DECISION] Paid orbs use the fixed-price Gateway rail, not the after-answer rail
+- `6401703` Der After-Answer-Rail arbeitet zuerst und rechnet danach ab; ein unsigned Call würde einen Sandbox-Lauf für niemanden starten. Der Gateway-Rail beantwortet unsigned Calls nur mit 402, der Orb entsteht zwischen verify und settle. Verworfen: Orbs auf der Router-Box; ein neues Zahlprotokoll.
+
 ## 2026-09-20 — StepFun-Upstream + Katalog-Cap 40 — emino
 - `223c2ec` StepFun (Subscription, api.stepfun.ai/step_plan/v1) als CPA openai-compatibility Upstream; 4 Chat-Modelle live: step-3.5-flash, step-3.5-flash-2603, step-3.7-flash, step-5-preview. Bare /v1 antwortet quota_exceeded — nur /step_plan/v1 nutzbar.
 - `223c2ec` normalizeModelIds Cap 32 → 40 (Katalog jetzt 36 paid + 20 free).
