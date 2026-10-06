@@ -306,6 +306,7 @@ test('probe budget: a sweep tick only re-probes due models; free tier hourly, pa
   now += 3 * 60_000;
   assert.equal(probeDue(PAID), true, 'healthy paid is re-probed after 4 minutes');
   assert.equal(probeDue(FREE), false, 'free is not re-probed within the hour');
+  assert.deepEqual(health.servable([PAID]), [PAID]);
   assert.deepEqual(health.servable([FREE]), [FREE], 'free stays servable between hourly probes');
   now += 57 * 60_000;
   assert.equal(probeDue(FREE), true, 'free is re-probed after one hour');

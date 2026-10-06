@@ -53,36 +53,20 @@ const APP_VERSION = (() => { try { return JSON.parse(readFileSync(new URL('./pac
 // (Hermes) stop probing-down to a fallback that is too small for long conversations.
 // Confirmed by the authenticated Kimi Coding /v1/models catalog.
 const KIMI_CONTEXT = { k3: 1048576, 'k3-256k': 262144, 'kimi-for-coding': 1048576, 'kimi-for-coding-highspeed': 262144 };
+const ABLITERATED_CONTEXT = { 'abliterated-model-large-v2': 1000000, 'abliterated-model-large': 1000000, 'abliterated-model': 1000000 };
 const MODEL_CONTEXT = {
   ...KIMI_CONTEXT,
-  'gemini-3.7-flash-high': 1000000, 'gemini-3.8-flash-high': 1000000,
-  'gemini-3.6-flash-high': 1000000, 'gemini-3.1-pro-low': 1000000, 'gemini-3-flash': 1000000,
-  'gemini-3.1-flash-image': 1000000, 'gemini-3.5-flash-lite': 1000000, 'gemini-3.1-flash-lite': 1000000,
+  ...ABLITERATED_CONTEXT,
   'gemini-pro-agent': 1000000,
-  'claude-sonnet-4-6': 200000, 'claude-opus-4-6-thinking': 200000, 'atria-dawn-preview': 200000,
-  'gpt-oss-120b-medium': 128000, 'gpt-5.6-luna': 128000,
+  'atria-dawn-preview': 200000,
+  'claude-sonnet-5-5': 200000, 'claude-opus-5-5': 200000, 'claude-haiku-4-5-20251001': 200000, 'claude-fable-5-1': 200000,
   'muse-spark-1.3': 128000, 'muse-spark-1.3-contributor': 128000,
-  'muse-spark-1.2': 128000, 'muse-spark-1.2-contributor': 128000, 'muse-spark-1.1': 128000,
+  'abliterated-model-large-v2': 1000000,
 };
 // OpenRouter free models (served through the free internal path, never the paid path).
 // Context windows come from OpenRouter's live /models catalog (read on 2026-09-18).
 const FREE_MODEL_CONTEXT = {
-  'cohere/north-mini-code:free': 256000,
-  'dots-studio/dots-3-note-preview:free': 512000,
-  'google/gemma-4-26b-a4b-it:free': 262144,
-  'google/gemma-4-31b-it:free': 262144,
-  'inclusionai/ling-3.0-flash-sante:free': 262144,
-  'liquid/lfm-2.5-2.6b:free': 65536,
-  'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free': 256000,
-  'nvidia/nemotron-3-super-120b-a12b:free': 262144,
-  'nvidia/nemotron-3-ultra-550b-a55b:free': 1000000,
-  'nvidia/nemotron-3.5-content-safety:free': 128000,
-  'nvidia/nemotron-3.5-lightning:free': 1000000,
-  'poolside/laguna-s-2.1:free': 262144,
-  'poolside/laguna-xs-2.1:free': 262144,
-  'qwen/qwen3.8-27b:free': 262144,
-  'thinkingmachines/inkling-small:free': 1048576,
-  'thinkingmachines/inkling:free': 1048576,
+
 };
 const sameAddress = (a, b) => typeof a === 'string' && b !== undefined && a.toLowerCase() === b.toLowerCase();
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -100,7 +84,7 @@ const limits = { requestBytes: null, outputTokens: null, messages: null, streami
  * Builds the exact-after-answer core. `validateBody`/`normalizeModelIds` are the
  * shared server.mjs validators passed in by createApp (no import cycle).
  */
-export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath = '.state/postpriced.sqlite', modelIds, network, facilitatorUrl = PAYAI_FACILITATOR, facilitator, revision = 'development', validateBody, normalizeModelIds, internalBearer, expertBearer, expertModelIds, probeTimeoutMs, openrouterKey, kimiKey, openrouterFreeModelIds, adaptiveThinkingModelIds, thinkingConsumingModelIds, answerableModelIds }) {
+export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath = '.state/postpriced.sqlite', modelIds, network, facilitatorUrl = PAYAI_FACILITATOR, facilitator, revision = 'development', validateBody, normalizeModelIds, internalBearer, expertBearer, expertModelIds, probeTimeoutMs, openrouterKey, kimiKey, openrouterFreeModelIds, abliteratedKey, abliteratedModelIds, adaptiveThinkingModelIds, thinkingConsumingModelIds, answerableModelIds }) {
   if (facilitatorUrl !== PAYAI_FACILITATOR || (network !== undefined && network !== BASE_NETWORK)) throw new Error('Unsupported or mismatched payment-network policy');
   if (!isAddress(sellerAddress) || !upstreamKey || typeof validateBody !== 'function' || typeof normalizeModelIds !== 'function') throw new Error('Seller, private upstream key and shared validators required');
   if (internalBearer != null && !INTERNAL_BEARER_PATTERN.test(internalBearer)) throw new Error('Internal bearer must be 16–256 letters, digits, dots, underscores or hyphens');
@@ -111,6 +95,10 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   const pricedModels = normalizeModelIds(modelIds);
   const kimiModels = pricedModels.filter(id => Object.hasOwn(KIMI_CONTEXT, id));
   if (kimiModels.length && (typeof kimiKey !== 'string' || !/^[A-Za-z0-9._-]{16,512}$/.test(kimiKey))) throw new Error('Configured Kimi Coding models require a valid KIMI_API_KEY');
+  // Optional second upstream: Abliteration.ai (uncensored) models, routed on their
+  // own key like the Kimi/OpenRouter special-cases above.
+  const abliteratedModels = normalizeModelIds(abliteratedModelIds === undefined ? Object.keys(ABLITERATED_CONTEXT) : abliteratedModelIds).filter(id => pricedModels.includes(id));
+  if (abliteratedModels.length && (typeof abliteratedKey !== 'string' || !/^ak_[A-Za-z0-9_.-]{8,512}$/.test(abliteratedKey))) throw new Error('Configured Abliteration models require a valid ABLITERATED_API_KEY (ak_*)');
   if (expertBearer != null && !INTERNAL_BEARER_PATTERN.test(expertBearer)) throw new Error('Expert bearer must be 16–256 letters, digits, dots, underscores or hyphens');
   const expertModels = expertModelIds === undefined
     ? ['claude-opus-5-5', 'gpt-5.5'].filter(id => pricedModels.includes(id))
@@ -163,7 +151,9 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   if (openrouterFree.length && !openrouterEndpoint) throw new Error('OpenRouter free models require an upstream key');
   if (openrouterFree.some(id => !id.endsWith(':free') || pricedModels.some(p => p.toLowerCase() === id.toLowerCase()))) throw new Error('Free model ids must be :free and separate from priced models');
   const allModels = [...pricedModels, ...openrouterFree];
-  const routeForModel = model => kimiModels.includes(model)
+  const routeForModel = model => abliteratedModels.includes(model)
+    ? { upstreamUrl: 'https://api.abliteration.ai/v1/chat/completions', upstreamKey: abliteratedKey }
+    : kimiModels.includes(model)
     ? { upstreamUrl: 'https://api.kimi.com/coding/v1/chat/completions', upstreamKey: kimiKey }
     : openrouterFree.includes(model)
       ? { upstreamUrl: openrouterEndpoint, upstreamKey: openrouterKey }
