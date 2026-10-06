@@ -126,9 +126,13 @@ Rollback: remove the `orb.…sslip.io` block from the Caddyfile and `systemctl r
 - The orb image pins Hermes 0.15.2, the newest on PyPI. Newer Hermes is only installable from git.
 - Models whose context is below Hermes' 64K minimum or that the upstream has withdrawn fail the sweep; those failures are upstream facts, listed in the evidence.
 
+## Paid orbs through the router
+
+`POST https://router.paymentrequired.com/v1/orbs` sells one orb for a fixed 0.05 USDC (Circle Gateway, rail B). After the payment is verified the router calls `POST {ORBD_URL}/v1/orbs` here with the owner bearer and `max_calls: 100`, then settles; status, result and delete are proxied with the per-orb token. `max_calls` is admin only, an integer, clamped to `ORB_ADMIN_CALLS`; a public caller sending it gets 400 (smoke check `M`, `P4 max_calls`). See the root README, section Paid orbs.
+
 ## Not built
 
-- x402 payment gate and a paid tier.
+- x402 gate: built in the router (`orbs-gate.mjs`), not yet deployed; no paid proof.
 - Branded host `orb.paymentrequired.com`: the Porkbun credentials sit in 1Password and `op` waits for a desktop approval.
 - Bot protection (for example Turnstile). Per-IP limits only.
 - Browser, mobile and desktop orbs (jev-ultrafast, cua-driver, Android).

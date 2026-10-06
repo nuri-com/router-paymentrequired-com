@@ -29,6 +29,7 @@ import { MAX_AUTHORIZED_ATOMIC, RATES, TARIFF, billUsage, formatAtomic, readUsag
 import { createL402Rail } from './l402.mjs';
 import { mountMcp } from './mcp.mjs';
 import { mountGatewayChat } from './gateway-chat.mjs';
+import { mountOrbs } from './orbs-gate.mjs';
 
 export const POSTPRICED_MODE = 'exact-after-answer';
 export const PAYAI_FACILITATOR = 'https://facilitator.payai.network';
@@ -53,7 +54,7 @@ const limits = { requestBytes: 16384, outputTokens: 512, messages: 16, streaming
  * the Lightning rail in addition to x402. Omitted, everything below behaves exactly
  * as before.
  */
-export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath = '.state/postpriced.sqlite', modelIds, network, facilitatorUrl = PAYAI_FACILITATOR, facilitator, revision = 'development', l402, validateBody, normalizeModelIds }) {
+export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath = '.state/postpriced.sqlite', modelIds, network, facilitatorUrl = PAYAI_FACILITATOR, facilitator, revision = 'development', l402, orbs, validateBody, normalizeModelIds }) {
   if (facilitatorUrl !== PAYAI_FACILITATOR || (network !== undefined && network !== BASE_NETWORK)) throw new Error('Unsupported or mismatched payment-network policy');
   if (!isAddress(sellerAddress) || !upstreamKey || typeof validateBody !== 'function' || typeof normalizeModelIds !== 'function') throw new Error('Seller, private upstream key and shared validators required');
   const publicUrl = new URL(endpoint);
@@ -325,8 +326,12 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   app.set('case sensitive routing', true);
   app.set('strict routing', true);
   app.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
+  // Paid orbs (fixed-price Gateway rail) and the owner's free orb routes. Mounted
+  // before the app-wide 20kb parser because they bring their own body limits, and
+  // only when the deployment supplies ORBD_URL + INTERNAL_BEARER (env, never git).
+  const orbsContract = orbs ? mountOrbs(app, { db, sellerAddress, ...orbs }) : null;
   app.use(express.json({ limit: '20kb', strict: true }));
-  app.get('/healthz', (_req, res) => res.json({ status: 'ok', revision, network: BASE_NETWORK, mode: POSTPRICED_MODE, rails: rail ? ['x402', 'l402'] : ['x402'] }));
+  app.get('/healthz', (_req, res) => res.json({ status: 'ok', revision, network: BASE_NETWORK, mode: POSTPRICED_MODE, rails: rail ? ['x402', 'l402'] : ['x402'], ...(orbsContract ? { orbs: true } : {}) }));
   app.get('/v1/models', (_req, res) => res.json(models));
   app.use((_req, res, next) => {
     res.set('Link', '<https://router.paymentrequired.com/openapi.json>; rel="service-desc"; type="application/vnd.oai.openapi+json", <https://router.paymentrequired.com/docs>; rel="service-doc"');
@@ -340,7 +345,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     const result = await executePaid({ body: req.body, paymentHeader: req.get('PAYMENT-SIGNATURE'), l402Header: req.get('Authorization'), idempotencyKey: req.get('Idempotency-Key') });
     res.status(result.status).set(result.headers).send(result.body);
   });
-  const core = { app, db, executePaid, getPaymentRequired, estimateQuote, models, mcpEndpoint, modelIds: pricedModels, pricing: { ...TARIFF }, limits, paymentMode: POSTPRICED_MODE, network: BASE_NETWORK, asset: BASE_USDC, facilitatorUrl, l402: rail };
+  const core = { app, db, executePaid, getPaymentRequired, estimateQuote, models, mcpEndpoint, modelIds: pricedModels, pricing: { ...TARIFF }, limits, paymentMode: POSTPRICED_MODE, network: BASE_NETWORK, asset: BASE_USDC, facilitatorUrl, l402: rail, orbs: orbsContract };
   mountMcp(app, core);
   app.use(express.static(fileURLToPath(new URL('./public', import.meta.url)), { dotfiles: 'deny', index: 'index.html', maxAge: 0 }));
   app.use((_req, res) => res.status(404).json({ error: 'Not found' }));

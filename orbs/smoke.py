@@ -6,6 +6,7 @@ the two infrastructure checks that have no API (orb-to-orb, gateway auth).
   1 health/runtime   2 single orb   3 isolation A->B   4 no network + no real key
   5 concurrency      6 timeout      7 kill
   P public surface: token access, hidden list, model/file limits, rate limit, e2e, gateway auth
+  M admin max_calls clamp (router paid tier)
   8 model sweep (every model the router lists)   9 no leftovers
 Writes JSON evidence to $EVIDENCE (default /srv/orbd/evidence/smoke-<ts>.json).
 """
@@ -174,6 +175,19 @@ check("P4 oversize task rejected", call("POST", "/v1/orbs", {"task": "x" * 9000}
 st, d = call("POST", "/v1/orbs", {"task": "ttl probe", "ttl_s": 9999}, {**PUB, "X-Real-IP": f"203.0.113.{random.randint(1, 250)}"})
 check("P4 ttl clamped to the public maximum", st == 200 and d["ttl_s"] == 300, d)
 call("DELETE", f"/v1/orbs/{d['orb_id']}", headers={**PUB, "Authorization": "Bearer " + d["token"]}) if st == 200 else None
+check("P4 max_calls rejected for public", call("POST", "/v1/orbs", {"task": "x", "max_calls": 5}, PUB)[0] == 400)
+# M: admin max_calls (the router's paid tier asks for 100); clamped to ORB_ADMIN_CALLS, stored as call_cap
+caps = {}
+for ask in (100, 10**6):
+    st, d = call("POST", "/v1/orbs", {"task": "cap probe", "max_calls": ask, "ttl_s": 30})
+    if st == 200:
+        caps[ask] = (d.get("max_calls"), sqlite3.connect("/srv/orbd/orbd.db").execute(
+            "SELECT call_cap FROM orbs WHERE id=?", (d["orb_id"],)).fetchone()[0])
+        call("DELETE", f"/v1/orbs/{d['orb_id']}")
+admin_cap = int(os.environ.get("ORB_ADMIN_CALLS", "500"))
+check("M admin max_calls honoured and clamped to ADMIN_CALLS",
+      caps.get(100) == (100, 100) and caps.get(10**6) == (admin_cap, admin_cap)
+      and call("POST", "/v1/orbs", {"task": "x", "max_calls": "9"})[0] == 400, caps)
 spoof = {"X-Orb-Public": "1", "X-Real-IP": f"192.0.2.{random.randint(1, 250)}"}
 codes_rl = []
 for _ in range(4):

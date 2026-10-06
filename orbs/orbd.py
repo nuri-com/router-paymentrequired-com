@@ -63,7 +63,7 @@ PUBLIC_TASK_CHARS = 8000
 PUBLIC_BODY_BYTES = 16 * 1024
 MAX_TOKENS_CAP = 8192
 MAX_TASK_BYTES = 256 * 1024
-ALLOWED_FIELDS = {"task", "model", "ttl_s", "files"}
+ALLOWED_FIELDS = {"task", "model", "ttl_s", "files", "max_calls"}  # max_calls: admin only
 DONE = ("done", "failed", "timeout", "killed")
 GW_IN_FLIGHT = {}
 INTERNAL_ERROR = "orbd: internal error"
@@ -391,6 +391,8 @@ async def create(request):
             raise web.HTTPBadRequest(text=f"task longer than {PUBLIC_TASK_CHARS} characters")
         if body.get("files"):
             raise web.HTTPBadRequest(text="files are not available in the public trial")
+        if "max_calls" in body:
+            raise web.HTTPBadRequest(text="max_calls is admin only")
         model = body.get("model") or PUBLIC_MODELS[0]
         if model not in PUBLIC_MODELS:
             raise web.HTTPBadRequest(text=f"model must be one of {PUBLIC_MODELS}")
@@ -418,6 +420,12 @@ async def create(request):
             raise web.HTTPBadRequest(text="ttl_s must be an integer")
         ttl = max(30, min(ttl, MAX_TTL))
         cap = ADMIN_CALLS
+        if "max_calls" in body:
+            # the router's paid tier asks for a lower cap; never above ADMIN_CALLS
+            mc = body["max_calls"]
+            if not isinstance(mc, int) or isinstance(mc, bool) or mc < 1:
+                raise web.HTTPBadRequest(text="max_calls must be a positive integer")
+            cap = min(mc, ADMIN_CALLS)
     oid = "orb-" + uuid.uuid4().hex[:12]
     token = secrets.token_urlsafe(24)
     c = db()
@@ -429,7 +437,8 @@ async def create(request):
     (ROOT / "run" / oid).mkdir(parents=True, exist_ok=True)
     (ROOT / "run" / oid / "files.json").write_text(json.dumps(body.get("files") or []))
     (ROOT / "run" / oid / "ttl.txt").write_text(str(ttl))
-    return web.json_response({"orb_id": oid, "token": token, "status": "queued", "model": model, "ttl_s": ttl})
+    return web.json_response({"orb_id": oid, "token": token, "status": "queued", "model": model, "ttl_s": ttl,
+                              "max_calls": cap})
 
 
 async def status(request):

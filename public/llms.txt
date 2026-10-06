@@ -16,6 +16,11 @@ Call for a short answer or a continued text conversation. Supply a supported mod
 - [Usage and recovery docs](https://router.paymentrequired.com/docs): examples, payment requirements and error handling.
 - [Fixed-price Gateway chat](https://router.paymentrequired.com/v1/gateway/chat/completions): POST, exactly 0.010000 USDC per successful answer, requested max_tokens 1–128. Requires funded Circle Gateway balance on a network actually advertised by its 402 challenge. An unsigned Gateway request performs no model work.
 
+## Paid orbs (Circle Gateway, fixed price)
+
+- [Paid orb](https://router.paymentrequired.com/v1/orbs): POST {task, model?, ttl_s?}, exactly 0.05 USDC per orb via Circle Gateway (same rail as the Gateway chat). One orb is a fresh Hermes CLI sandbox with no network and no memory that runs your task (up to 600 s and 100 model steps) and is deleted. An unsigned request returns the 402 challenge and starts nothing. Returns orb_id and a private per-orb token.
+- [Orb price and limits](https://router.paymentrequired.com/v1/orbs/limits): free. Status GET /v1/orbs/{id}, result GET /v1/orbs/{id}/result, kill DELETE /v1/orbs/{id}: free with `Authorization: Bearer <token>`; a wrong token returns 404. Keep a private UUIDv4 Idempotency-Key to recover the same orb at zero charge.
+
 ## Existing direct-wallet alternative
 
 - [Models and direct-wallet tariffs](https://router.paymentrequired.com/v1/models): free discovery.
@@ -23,12 +28,12 @@ Call for a short answer or a continued text conversation. Supply a supported mod
 - [Native MCP](https://router.paymentrequired.com/mcp): Streamable HTTP, free list_models/quote, usage-priced chat. Ordinary MCP registration does not sign payments; use a payment-aware wallet bridge.
 - [Direct-wallet paid proof](https://router.paymentrequired.com/proof.json): actual answers, token usage and receipts, not fixtures.
 
-The two payment rails are separate and are never merged into one invoice.
+The payment rails are separate and are never merged into one invoice.
 
 A paid result contains choices[0].message.content and a payment receipt. Preserve the exact body and private Idempotency-Key (HTTP) or request_id (MCP) across retries. Confirmed response recovery charges zero. Unknown/pending payment requires reconciliation, never automatic repayment. The Gateway transfer ID is not necessarily an on-chain transaction hash.
 
-## Related service: orbs (free trial, separate origin)
+## Related service: orbs free trial (separate origin)
 
-[Orbs](https://orb.178-105-82-203.sslip.io/llms.txt) run one bounded agent task in a fresh, isolated sandbox with no network and no memory, then delete it. Free trial, rate limited, no payment and no x402 on that service yet. It is not part of this origin's payment rails and is not served from router.paymentrequired.com.
+[Orbs](https://orb.178-105-82-203.sslip.io/llms.txt) also has a separate free trial origin (rate limited, smaller caps, no payment). The paid orbs above are sold on this origin; the sandboxes themselves run on a separate machine, never next to the payment service.
 
 Contact: support@nuri.com. Never submit wallet keys or private recovery capabilities in public reports.
