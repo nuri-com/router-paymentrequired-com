@@ -128,7 +128,7 @@ Rollback: remove the `orb.…sslip.io` block from the Caddyfile and `systemctl r
 
 ## Paid orbs through the router
 
-`POST https://router.paymentrequired.com/v1/orbs` sells one orb for a fixed 0.05 USDC (Circle Gateway, rail B). After the payment is verified the router calls `POST {ORBD_URL}/v1/orbs` here with the owner bearer and `max_calls: 100`, then settles; status, result and delete are proxied with the per-orb token. `max_calls` is admin only, an integer, clamped to `ORB_ADMIN_CALLS`; a public caller sending it gets 400 (smoke check `M`, `P4 max_calls`). See the root README, section Paid orbs.
+`POST https://router.paymentrequired.com/v1/orbs` sells one orb for a fixed 0.05 USDC (Circle Gateway, rail B). After the payment is verified the router calls `POST {ORBD_URL}/v1/orbs` here with the owner bearer and `max_calls: 100`, then settles; status, result and delete are proxied with the per-orb token. `max_calls` is admin only, an integer, clamped to `ORB_ADMIN_CALLS`; a public caller sending it gets 400 (smoke check `M`, `P4 max_calls`). Before the create the router reads `GET {ORBD_URL}/healthz` with the owner bearer and refuses (HTTP 503 `orbs_busy`, `Retry-After: 120`, nothing settled) when `counts.queued` is at or above `orbs.maxQueued` (deployment JSON, default 4) or when healthz fails or has no counts. See the root README, section Paid orbs.
 
 ## Not built
 
