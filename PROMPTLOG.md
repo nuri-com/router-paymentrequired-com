@@ -2,6 +2,7 @@
 
 ## 2026-10-06 — emino
 
+- **Regel:** Geld-Pfad-Review der Orbs (3×P1, P2, P3) auf beiden Orbs-Branches fixen, mit Tests, ohne Deploy. — `e8fe1b2`
 - **Regel:** Orbs unter router.paymentrequired.com: öffentlich x402-gegated, mit meinem Bearer gratis, Rechenlast bleibt auf der Agent-Box. — `6401703`, `0d40f8b`
 - **Regel:** Orbs auch mit x402 gaten, mit meinem Bearer gratis und praktisch ohne Limit (500 Schritte). — `1ee3214`, https://github.com/nuri-com/router-paymentrequired-com/pull/26
 - **Frage:** Orbs gehören unter router.paymentrequired.com. — https://github.com/nuri-com/router-paymentrequired-com/pull/18
