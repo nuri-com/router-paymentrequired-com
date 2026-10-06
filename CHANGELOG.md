@@ -11,7 +11,7 @@ Newest first. Every entry has a date and a short SHA that resolves in `git log`.
   - Artifacts: no symlinks (no-follow descriptors), at most 2000 entries visited, 500 KB read.
   - Input: `ttl_s` must be an integer (floor 30), the task reaches the orb as `ORB_TASK` (an argv task starting with `-` was parsed as a flag), request bodies are limited as a stream, the `?token=` fallback is gone, IPv6 clients are rate-limited per /64 and IPv4-mapped addresses as IPv4.
   - Lifecycle: `queued` to `running` is an atomic claim, a killed orb no longer starts, container removal retries, orb containers left by a restart are removed at startup. Image `orb:7`.
-  Verified on the box: `smoke.py` 42 of 42 checks (new N1 to N8 for each of the above), evidence `orbs/evidence/smoke-hardening-42of42.json`. Model sweep with the new `max_tokens` default: running.
+  Verified on the box: `smoke.py` 42 of 42 checks (new N1 to N8 for each of the above), evidence `orbs/evidence/smoke-hardening-42of42.json`. Model sweep after the hardening (new `max_tokens` default): 39 of 45 models pass (before: 30 of 35, the catalog grew by 11). Every model that passed before still passes. The 6 failures are not orbd: `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gpt-oss-120b-medium` (HTTP 429 quota), `claude-opus-4-6-thinking` (withdrawn by the provider), `abliterated/qwen3.8-27b` (context under the 64K minimum), `nvidia/nemotron-3.5-content-safety:free` (no tool use at the provider). Evidence `orbs/evidence/smoke-hardening-sweep-39of45.json`.
 
 ## 2026-10-06 — Owner bearer opens orbs without trial limits; page in Solarized Paper
 
