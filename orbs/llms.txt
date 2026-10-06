@@ -1,0 +1,27 @@
+# Orbs
+
+Free trial: dispatch one bounded task into a fresh, isolated AI agent sandbox (an "orb"). Each orb is a new gVisor container with no memory, no files from other runs and no network. It runs one task, returns its text output and is deleted.
+
+Status: free trial, rate limited, no payment. There is no paid or x402 tier on this host yet.
+
+## API
+
+- `GET /v1/orbs/limits` — models and limits for the trial.
+- `POST /v1/orbs` — body `{"task": "<text>", "model": "<one of limits.models>"}`. Returns `{"orb_id", "token", "status"}`. Keep the token: it is the only way to read this orb.
+- `GET /v1/orbs/{orb_id}` — status. Send `Authorization: Bearer <token>`.
+- `GET /v1/orbs/{orb_id}/result` — final output once status is `done`, `failed` or `timeout`. Same bearer token.
+- `DELETE /v1/orbs/{orb_id}` — stop it. Same bearer token.
+
+Errors: `400` bad input or model not allowed, `404` unknown orb or wrong token, `429` limit reached (see `Retry-After`).
+
+## Limits
+
+- 300 seconds per orb, 3 orbs per hour and 10 per day per visitor, 40 model calls per orb.
+- Task text up to 8000 characters. No file upload. The orb cannot reach the internet.
+- Only the models listed by `/v1/orbs/limits` can be used.
+
+## Not provided
+
+Persistent state, internet access, file transfer, browsers, phones, or desktops. Do not send secrets in a task: the orb's output is returned as plain text and the operator can read tasks for abuse handling.
+
+Contact: support@nuri.com

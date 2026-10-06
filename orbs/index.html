@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Try an Orb</title>
+<style>
+  :root {
+    --bg: #fdf6e3; --card: #eee8d5; --border: #ddd6c1; --border-dark: #c6bea7;
+    --text: #073642; --heading: #002b36; --muted: #657b83; --accent: #b58900; --accent-hover: #9e7700;
+    --blue: #268bd2; --red: #cb4b16;
+    --mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+    color-scheme: light;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 18px/1.6 -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 780px; margin: 0 auto; padding: 36px 20px 64px; }
+  h1 { color: var(--heading); font-size: 36px; margin: 0 0 8px; }
+  p { margin: 0 0 16px; }
+  .muted { color: var(--muted); }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 20px; margin: 20px 0; }
+  label { display: block; font-weight: 700; color: var(--heading); margin: 18px 0 6px; }
+  label:first-child { margin-top: 0; }
+  textarea, select, input { width: 100%; font: inherit; font-size: 17px; color: var(--text); background: var(--bg);
+    border: 1px solid var(--border-dark); border-radius: 10px; padding: 12px; }
+  textarea { min-height: 150px; resize: vertical; }
+  details { margin-top: 18px; }
+  summary { cursor: pointer; font-weight: 700; color: var(--heading); }
+  button { margin-top: 20px; font: inherit; font-weight: 700; padding: 10px 26px; border: 0; border-radius: 10px;
+    background: var(--accent); color: #ffffff; cursor: pointer; }
+  button:hover { background: var(--accent-hover); }
+  button:disabled { background: var(--border-dark); cursor: default; }
+  #status { margin-top: 22px; font-weight: 700; color: var(--heading); }
+  .err { color: var(--red) !important; }
+  pre { white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; background: var(--card); border: 1px solid var(--border);
+    border-radius: 12px; padding: 16px; margin: 12px 0 0; font: 17px/1.5 var(--mono); color: var(--text); }
+  .art { margin-top: 16px; }
+  .art h3 { margin: 0; font-size: 17px; color: var(--heading); }
+  footer { margin-top: 40px; font-size: 17px; color: var(--muted); }
+  a { color: var(--blue); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Try an Orb</h1>
+  <p>An orb is a fresh AI agent in its own sandbox. Give it a task. It can run commands and write files, then it disappears. It remembers nothing, and it cannot reach the internet.</p>
+  <p class="muted" id="limits">Free trial.</p>
+
+  <div class="card">
+    <label for="task">What should the orb do?</label>
+    <textarea id="task">Write a Python script that prints the first 15 Fibonacci numbers, run it, and show me the output.</textarea>
+
+    <label for="model">Model</label>
+    <select id="model"></select>
+
+    <details>
+      <summary>I have an access key</summary>
+      <label for="key">Access key (no trial limits, up to 500 steps per orb, any model)</label>
+      <input id="key" type="password" autocomplete="off" placeholder="paste your key">
+      <label for="anymodel">Model id (with a key)</label>
+      <input id="anymodel" placeholder="for example step-5-preview">
+    </details>
+
+    <button id="run">Run orb</button>
+    <div id="status"></div>
+  </div>
+
+  <pre id="out" hidden></pre>
+  <div id="arts"></div>
+
+  <footer>
+    <a href="/llms.txt">API for agents</a>
+  </footer>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const DONE = ["done", "failed", "timeout", "killed"];
+
+fetch("/v1/orbs/limits").then(r => r.json()).then(l => {
+  $("model").innerHTML = "";
+  l.models.forEach(m => { const o = document.createElement("option"); o.value = o.textContent = m; $("model").appendChild(o); });
+  $("limits").textContent = `Free trial: up to ${l.max_seconds} seconds per orb, ${l.orbs_per_hour} orbs per hour, ${l.model_calls_per_orb} steps per orb. No internet inside the orb. No files.`;
+});
+
+function show(msg, bad) { $("status").textContent = msg; $("status").className = bad ? "err" : ""; }
+
+$("run").onclick = async () => {
+  const key = $("key").value.trim();
+  const auth = key ? { Authorization: "Bearer " + key } : {};
+  $("run").disabled = true; $("out").hidden = true; $("arts").innerHTML = ""; show("Starting your orb...");
+  try {
+    const body = { task: $("task").value, model: key && $("anymodel").value.trim() ? $("anymodel").value.trim() : $("model").value };
+    const r = await fetch("/v1/orbs", { method: "POST", headers: { "Content-Type": "application/json", ...auth }, body: JSON.stringify(body) });
+    if (!r.ok) { show((await r.text()) || "Could not start the orb.", true); return; }
+    const { orb_id, token } = await r.json();
+    const h = key ? auth : { Authorization: "Bearer " + token };
+    for (;;) {
+      await new Promise(res => setTimeout(res, 2000));
+      const s = await (await fetch(`/v1/orbs/${orb_id}`, { headers: h })).json();
+      show(s.status === "queued" ? "Waiting for a free sandbox..." : s.status === "running" ? "The orb is working..." : `Finished: ${s.status}`);
+      if (DONE.includes(s.status)) {
+        const res = await (await fetch(`/v1/orbs/${orb_id}/result`, { headers: h })).json();
+        $("out").textContent = res.output || "(no output)"; $("out").hidden = false;
+        Object.entries(res.artifacts || {}).forEach(([name, text]) => {
+          const d = document.createElement("div"); d.className = "art";
+          const t = document.createElement("h3"); t.textContent = name;
+          const p = document.createElement("pre"); p.textContent = text;
+          d.appendChild(t); d.appendChild(p); $("arts").appendChild(d);
+        });
+        show(`Finished: ${res.status} in ${res.duration_s}s`, res.status !== "done");
+        return;
+      }
+    }
+  } catch (e) { show("Something went wrong. Please try again.", true); }
+  finally { $("run").disabled = false; }
+};
+</script>
+</body>
+</html>
