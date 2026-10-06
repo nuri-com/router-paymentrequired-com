@@ -55,12 +55,12 @@ export function validateBody(body, modelIds = [MODEL]) {
   return body;
 }
 
-export async function createApp({ sellerAddress, testPayer, endpoint, upstreamKey, upstreamUrl = 'http://127.0.0.1:4001/v1/chat/completions', dbPath = '.state/payments.sqlite', network: requestedNetwork = NETWORK, facilitatorUrl, facilitator, revision = 'development', modelIds, paymentMode, internalBearer, expertBearer, expertModelIds, probeTimeoutMs, openrouterKey, kimiKey, openrouterFreeModelIds, adaptiveThinkingModelIds, thinkingConsumingModelIds, answerableModelIds }) {
+export async function createApp({ sellerAddress, testPayer, endpoint, upstreamKey, upstreamUrl = 'http://127.0.0.1:4001/v1/chat/completions', dbPath = '.state/payments.sqlite', network: requestedNetwork = NETWORK, facilitatorUrl, facilitator, revision = 'development', modelIds, paymentMode, internalBearer, expertBearer, expertModelIds, probeTimeoutMs, openrouterKey, kimiKey, openrouterFreeModelIds, abliteratedKey, abliteratedModelIds, adaptiveThinkingModelIds, thinkingConsumingModelIds, answerableModelIds, orbs }) {
   // Explicit response-first mode: the answer is generated and metered first, then
   // billed as an exact x402 invoice for the ACTUAL amount (PayAI facilitator). The
   // legacy exact canaries and the upto metered policy are untouched and defaulted.
   if (paymentMode === POSTPRICED_MODE) {
-    return createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath, modelIds, network: requestedNetwork, facilitatorUrl, facilitator, revision, validateBody, normalizeModelIds, internalBearer, expertBearer, expertModelIds, probeTimeoutMs, openrouterKey, kimiKey, openrouterFreeModelIds, adaptiveThinkingModelIds, thinkingConsumingModelIds, answerableModelIds });
+    return createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath, modelIds, network: requestedNetwork, facilitatorUrl, facilitator, revision, validateBody, normalizeModelIds, internalBearer, expertBearer, expertModelIds, probeTimeoutMs, openrouterKey, kimiKey, openrouterFreeModelIds, abliteratedKey, abliteratedModelIds, adaptiveThinkingModelIds, thinkingConsumingModelIds, answerableModelIds, orbs });
   }
   const policy = NETWORK_POLICIES[requestedNetwork];
   if (!policy || (facilitatorUrl !== undefined && facilitatorUrl !== policy.facilitatorUrl)) throw new Error('Unsupported or mismatched payment-network policy');
@@ -403,7 +403,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (!policy || config.facilitatorUrl !== policy.facilitatorUrl || !priceOk) throw new Error('Payment policy mismatch');
     port = policy.port;
   }
-  const { app } = await createApp({ ...config, upstreamKey: process.env.UPSTREAM_KEY, dbPath: process.env.DB_PATH || '.state/payments.sqlite', revision: process.env.BUILD_SHA || 'development', internalBearer: process.env.INTERNAL_BEARER, expertBearer: process.env.EXPERT_BEARER, probeTimeoutMs: Number(process.env.PROBE_TIMEOUT_MS || 60000), openrouterKey: process.env.OPENROUTER_KEY, kimiKey: process.env.KIMI_API_KEY, abliteratedKey: process.env.ABLITERATED_API_KEY, openrouterFreeModelIds: config.openrouterFreeModelIds, abliteratedModelIds: config.abliteratedModelIds, thinkingConsumingModelIds: config.thinkingConsumingModelIds, answerableModelIds: config.answerableModelIds });
+  // Paid orbs: compute stays on the agent box. Enabled only when BOTH env vars are
+  // set; the orbd URL and the owner bearer never live in git. Price and caps come
+  // from the deployment JSON (`orbs`), defaulted in orbs-gate.mjs.
+  let orbs;
+  if (process.env.ORBD_URL && process.env.INTERNAL_BEARER) {
+    orbs = { orbdUrl: process.env.ORBD_URL, ownerBearer: process.env.INTERNAL_BEARER, config: config.orbs };
+  } else if (config.paymentMode === POSTPRICED_MODE) {
+    console.log(JSON.stringify({ orbs: 'disabled (ORBD_URL and INTERNAL_BEARER not both set)' }));
+  }
+  const { app } = await createApp({ ...config, orbs, upstreamKey: process.env.UPSTREAM_KEY, dbPath: process.env.DB_PATH || '.state/payments.sqlite', revision: process.env.BUILD_SHA || 'development', internalBearer: process.env.INTERNAL_BEARER, expertBearer: process.env.EXPERT_BEARER, probeTimeoutMs: Number(process.env.PROBE_TIMEOUT_MS || 60000), openrouterKey: process.env.OPENROUTER_KEY, kimiKey: process.env.KIMI_API_KEY, abliteratedKey: process.env.ABLITERATED_API_KEY, openrouterFreeModelIds: config.openrouterFreeModelIds, abliteratedModelIds: config.abliteratedModelIds, thinkingConsumingModelIds: config.thinkingConsumingModelIds, answerableModelIds: config.answerableModelIds });
   const server = app.listen(port, '127.0.0.1', () => console.log(JSON.stringify({ listening: `127.0.0.1:${port}`, network: config.network, paymentMode: config.paymentMode ?? 'legacy-exact-or-upto' })));
   server.requestTimeout = 200000;
   server.headersTimeout = 10000;
