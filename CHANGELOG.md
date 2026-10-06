@@ -1,3 +1,12 @@
+## 2026-10-06 — Abliteration.ai upstream live (`8d7dabb`) — emino
+
+- `8d7dabb` `abliterated-model-large-v2` served from `https://api.abliteration.ai/v1/chat/completions` on its own key `ABLITERATED_API_KEY` (env, never git). Third per-model upstream beside Kimi Coding and OpenRouter free: `routeForModel` dispatches by model id (`postpriced.mjs:154`). New config field `abliteratedModelIds`.
+- Catalog pruned to the newest model per family: Claude haiku/opus/sonnet/fable latest, Muse 1.3 + 1.3-contributor, Gemini 3.8-flash-high, GPT 6.1-sol / 6-luna / 6-sol. 28 configured paid ids (was 46).
+- Deployed to `46.225.27.102` at 2026-10-06T14:57Z; previous revision `de28b5e`. Env rebuilt from the old container plus `ABLITERATED_API_KEY` (mode 600, deleted after cutover). Healthz `revision 8d7dabb`, `orbs true`.
+- Proof: `/v1/internal` completion on the abliteration id answers `ABLIT-ROUTER-OK` (32 prompt+completion tokens, 5 reasoning); `hermes chat --provider 402router -m abliterated-model-large-v2` answers `ABLIT-HERMES-OK` from the Mac; three unpaid public `POST /v1/chat/completions` answer 402 `payment_required` (x402 invariant intact, nothing charged); probe `?probe=1&model=` re-records `healthy` after a transient 502 and the id returns to the public catalog.
+- Rollback: container `llm-x402-direct-rollback-20261006T150000Z` (stopped, image `de28b5e`).
+- `npm test` 211/211 before deploy.
+
 ## 2026-10-06 — Paid orbs are live on router.paymentrequired.com (`de28b5e`)
 
 - `de28b5e` Deployed to `46.225.27.102` at 2026-10-06T04:41Z; previous revision `ad6c41c` (the live line, byte-identical to the container that ran before, 43 files md5-checked). Cutover by script (flock on `deploy.lock`, watchdog timer stopped and restarted by trap, in-flight and GPU gate, SQLite online backup with integrity check): about 12 s without a router. Env for the new container is rebuilt from the old one plus `ORBD_URL`; no secret is in git.
