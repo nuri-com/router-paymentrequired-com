@@ -18,7 +18,7 @@ providers:
     transport: chat_completions
 
 agent:
-  max_turns: 40
+  max_turns: ${ORB_MAX_TURNS:-40}
 
 memory:
   enabled: false

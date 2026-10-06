@@ -37,13 +37,14 @@ NETWORK = os.environ.get("ORB_NETWORK", "orb-net")
 RUNTIME = os.environ.get("ORB_RUNTIME", "runsc-systrap")
 ROUTER_BASE = os.environ.get("ORB_ROUTER_BASE", "https://router.paymentrequired.com/v1/internal")
 ROUTER_KEY = os.environ.get("ORB_ROUTER_KEY", "")
+ADMIN_KEY = ROUTER_KEY  # the owner's internal bearer; the same string that opens /v1/internal
 GW_BIND = os.environ.get("ORB_GW_BIND", "172.28.0.1")
 GW_PORT = int(os.environ.get("ORB_GW_PORT", "8766"))
 DEFAULT_MODEL = os.environ.get("ORB_DEFAULT_MODEL", "step-5-preview")
 MAX_CONCURRENT = int(os.environ.get("ORB_MAX_CONCURRENT", "4"))
-MAX_TTL = int(os.environ.get("ORB_MAX_TTL", "1800"))
+MAX_TTL = int(os.environ.get("ORB_MAX_TTL", "3600"))
 DEFAULT_TTL = int(os.environ.get("ORB_DEFAULT_TTL", "900"))
-ADMIN_CALLS = int(os.environ.get("ORB_ADMIN_CALLS", "400"))
+ADMIN_CALLS = int(os.environ.get("ORB_ADMIN_CALLS", "500"))  # also Hermes max_turns inside the orb
 
 # Public free-trial policy. Every number is a cost/abuse knob.
 PUBLIC_MODELS = [m for m in os.environ.get(
@@ -67,7 +68,7 @@ COLUMNS = {
     "created": "REAL", "started": "REAL", "finished": "REAL", "duration_s": "REAL",
     "container": "TEXT", "exit_code": "INTEGER", "output": "TEXT", "error": "TEXT",
     "result_path": "TEXT", "token": "TEXT", "gw_token": "TEXT", "public": "INTEGER DEFAULT 0",
-    "ip": "TEXT", "calls": "INTEGER DEFAULT 0", "call_cap": "INTEGER DEFAULT 0",
+    "ip": "TEXT", "calls": "INTEGER DEFAULT 0", "call_cap": "INTEGER DEFAULT 0", "artifacts": "TEXT",
 }
 
 
@@ -94,8 +95,13 @@ def row(oid):
     return dict(r) if r else None
 
 
+def is_admin_bearer(request):
+    tok = request.headers.get("Authorization", "")[7:]
+    return bool(tok) and secrets.compare_digest(tok, ADMIN_KEY)
+
+
 def is_public(request):
-    return request.headers.get("X-Orb-Public") == "1"
+    return request.headers.get("X-Orb-Public") == "1" and not is_admin_bearer(request)
 
 
 def client_ip(request):
@@ -114,7 +120,7 @@ def authorized(request, job):
 
 # ---------------------------------------------------------------- orb execution
 
-def spawn(oid, model, task, ttl, workdir, gw_token):
+def spawn(oid, model, task, ttl, workdir, gw_token, max_turns):
     """Run one orb container to completion. Returns (status, output, exit_code, seconds)."""
     log_path = LOG_DIR / f"{oid}.log"
     work_mount = (["-v", f"{workdir}:/work:rw"] if workdir else
@@ -129,7 +135,7 @@ def spawn(oid, model, task, ttl, workdir, gw_token):
         "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
         "--pids-limit", "256", "--memory", "512m", "--cpus", "1",
         "--ulimit", "fsize=67108864:67108864", "--ulimit", "nofile=256:256",
-        "-e", f"ORB_MODEL={model}",
+        "-e", f"ORB_MODEL={model}", "-e", f"ORB_MAX_TURNS={max_turns}",
         "-e", f"ORB_ROUTER_BASE=http://{GW_BIND}:{GW_PORT}/v1",
         "-e", "ORB_ROUTER_KEY",  # the per-orb gateway token, inherited from env, not argv
         IMAGE, task,
@@ -172,6 +178,22 @@ def make_workdir(oid, files):
     return str(wd)
 
 
+def collect_artifacts(workdir):
+    """Small text files an admin orb left in /work, returned with the result."""
+    out, total = {}, 0
+    for p in sorted(Path(workdir).rglob("*")):
+        if not p.is_file() or len(out) >= 20 or any(part.startswith(".") for part in p.relative_to(workdir).parts):
+            continue
+        try:
+            text = p.read_text()
+        except Exception:
+            continue  # binary or unreadable
+        if len(text) <= 100_000 and total + len(text) <= 500_000:
+            out[str(p.relative_to(workdir))] = text
+            total += len(text)
+    return out
+
+
 async def run_one(oid):
     job = row(oid)
     if not job:
@@ -179,7 +201,7 @@ async def run_one(oid):
     workdir = None
     try:
         files = json.loads((ROOT / "run" / oid / "files.json").read_text())
-        if files:
+        if files or not job["public"]:
             workdir = make_workdir(oid, files)
     except Exception:
         pass
@@ -189,13 +211,15 @@ async def run_one(oid):
         ttl = DEFAULT_TTL
     try:
         status, out, code, dur = await asyncio.to_thread(
-            spawn, oid, job["model"], job["task"], ttl, workdir, job["gw_token"])
+            spawn, oid, job["model"], job["task"], ttl, workdir, job["gw_token"], job["call_cap"])
+        artifacts = json.dumps(collect_artifacts(workdir)) if workdir else None
     except Exception as e:
         status, out, code, dur = "failed", f"orbd: {e}", None, 0
+        artifacts = None
     c = db()
     # a DELETE may have marked it killed meanwhile; never overwrite that
-    c.execute("UPDATE orbs SET status=?, finished=?, duration_s=?, exit_code=?, output=?, gw_token=NULL "
-              "WHERE id=? AND status='running'", (status, now(), dur, code, out[:200000], oid))
+    c.execute("UPDATE orbs SET status=?, finished=?, duration_s=?, exit_code=?, output=?, artifacts=?, gw_token=NULL "
+              "WHERE id=? AND status='running'", (status, now(), dur, code, out[:200000], artifacts, oid))
     c.commit()
     c.close()
     shutil.rmtree(ROOT / "run" / oid, ignore_errors=True)
@@ -306,7 +330,8 @@ async def result(request):
         raise web.HTTPConflict(text=f"orb {job['status']}, not finished")
     return web.json_response({"orb_id": job["id"], "status": job["status"], "model": job["model"],
                               "duration_s": job["duration_s"], "exit_code": job["exit_code"],
-                              "output": job["output"] or "", "error": job["error"]})
+                              "output": job["output"] or "", "error": job["error"],
+                              "artifacts": json.loads(job["artifacts"] or "{}")})
 
 
 async def delete(request):

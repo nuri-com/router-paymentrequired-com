@@ -57,7 +57,7 @@ API on `127.0.0.1:8765`. Public callers come through Caddy; a request without `X
 | `GET /v1/orbs/{id}/result` | token | output once finished (409 while running) |
 | `DELETE /v1/orbs/{id}` | token | kill; the kill is not overwritten by a late finish |
 
-Token = `Authorization: Bearer <token>` or `?token=`. Admin needs none. A wrong or missing token returns 404, never 403, so ids cannot be probed.
+Token = `Authorization: Bearer <token>` or `?token=`. Admin needs none: either a loopback call without the Caddy header, or `Authorization: Bearer <router key>` (the owner's `ROUTER_INTERNAL_KEY`) even through Caddy; a wrong bearer gets the public trial rules. A wrong or missing token returns 404, never 403, so ids cannot be probed.
 
 Gateway on `172.28.0.1:8766` (reachable only from `orb-net`): `POST /v1/chat/completions` (model forced to the orb's model, `max_tokens` capped at 8192, call cap per orb, streams through) and `GET /v1/models`. Any other token returns 401.
 
@@ -66,12 +66,12 @@ Gateway on `172.28.0.1:8766` (reachable only from `orb-net`): `POST /v1/chat/com
 | | Public | Admin |
 |---|---|---|
 | Models | `mimo-v2.6-flash`, `muse-spark-1.3`, `gpt-5.6-luna` (`ORB_PUBLIC_MODELS`) | any router model |
-| Time per orb | 300 s | 900 s default, 1800 s max |
-| Model calls per orb | 40 | 400 |
+| Time per orb | 300 s | 900 s default, 3600 s max |
+| Model steps per orb (also Hermes `max_turns`) | 40 | 500 |
 | Per visitor | 3 per hour, 10 per day | none |
 | Whole trial | 200 orbs per day, 20 queued, 3 running | 4 running in total |
 | Task size | 8000 characters, body 16 KB | 256 KB |
-| Files in | not allowed | allowed |
+| Files in / out | not allowed | in: `files`; out: text files the orb wrote to `/work` come back as `artifacts` (up to 20, 100 KB each) |
 | Per orb | 1 CPU, 512 MB, 256 pids, `/work` 64 MB tmpfs, no network | same |
 
 Every number is an environment variable on `orbd.service`; they are the cost and abuse knobs.
@@ -114,7 +114,7 @@ Also checked from outside through the real Caddy edge: a public orb ran and retu
 
 ## Run and deploy
 
-On the box: `/srv/orbd.py`, `/srv/index.html`, `/srv/llms.txt`, units in `/etc/systemd/system/`, key in `/root/.router_key`, state in `/srv/orbd/`, Caddy site in `/etc/caddy/Caddyfile` (backup `Caddyfile.before-orb`). Image `orb:5`. Check: `systemctl is-active orbd orb-firewall caddy`, then `python3 smoke.py` (add `SWEEP=0` to skip the model sweep).
+On the box: `/srv/orbd.py`, `/srv/index.html`, `/srv/llms.txt`, units in `/etc/systemd/system/`, key in `/root/.router_key`, state in `/srv/orbd/`, Caddy site in `/etc/caddy/Caddyfile` (backup `Caddyfile.before-orb`). Image `orb:6`. Client: skill `orb-dispatch` (`scripts/orb.py run "task" --model M --file F --out DIR`). Check: `systemctl is-active orbd orb-firewall caddy`, then `python3 smoke.py` (add `SWEEP=0` to skip the model sweep).
 
 Rollback: remove the `orb.…sslip.io` block from the Caddyfile and `systemctl reload caddy` (public access gone at once); `systemctl stop orbd` stops dispatching.
 
