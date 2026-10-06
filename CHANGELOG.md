@@ -2,6 +2,16 @@
 
 Newest first. Every entry has a date and a short SHA that resolves in `git log`. `[RELEASE]` entries name the deploy target and are the source for GitHub release notes.
 
+## 2026-10-06 — Paid orbs on router.paymentrequired.com (x402, not deployed)
+
+- `8c3fff6` `POST /v1/orbs` sells one orb for a fixed 0.05 USDC on the Circle Gateway rail (same official middleware as `/v1/gateway/chat/completions`). Unsigned calls get the 402 and never reach orbd. After verify the router creates the orb with the owner bearer and `max_calls: 100`, then settles; orbd failure settles nothing, a rejected settlement kills the orb. One payment or private Idempotency-Key gives at most one orb; a replay with the key returns the same orb at zero charge. Status, result and delete are proxied with the per-orb token only (wrong token 404). `/v1/internal/orbs*` is the owner's free route to orbd's admin tier. Price, models, 600 s and 100 steps live in `deployment-direct.json`; `ORBD_URL` and `INTERNAL_BEARER` come from env, without both the routes are off.
+  orbd: an admin caller may pass `max_calls` (integer, clamped to `ORB_ADMIN_CALLS`); public callers get 400. Smoke check `M`.
+  Verified: `npm test` 222/222, fixture-only (base `af8ae75` 209/209, no new failures). Not verified: no paid orb bought, nothing deployed.
+
+## 2026-10-06 — [DECISION] Paid orbs use the fixed-price Gateway rail, not the after-answer rail
+
+- `8c3fff6` The after-answer rail works first and invoices after, so an unsigned call would start a sandbox for nobody. The Gateway rail answers unsigned calls with a 402 only and lets the router create the orb between verify and settle.
+  Rejected: running orbs on the router box (user workloads stay off the money path); a new payment protocol.
 ## 2026-10-06 — Security hardening from two orb-run reviews; admin is bearer-only
 
 - `4925d1ec` Two reviews of `orbd.py` ran inside orbs (gpt-6-astra, claude-opus-5-5); the fixes were written by orbs too. Every finding was checked against the code before it was patched.

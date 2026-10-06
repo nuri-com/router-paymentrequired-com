@@ -4,6 +4,7 @@ Who said what, distilled. Newest first, grouped by date then person. Every line 
 
 ## 2026-10-06 — emino
 
+- **Regel:** Orbs unter router.paymentrequired.com: öffentlich x402-gegated, mit meinem Bearer gratis, Rechenlast bleibt auf der Agent-Box. — 8c3fff6
 - **Frage:** Welches Harness läuft in den Orbs, und wie testet man MCP-Tools darin? Antwort: Hermes Agent 0.15.2 (`hermes -z`); MCP braucht ein Gateway zur Sandbox-MCP, noch nicht gebaut. — 4925d1ec
 - **Ziel:** Orbs für sich selbst benutzen, um den MCP und den Dispatcher besser zu bauen: zwei Reviews und die Fixes liefen als Orbs. — 4925d1ec
 - **Regel:** die Orb-Seite im Solarized-Theme, nicht in eigenen Farben. — 1ee32145
