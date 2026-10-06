@@ -8,6 +8,11 @@ model actually used.
 - Repo: `nuri-com/router-paymentrequired-com`
 - Product name: `router-paymentrequired-com`
 
+## Logs
+
+- [CHANGELOG.md](CHANGELOG.md) — code changes, decisions, releases (SHA + date)
+- [PROMPTLOG.md](PROMPTLOG.md) — who said what, distilled (date + source)
+
 ## What it is
 
 An agent sends a short text request. A model writes the answer. The
@@ -154,6 +159,9 @@ x402 payment; changing a `base_url` alone does not add payment handling.
   issuer**: no Lightning node, no sats, no live payment proof, and its
   USDC→sats price is a labelled PoC constant until a real price feed is
   wired in. It is in rollout, not on sale.
+- Orbs (`orbs/`) are a separate free-trial service on the agent box, not
+  part of the paid router and not in the router image. They have no x402
+  gate yet and draw on shared model quota, capped per visitor and per day.
 - Legacy canaries are preserved but isolated: `llm-x402` (Base Sepolia
   Gateway, loopback 8402) and `llm-x402-mainnet` (payer-restricted
   Polygon Gateway, loopback 8403) still exist and are not part of this
@@ -206,6 +214,11 @@ remotely; no wallet private key is extracted or stored here.
   ports, data and the naming decision, with a plain diagram.
 - [docs/PAYMENTS.md](docs/PAYMENTS.md) — the two-rail payment contract,
   recovery, failure semantics and provider economics.
+- [orbs/README.md](orbs/README.md) — **orbs**: isolated, memoryless
+  Hermes CLI sandboxes dispatched over HTTP (separate service on the
+  agent box, free trial, not part of the router image).
+- [docs/orbs-dispatcher-concept.md](docs/orbs-dispatcher-concept.md) — the
+  original concept the orbs implementation grew from.
 - [PRODUCT.md](PRODUCT.md) — the product contract and target state.
 - [BILLING.md](BILLING.md) — rail A billing detail.
 - [REVIEW.md](REVIEW.md) — security review disposition of the legacy
