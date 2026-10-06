@@ -6,7 +6,7 @@ Status: **v0.1.0**, 2026-10-06, Hermes agent for emino. Runs on the agent box `1
 
 - Public page: <https://orb.178-105-82-203.sslip.io/> (temporary host; branded `orb.paymentrequired.com` needs a DNS record, see Not built).
 - Agent doc: <https://orb.178-105-82-203.sslip.io/llms.txt>
-- Evidence: [`evidence/`](evidence/) (smoke runs, JSON, one per run). Latest full run 2026-10-06: **29 of 30 checks pass; model sweep 30 of 36 models**. The 6 sweep failures are upstream, not orb bugs: `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gpt-oss-120b-medium` return HTTP 429 (quota exhausted); `claude-sonnet-4-6` and `claude-opus-4-6-thinking` are withdrawn by the provider but still listed by the router; `abliterated/qwen3.8-27b` is below Hermes' 64K context minimum. Repo files are byte-identical (sha256) to the live files on the box.
+- Evidence: [`evidence/`](evidence/) (smoke runs, JSON, one per run). Latest full run 2026-10-06 after the security hardening: **42 of 43 checks pass; the 43th is the model sweep, 39 of 45 models** ([`smoke-hardening-sweep-39of45.json`](evidence/smoke-hardening-sweep-39of45.json)). Every model that passed before still passes. The 6 sweep failures are upstream, not orb bugs: `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gpt-oss-120b-medium` return HTTP 429 (quota exhausted); `claude-opus-4-6-thinking` is withdrawn by the provider but still listed by the router; `abliterated/qwen3.8-27b` is below Hermes' 64K context minimum; `nvidia/nemotron-3.5-content-safety:free` has no tool-use endpoint at the provider.
 
 ## Architecture
 
