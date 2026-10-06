@@ -4,6 +4,10 @@ Who said what, distilled. Newest first, grouped by date then person. Every line 
 
 ## 2026-10-06 — emino
 
+- **Regel:** die Orb-Seite im Solarized-Theme, nicht in eigenen Farben. — 1ee32145
+- **Regel:** Orbs auch mit x402 gaten, mit meinem Bearer gratis und praktisch ohne Limit (500 Schritte). — 1ee32145 (x402-Gate in Arbeit, siehe PR #18)
+- **Ziel:** Orbs selbst benutzen, um Hermes und den MCP besser zu bauen. — 1ee32145
+- **Frage:** Orbs gehören unter router.paymentrequired.com. — https://github.com/nuri-com/router-paymentrequired-com/pull/18
 - **Ziel:** Orbs öffentlich machen, damit Leute sie testen können. — 8769222a
 - **Regel:** nach dem Test alles updaten, nochmal testen, auch alle Modelle. — 8769222a
 - **Regel:** /logs-update inklusive der Website und llms.txt. — 8769222a

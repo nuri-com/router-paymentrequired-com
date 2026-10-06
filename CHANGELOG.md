@@ -2,6 +2,12 @@
 
 Newest first. Every entry has a date and a short SHA that resolves in `git log`. `[RELEASE]` entries name the deploy target and are the source for GitHub release notes.
 
+## 2026-10-06 — Owner bearer opens orbs without trial limits; page in Solarized Paper
+
+- `1ee32145` A caller whose Bearer is the router key is admin even through the public edge: any model, files in, up to 500 steps and 3600 s per orb, text artifacts out (files the orb wrote to `/work`, up to 20 files of 100 KB). A wrong bearer gets trial rules. The page is restyled in the Solarized Paper tokens (no white, 17px minimum) with an optional key field. Image `orb:6` (steps from `ORB_MAX_TURNS`).
+  Verified through the public URL: file in, file out, `call_cap` 500 in the database, wrong bearer returns 404, a browser run returned its answer in 16 s.
+  Deploy: `178.105.82.203`. Client: skill `orb-dispatch`.
+
 ## 2026-10-06 — [RELEASE] orbd v0.1.0 (agent box only)
 
 - `8769222a` Orbs: isolated, memoryless Hermes CLI sandboxes dispatched over HTTP, with a hardened public free trial. Evidence: 29 of 30 smoke checks, model sweep 30 of 36 (6 upstream failures), `orbs/evidence/`.
