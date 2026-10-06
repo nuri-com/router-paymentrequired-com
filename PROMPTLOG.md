@@ -4,6 +4,8 @@ Who said what, distilled. Newest first, grouped by date then person. Every line 
 
 ## 2026-10-06 — emino
 
+- **Frage:** Welches Harness läuft in den Orbs, und wie testet man MCP-Tools darin? Antwort: Hermes Agent 0.15.2 (`hermes -z`); MCP braucht ein Gateway zur Sandbox-MCP, noch nicht gebaut. — 4925d1ec
+- **Ziel:** Orbs für sich selbst benutzen, um den MCP und den Dispatcher besser zu bauen: zwei Reviews und die Fixes liefen als Orbs. — 4925d1ec
 - **Regel:** die Orb-Seite im Solarized-Theme, nicht in eigenen Farben. — 1ee32145
 - **Regel:** Orbs auch mit x402 gaten, mit meinem Bearer gratis und praktisch ohne Limit (500 Schritte). — 1ee32145 (x402-Gate in Arbeit, siehe PR #18)
 - **Ziel:** Orbs selbst benutzen, um Hermes und den MCP besser zu bauen. — 1ee32145

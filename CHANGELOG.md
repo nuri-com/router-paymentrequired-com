@@ -2,6 +2,17 @@
 
 Newest first. Every entry has a date and a short SHA that resolves in `git log`. `[RELEASE]` entries name the deploy target and are the source for GitHub release notes.
 
+## 2026-10-06 — Security hardening from two orb-run reviews; admin is bearer-only
+
+- `4925d1ec` Two reviews of `orbd.py` ran inside orbs (gpt-6-astra, claude-opus-5-5); the fixes were written by orbs too. Every finding was checked against the code before it was patched.
+  - Admin is `Authorization: Bearer <router key>` only. Before, a request without the Caddy header (loopback) was admin, which fails open if a proxy ever forwards without it. `X-Orb-Public` is no longer read.
+  - Gateway: the call cap is reserved atomically (the old check-then-increment let parallel calls pass the cap), 4 calls in flight per orb, `max_tokens` validated and defaulted, `n` forced to 1, routing keys (`models`, `provider`, `route`, `transforms`, `fallbacks`) stripped, `/v1/models` answered locally with the pinned model only.
+  - Output: the log is capped at 1 MB (60 MB of output stays 1,000,000 bytes, 38 MB RSS, 9.1 s), `status` reads the last 8 KB only, errors shown to callers are the fixed text `orbd: internal error`.
+  - Artifacts: no symlinks (no-follow descriptors), at most 2000 entries visited, 500 KB read.
+  - Input: `ttl_s` must be an integer (floor 30), the task reaches the orb as `ORB_TASK` (an argv task starting with `-` was parsed as a flag), request bodies are limited as a stream, the `?token=` fallback is gone, IPv6 clients are rate-limited per /64 and IPv4-mapped addresses as IPv4.
+  - Lifecycle: `queued` to `running` is an atomic claim, a killed orb no longer starts, container removal retries, orb containers left by a restart are removed at startup. Image `orb:7`.
+  Verified on the box: `smoke.py` 42 of 42 checks (new N1 to N8 for each of the above), evidence `orbs/evidence/smoke-hardening-42of42.json`. Model sweep with the new `max_tokens` default: running.
+
 ## 2026-10-06 — Owner bearer opens orbs without trial limits; page in Solarized Paper
 
 - `1ee32145` A caller whose Bearer is the router key is admin even through the public edge: any model, files in, up to 500 steps and 3600 s per orb, text artifacts out (files the orb wrote to `/work`, up to 20 files of 100 KB). A wrong bearer gets trial rules. The page is restyled in the Solarized Paper tokens (no white, 17px minimum) with an optional key field. Image `orb:6` (steps from `ORB_MAX_TURNS`).
