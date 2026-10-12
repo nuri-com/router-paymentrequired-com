@@ -9,10 +9,10 @@ test('the live deployment catalog starts, retains Codex, and matches its billing
   assert.deepEqual(normalizeModelIds(config.modelIds), config.modelIds);
   assert.ok(config.modelIds.includes('codex-auto-review'));
   assert.deepEqual(config.modelIds.filter(model => model.startsWith('muse-')), [
-    'muse-spark-1.3',
-    'muse-spark-1.3-contributor',
+    'muse-wonder-1.0',
+    'muse-wonder-1.0-contributor',
   ]);
-  for (const model of ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-4-5-20251001', 'gpt-6.1-sol', 'muse-spark-1.3', 'abliterated-model-large-v2']) assert.ok(config.modelIds.includes(model));
+  for (const model of ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-4-5-20251001', 'gpt-6.1-sol', 'muse-wonder-1.0', 'abliterated-model-large-v2']) assert.ok(config.modelIds.includes(model));
   for (const model of ['k3', 'k3-256k', 'kimi-for-coding', 'kimi-for-coding-highspeed']) assert.ok(config.modelIds.includes(model));
   assert.equal(config.kimiKey, undefined, 'the provider credential must not be stored in public configuration');
   assert.equal(config.ceilingAtomic, MAX_AUTHORIZED_ATOMIC);
