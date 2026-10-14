@@ -8,6 +8,25 @@ Nuri Router exposes a private model upstream through public MCP and OpenAI-style
 
 > This branch preserves the running service's model IDs, upstream, $1 authorization ceiling, health filtering, internal streaming, and existing invoice hashes. GitHub `main` contains a different deployment with Gateway and Lightning code. Those rails are **not enabled by this runtime**. Do not deploy one branch's configuration onto the other.
 
+## Logs
+
+- [CHANGELOG.md](CHANGELOG.md) — Code-Änderungen, Entscheidungen, Releases (SHA + Datum)
+- [PROMPTLOG.md](PROMPTLOG.md) — wer was gesagt hat, destilliert (Datum + Quelle)
+
+## Status
+
+Version `0.3.0` · live revision `67a1174` · 2026-10-12 · emino · router.paymentrequired.com (46.225.27.102, Docker `llm-x402-direct:67a1174`). Live line = branch `feat/sonnet-5-5`, not `main`.
+
+```mermaid
+flowchart LR
+  A[Agent / Wallet] -->|x402 USDC| R[router.paymentrequired.com]
+  H[Own machines] -->|INTERNAL_BEARER /v1/internal| R
+  R --> CPA[CLIProxyAPI :8317<br/>Codex, Antigravity, Claude, Meta Muse]
+  R --> OR[OpenRouter :free]
+  R --> AB[abliteration.ai]
+  R -->|/v1/orbs| O[orbd 178.105.82.203]
+```
+
 ## Simplest path: ask an expert
 
 Give a small model just one tool:

@@ -1,5 +1,10 @@
 # Promptlog
 
+## 2026-10-12 — emino
+
+- **Ziel:** Router und lokales Hermes auf das neue Muse Wonder updaten, Muse Spark 1.3 abschalten. — `67a1174`
+- **Frage:** Hat der Router ein eigenes Repo, und gibt es zu jedem Stand Release Notes? Antwort: ja, Repo `nuri-com/router-paymentrequired-com`. Releases fehlten seit 2026-09-27, wurden nachgezogen. — `67a1174`
+
 ## 2026-10-06 — emino
 
 - **Ziel:** Orbs vernünftig online deployen, mit dem eigenen Bearer gratis und mit x402 für alle anderen. — `de28b5e`

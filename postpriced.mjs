@@ -61,7 +61,7 @@ const MODEL_CONTEXT = {
   'gemini-pro-agent': 1000000,
   'atria-dawn-preview': 200000,
   'claude-sonnet-5-5': 200000, 'claude-opus-5-5': 200000, 'claude-haiku-4-5-20251001': 200000, 'claude-fable-5-1': 200000,
-  'muse-spark-1.3': 128000, 'muse-spark-1.3-contributor': 128000,
+  'muse-wonder-1.0': 1048576, 'muse-wonder-1.0-contributor': 1048576,
   'abliterated-model-large-v2': 1000000,
 };
 // OpenRouter free models (served through the free internal path, never the paid path).

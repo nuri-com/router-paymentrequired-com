@@ -1,3 +1,17 @@
+## 2026-10-12 — [RELEASE] live-2026-10-12-67a1174: Muse Wonder 1.0 statt Muse Spark 1.3 — emino
+
+- `67a1174` Katalog: `muse-wonder-1.0` + `muse-wonder-1.0-contributor` neu (Kontext 1048576), `muse-spark-1.3` + `muse-spark-1.3-contributor` entfernt. Orbs-Modelle: `mimo-v2.6-flash`, `muse-wonder-1.0`, `gpt-5.6-luna`. 4 Dateien, +8/-8. Tarif unverändert (Basis-Tarif, kein Override).
+  Deploy: router.paymentrequired.com (46.225.27.102, Docker `llm-x402-direct:67a1174`, Port 8404), 2026-10-12T20:01Z, vorher `8d7dabb` (Live-`/app` md5-gleich mit git). Cutover-Skript: Gate leer, Watchdog gestoppt/gestartet, etwa 12 s ohne Router.
+  Upstream: CPA 7.3.16 lädt `muse-wonder-*` aus `router-for-me/models` (Commit `e11df623`), nach `systemctl restart cliproxyapi`. Abo-Credential Meta (support@nuri.com).
+  orbd (178.105.82.203): `ORB_PUBLIC_MODELS` auf `muse-wonder-1.0`, Backup `orbd.service.before-muse-wonder`.
+  Proof: `npm test` 236/236 (Basis 236/236). `/healthz` revision `67a1174`. `/v1/internal`: beide Wonder-IDs antworten `WONDER-OK`, `muse-spark-1.3` → 404. Öffentlicher Chat ohne Zahlung → 402. Unbezahlte Orbs → 402, 50000 atomic. `/v1/models`: 26 IDs inkl. beider Wonder-IDs.
+  Rollback: Container `llm-x402-direct-rollback-20261012T200141Z` (gestoppt), DB-Kopie `state/before-67a1174.sqlite`.
+
+## 2026-10-06 — Abliteration-Upstream auf der Live-Linie (`8d7dabb`), live — emino
+
+- `b804916` `abliterated-model-large-v2` über eigenen abliteration.ai-Upstream (`abliteratedModelIds`, `ABLITERATED_API_KEY` aus Env).
+- `8d7dabb` Merge auf die Live-Linie (Orbs) und Durchreichen der `createApp`-Argumente. Deploy: router.paymentrequired.com, Docker `llm-x402-direct:8d7dabb`, 2026-10-06T14:55Z. (Nachgetragen am 2026-10-12.)
+
 ## 2026-10-06 — Paid orbs are live on router.paymentrequired.com (`de28b5e`)
 
 - `de28b5e` Deployed to `46.225.27.102` at 2026-10-06T04:41Z; previous revision `ad6c41c` (the live line, byte-identical to the container that ran before, 43 files md5-checked). Cutover by script (flock on `deploy.lock`, watchdog timer stopped and restarted by trap, in-flight and GPU gate, SQLite online backup with integrity check): about 12 s without a router. Env for the new container is rebuilt from the old one plus `ORBD_URL`; no secret is in git.
