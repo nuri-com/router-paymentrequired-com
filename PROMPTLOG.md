@@ -1,5 +1,9 @@
 # Promptlog
 
+## 2026-10-14 — emino
+
+- **Regel:** Router zeigt nur die neuesten Modelle. Kein GPT-6 mehr, nur 6.1, wenn verfügbar. Auch im Hermes-Selector. — `460234d`
+
 ## 2026-10-12 — emino
 
 - **Ziel:** Router und lokales Hermes auf das neue Muse Wonder updaten, Muse Spark 1.3 abschalten. — `67a1174`
