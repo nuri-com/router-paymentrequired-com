@@ -58,9 +58,8 @@ const ABLITERATED_CONTEXT = { 'abliterated-model-large-v2': 1000000, 'abliterate
 const MODEL_CONTEXT = {
   ...KIMI_CONTEXT,
   ...ABLITERATED_CONTEXT,
-  'gemini-pro-agent': 1000000,
   'atria-dawn-preview': 200000,
-  'claude-sonnet-5-5': 200000, 'claude-opus-5-5': 200000, 'claude-haiku-4-5-20251001': 200000, 'claude-fable-5-1': 200000,
+  'claude-sonnet-5-5': 200000, 'claude-opus-5-5': 200000, 'claude-haiku-5-5': 1000000, 'claude-fable-5-1': 200000,
   'muse-wonder-1.0': 1048576, 'muse-wonder-1.0-contributor': 1048576,
   'abliterated-model-large-v2': 1000000,
 };

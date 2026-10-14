@@ -1,3 +1,11 @@
+## 2026-10-14 — [RELEASE] live-2026-10-14-460234d: nur neueste Modelle — emino
+
+- `460234d` Katalog 28 → 23 bezahlte IDs. Raus: `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna` (Nachfolger `gpt-6.1-sol`), `claude-haiku-4-5-20251001` (Nachfolger `claude-haiku-5-5`, 1M Kontext), `gemini-3.1-flash-lite` (Nachfolger `gemini-3.5-flash-lite`), `gemini-pro-agent` (Upstream: `unknown provider`). Free: `inclusionai/ling-3.0-flash-sante:free` und `qwen/qwen3.8-27b:free` raus (OpenRouter: nicht mehr frei / keine Endpoints).
+  Deploy: router.paymentrequired.com (46.225.27.102, Docker `llm-x402-direct:460234d`), 2026-10-14T13:03Z, vorher `67a1174`. Gate leer, etwa 12 s ohne Router.
+  Proof: `npm test` 236/236. `/v1/internal`: `gpt-6.1-sol`, `claude-haiku-5-5`, `claude-opus-5-5`, `gemini-3.8-flash-high` antworten `OK`; `gpt-6-astra`, `claude-haiku-4-5-20251001` → 404. Unbezahlt 402 (Chat + Orbs 50000).
+  Nicht aufgenommen: `gemini-4-argon-high` (Antigravity antwortet 404 `Requested entity was not found`), `muse-wonder-full-1.0` (Meta-Abo-Quota bis 2026-10-19 erschöpft, nicht testbar).
+  Rollback: Container `llm-x402-direct-rollback-20261014T130256Z`, DB-Kopie `state/before-460234d.sqlite`.
+
 ## 2026-10-12 — [RELEASE] live-2026-10-12-67a1174: Muse Wonder 1.0 statt Muse Spark 1.3 — emino
 
 - `67a1174` Katalog: `muse-wonder-1.0` + `muse-wonder-1.0-contributor` neu (Kontext 1048576), `muse-spark-1.3` + `muse-spark-1.3-contributor` entfernt. Orbs-Modelle: `mimo-v2.6-flash`, `muse-wonder-1.0`, `gpt-5.6-luna`. 4 Dateien, +8/-8. Tarif unverändert (Basis-Tarif, kein Override).

@@ -15,7 +15,7 @@ Nuri Router exposes a private model upstream through public MCP and OpenAI-style
 
 ## Status
 
-Version `0.3.0` · live revision `67a1174` · 2026-10-12 · emino · router.paymentrequired.com (46.225.27.102, Docker `llm-x402-direct:67a1174`). Live line = branch `feat/sonnet-5-5`, not `main`.
+Version `0.3.0` · live revision `460234d` · 2026-10-14 · emino · router.paymentrequired.com (46.225.27.102, Docker `llm-x402-direct:460234d`). Live line = branch `feat/sonnet-5-5`, not `main`.
 
 ```mermaid
 flowchart LR

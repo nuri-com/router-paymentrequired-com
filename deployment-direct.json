@@ -9,19 +9,14 @@
     "abliterated-model-large-v2",
     "atria-dawn-preview",
     "claude-fable-5-1",
-    "claude-haiku-4-5-20251001",
+    "claude-haiku-5-5",
     "claude-opus-5-5",
     "claude-sonnet-5-5",
     "codex-auto-review",
     "devin-fable-5-1-high",
     "devin-fusion",
-    "gemini-3.1-flash-lite",
     "gemini-3.5-flash-lite",
     "gemini-3.8-flash-high",
-    "gemini-pro-agent",
-    "gpt-6-astra",
-    "gpt-6-luna",
-    "gpt-6-sol",
     "gpt-6.1-sol",
     "k3",
     "k3-256k",
@@ -46,7 +41,6 @@
     "dots-studio/dots-3-note-preview:free",
     "google/gemma-4-26b-a4b-it:free",
     "google/gemma-4-31b-it:free",
-    "inclusionai/ling-3.0-flash-sante:free",
     "liquid/lfm-2.5-2.6b:free",
     "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
     "nvidia/nemotron-3-super-120b-a12b:free",
@@ -54,8 +48,7 @@
     "nvidia/nemotron-3.5-content-safety:free",
     "nvidia/nemotron-3.5-lightning:free",
     "poolside/laguna-s-2.1:free",
-    "poolside/laguna-xs-2.1:free",
-    "qwen/qwen3.8-27b:free"
+    "poolside/laguna-xs-2.1:free"
   ],
   "orbs": {
     "priceUSDC": "0.05",
@@ -74,7 +67,7 @@
   "answerableModelIds": [
     "mimo-v2.6-pro",
     "mimo-v2.6-flash",
-    "claude-haiku-4-5-20251001"
+    "claude-haiku-5-5"
   ],
   "abliteratedModelIds": [
     "abliterated-model-large-v2"
