@@ -75,7 +75,7 @@ async function harness(t, opts = {}) {
       return { success: true, payer: payment.payload.authorization.from, network: NETWORK_BASE, transaction: TRANSACTION, amount: requirements.amount };
     },
   };
-  const core = await createApp({ paymentMode: 'exact-after-answer', network: NETWORK_BASE, sellerAddress: seller, endpoint: ENDPOINT, upstreamKey: 'unit-fixture-key', upstreamUrl: `${upstreamHost.url}/v1/chat/completions`, dbPath: ':memory:', modelIds: MODEL_IDS, facilitator, internalBearer: opts.internalBearer, adaptiveThinkingModelIds: opts.adaptiveThinkingModelIds, thinkingConsumingModelIds: opts.thinkingConsumingModelIds, answerableModelIds: opts.answerableModelIds });
+  const core = await createApp({ paymentMode: 'exact-after-answer', network: NETWORK_BASE, sellerAddress: seller, endpoint: ENDPOINT, upstreamKey: 'unit-fixture-key', upstreamUrl: `${upstreamHost.url}/v1/chat/completions`, dbPath: ':memory:', modelIds: MODEL_IDS, facilitator, internalBearer: opts.internalBearer, adaptiveThinkingModelIds: opts.adaptiveThinkingModelIds, thinkingConsumingModelIds: opts.thinkingConsumingModelIds, answerableModelIds: opts.answerableModelIds, abliteratedModelIds: opts.abliteratedModelIds });
   const gate = await listen(core.app);
   t.after(async () => {
     await new Promise(r => gate.server.close(r));
@@ -107,6 +107,20 @@ async function harness(t, opts = {}) {
 }
 
 const header = payment => ({ 'PAYMENT-SIGNATURE': encodePaymentSignatureHeader(payment) });
+
+test('an empty abliterated model list disables the optional upstream without a key', async t => {
+  const h = await harness(t, { abliteratedModelIds: [] });
+  const { res } = await h.unpaid();
+  assert.equal(res.status, 402);
+  assert.equal(h.counters.inference, 1);
+});
+
+test('invalid abliterated model lists still fail startup validation', async () => {
+  const base = { paymentMode: 'exact-after-answer', network: NETWORK_BASE, sellerAddress: '0xb36322bF12b2d0260d2700fdDf7328774f88722E', endpoint: ENDPOINT, upstreamKey: 'unit-fixture-key', upstreamUrl: 'http://127.0.0.1:8317/v1/chat/completions', dbPath: ':memory:', modelIds: MODEL_IDS };
+  for (const abliteratedModelIds of [null, '', false, 0, {}]) {
+    await assert.rejects(createApp({ ...base, abliteratedModelIds }), /modelIds must be an array/);
+  }
+});
 
 test('catalog advertises exact-after-answer billing on Base with the shared tariff', async t => {
   const h = await harness(t);

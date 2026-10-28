@@ -53,14 +53,17 @@ const APP_VERSION = (() => { try { return JSON.parse(readFileSync(new URL('./pac
 // Context windows per model id, surfaced on /v1/models so OpenAI-compatible clients
 // (Hermes) stop probing-down to a fallback that is too small for long conversations.
 // Confirmed by the authenticated Kimi Coding /v1/models catalog.
-const KIMI_CONTEXT = { k3: 1048576, 'k3-256k': 262144, 'kimi-for-coding': 1048576, 'kimi-for-coding-highspeed': 262144 };
+const KIMI_CONTEXT = { 'k3.1-pro': 1048576, 'k3.1-pro-highspeed': 1048576, 'kimi-for-coding': 1048576, 'kimi-for-coding-highspeed': 262144 };
 const ABLITERATED_CONTEXT = { 'abliterated-model-large-v2': 1000000, 'abliterated-model-large': 1000000, 'abliterated-model': 1000000 };
 const MODEL_CONTEXT = {
   ...KIMI_CONTEXT,
   ...ABLITERATED_CONTEXT,
-  'atria-dawn-preview': 200000,
-  'claude-sonnet-5-5': 200000, 'claude-opus-5-5': 200000, 'claude-haiku-5-5': 1000000, 'claude-fable-5-1': 200000,
+  'claude-sonnet-5-5': 1000000, 'claude-opus-5-5': 1000000, 'claude-haiku-5-5': 1000000, 'claude-fable-5-1': 1000000,
+  'gemini-3.5-flash-lite': 1048576, 'gemini-3.8-flash-high': 1048576, 'gemini-4-argon-high': 1048576,
+  'gpt-6.1-sol': 272000, 'codex-auto-review': 272000,
   'muse-wonder-1.0': 1048576, 'muse-wonder-1.0-contributor': 1048576,
+  // allmodels.io via CPA, pinned to the hopper/experiential providers (cliproxyapi payload override).
+  'deepseek-v4.1-flash-abliterated': 1048576,
   'abliterated-model-large-v2': 1000000,
 };
 // OpenRouter free models (served through the free internal path, never the paid path).
@@ -97,7 +100,8 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   if (kimiModels.length && (typeof kimiKey !== 'string' || !/^[A-Za-z0-9._-]{16,512}$/.test(kimiKey))) throw new Error('Configured Kimi Coding models require a valid KIMI_API_KEY');
   // Optional second upstream: Abliteration.ai (uncensored) models, routed on their
   // own key like the Kimi/OpenRouter special-cases above.
-  const abliteratedModels = normalizeModelIds(abliteratedModelIds === undefined ? Object.keys(ABLITERATED_CONTEXT) : abliteratedModelIds).filter(id => pricedModels.includes(id));
+  const abliteratedIds = abliteratedModelIds === undefined ? Object.keys(ABLITERATED_CONTEXT) : abliteratedModelIds;
+  const abliteratedModels = (Array.isArray(abliteratedIds) && abliteratedIds.length === 0 ? [] : normalizeModelIds(abliteratedIds)).filter(id => pricedModels.includes(id));
   if (abliteratedModels.length && (typeof abliteratedKey !== 'string' || !/^ak_[A-Za-z0-9_.-]{8,512}$/.test(abliteratedKey))) throw new Error('Configured Abliteration models require a valid ABLITERATED_API_KEY (ak_*)');
   if (expertBearer != null && !INTERNAL_BEARER_PATTERN.test(expertBearer)) throw new Error('Expert bearer must be 16–256 letters, digits, dots, underscores or hyphens');
   const expertModels = expertModelIds === undefined

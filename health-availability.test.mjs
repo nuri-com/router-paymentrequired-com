@@ -11,7 +11,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 const BEARER = 'fixture-internal-health-bearer';
 const PAID = 'atria-dawn-preview';
 const FREE = 'fixture/model:free';
-const KIMI = ['k3', 'k3-256k', 'kimi-for-coding', 'kimi-for-coding-highspeed'];
+const KIMI = ['k3.1-pro', 'k3.1-pro-highspeed', 'kimi-for-coding', 'kimi-for-coding-highspeed'];
 const KIMI_KEY = 'sk-kimi-offline-fixture';
 const answer = { choices: [{ message: { content: 'ok' } }], usage: { prompt_tokens: 10, completion_tokens: 1 } };
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
@@ -131,11 +131,11 @@ async function harness(t, options = {}) {
 }
 
 test('Kimi Coding routes paid, token, expert, health and public tests without changing other providers', async t => {
-  const h = await harness(t, { modelIds: [PAID, ...KIMI], kimiKey: KIMI_KEY, expertModelIds: ['k3'] });
+  const h = await harness(t, { modelIds: [PAID, ...KIMI], kimiKey: KIMI_KEY, expertModelIds: ['k3.1-pro'] });
   const status = await (await fetch(h.url + '/v1/model-tests')).json();
   assert.deepEqual(status.data.map(m => m.id), [PAID, ...KIMI, FREE]);
   assert.equal(h.state.kimiCalls.length, 0, 'reading status does not perform inference');
-  assert.equal((await fetch(h.url + '/v1/internal/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: 'k3' }) })).status, 401);
+  assert.equal((await fetch(h.url + '/v1/internal/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: 'k3.1-pro' }) })).status, 401);
   await h.probe();
   assert.deepEqual(await h.catalog(), [PAID, ...KIMI, FREE]);
   assert.equal(h.state.kimiCalls.length, 4);
@@ -153,25 +153,25 @@ test('Kimi Coding routes paid, token, expert, health and public tests without ch
     assert.equal((await completion.json()).choices[0].message.content, 'ok');
     assert.equal(h.state.kimiCalls.at(-1).model, model);
     const catalog = await (await fetch(h.url + '/v1/models')).json();
-    assert.equal(catalog.data.find(m => m.id === model).context_length, index % 2 === 0 ? 1048576 : 262144);
+    assert.equal(catalog.data.find(m => m.id === model).context_length, [1048576, 1048576, 1048576, 262144][index]);
   }
   const expert = await h.core.askExpert({ question: 'fixture Kimi expert', tokenAccess: true });
   assert.equal(expert.status, 200);
-  assert.equal(expert.body.model, 'k3');
+  assert.equal(expert.body.model, 'k3.1-pro');
   assert.equal(expert.body.charged_usdc, '0');
-  const mini = await fetch(h.url + '/v1/model-tests', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: 'k3' }) });
+  const mini = await fetch(h.url + '/v1/model-tests', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: 'k3.1-pro' }) });
   assert.equal(mini.status, 200);
   assert.equal(h.state.kimiCalls.at(-1).max_tokens, 64);
   assert.equal(h.state.kimiCalls.at(-1).messages[0].content, 'Reply with exactly OK.');
   h.state.kimiStream = 'data: {"choices":[{"delta":{"reasoning_content":"private thinking"}}]}\n\ndata: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n';
-  const stream = await fetch(h.url + '/v1/internal/chat/completions', { method: 'POST', headers: h.headers, body: JSON.stringify({ model: 'k3', stream: true, reasoning_effort: 'high', messages: [{ role: 'user', content: 'fixture' }] }) });
+  const stream = await fetch(h.url + '/v1/internal/chat/completions', { method: 'POST', headers: h.headers, body: JSON.stringify({ model: 'k3.1-pro', stream: true, reasoning_effort: 'high', messages: [{ role: 'user', content: 'fixture' }] }) });
   assert.equal(await stream.text(), h.state.kimiStream, 'SSE and reasoning remain separate and unchanged');
   assert.equal(h.state.kimiCalls.at(-1).reasoning_effort, 'high', 'explicit caller controls survive');
   h.state.kimiStream = null;
   h.state.status = 429; h.state.payload = { error: { message: 'temporary quota limit' } };
-  assert.equal((await h.chat('k3')).status, 429);
-  assert.ok(!(await h.catalog()).includes('k3'));
-  const waiting = (await (await fetch(h.url + '/v1/model-tests')).json()).data.find(m => m.id === 'k3');
+  assert.equal((await h.chat('k3.1-pro')).status, 429);
+  assert.ok(!(await h.catalog()).includes('k3.1-pro'));
+  const waiting = (await (await fetch(h.url + '/v1/model-tests')).json()).data.find(m => m.id === 'k3.1-pro');
   assert.equal(waiting.availability.status, 'quota_unknown');
   assert.equal(waiting.availability.resets_at_ms, null, 'no invented quota reset');
   assert.equal(h.state.paidCalls.length, 1, 'only the CPA health probe used the CPA credential');
@@ -183,7 +183,7 @@ test('Kimi configuration rejects missing or malformed credentials before connect
     await assert.rejects(createApp({
       paymentMode: 'exact-after-answer', network: 'eip155:8453', sellerAddress: '0xb36322bF12b2d0260d2700fdDf7328774f88722E',
       endpoint: 'https://fixture.invalid/v1/chat/completions', upstreamUrl: 'http://127.0.0.1:8317/v1/chat/completions',
-      upstreamKey: 'fixture', dbPath: ':memory:', modelIds: ['k3'], kimiKey,
+      upstreamKey: 'fixture', dbPath: ':memory:', modelIds: ['k3.1-pro'], kimiKey,
       facilitator: { getSupported: () => assert.fail('validation must happen before network access') },
     }), /KIMI_API_KEY/);
   }

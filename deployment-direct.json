@@ -6,20 +6,18 @@
   "facilitatorUrl": "https://facilitator.payai.network",
   "endpoint": "https://router.paymentrequired.com/v1/chat/completions",
   "modelIds": [
-    "abliterated-model-large-v2",
-    "atria-dawn-preview",
     "claude-fable-5-1",
     "claude-haiku-5-5",
     "claude-opus-5-5",
     "claude-sonnet-5-5",
     "codex-auto-review",
-    "devin-fable-5-1-high",
-    "devin-fusion",
+    "deepseek-v4.1-flash-abliterated",
     "gemini-3.5-flash-lite",
     "gemini-3.8-flash-high",
+    "gemini-4-argon-high",
     "gpt-6.1-sol",
-    "k3",
-    "k3-256k",
+    "k3.1-pro",
+    "k3.1-pro-highspeed",
     "kimi-for-coding",
     "kimi-for-coding-highspeed",
     "mimo-v2.6-flash",
@@ -27,8 +25,7 @@
     "muse-wonder-1.0",
     "muse-wonder-1.0-contributor",
     "step-3.7-flash",
-    "step-5-preview",
-    "zai-glm-5.3"
+    "step-5-preview"
   ],
   "expertModelIds": [
     "claude-opus-5-5"
@@ -52,7 +49,7 @@
   ],
   "orbs": {
     "priceUSDC": "0.05",
-    "models": ["mimo-v2.6-flash", "muse-wonder-1.0", "gpt-5.6-luna"],
+    "models": ["mimo-v2.6-flash"],
     "maxTtlS": 600,
     "maxCalls": 100,
     "maxQueued": 4
@@ -61,15 +58,12 @@
   "upstreamUrl": "http://127.0.0.1:8317/v1/chat/completions",
   "thinkingConsumingModelIds": [
     "mimo-v2.6-pro",
-    "mimo-v2.6-flash",
-    "abliterated-model-large-v2"
+    "mimo-v2.6-flash"
   ],
   "answerableModelIds": [
     "mimo-v2.6-pro",
     "mimo-v2.6-flash",
     "claude-haiku-5-5"
   ],
-  "abliteratedModelIds": [
-    "abliterated-model-large-v2"
-  ]
+  "abliteratedModelIds": []
 }

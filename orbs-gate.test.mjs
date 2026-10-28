@@ -18,7 +18,7 @@ const SELLER = '0xb36322bF12b2d0260d2700fdDf7328774f88722E';
 const PAYER = privateKeyToAccount(generatePrivateKey()).address;
 const OWNER = 'owner-fixture-bearer-0123456789';
 const TX = `0x${'ab'.repeat(32)}`;
-const BODY = { task: 'Reply with exactly: ORB_OK', model: 'gpt-5.6-luna', ttl_s: 120 };
+const BODY = { task: 'Reply with exactly: ORB_OK', model: 'mimo-v2.6-flash', ttl_s: 120 };
 const KINDS = [8453, 137].map(id => ({
   x402Version: 2, scheme: 'exact', network: `eip155:${id}`,
   extra: { name: 'GatewayWalletBatched', version: '1', verifyingContract: `0x${('77' + id.toString(16)).padStart(40, '0')}`, assets: [{ symbol: 'USDC', decimals: 6, address: `0x${id.toString(16).padStart(40, '0')}` }] },

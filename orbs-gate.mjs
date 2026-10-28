@@ -32,7 +32,7 @@ export const ORBS_ENDPOINT = 'https://router.paymentrequired.com/v1/orbs';
 export const ORBS_FACILITATOR = 'https://gateway-api.circle.com';
 export const ORBS_DEFAULTS = Object.freeze({
   priceUSDC: '0.05',
-  models: ['mimo-v2.6-flash', 'muse-wonder-1.0', 'gpt-5.6-luna'],
+  models: ['mimo-v2.6-flash'],
   maxTtlS: 600,
   maxCalls: 100,
   maxQueued: 4,
