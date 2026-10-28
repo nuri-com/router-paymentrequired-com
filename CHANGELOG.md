@@ -1,3 +1,7 @@
+## 2026-10-28 — Review: x402-Retry und BOLT11-Betrag härtisiert, nicht deployed — emino
+
+- `5b9e6cf` Definitiv abgelehnte Nonce darf mit identischer Signatur erneut settlen (`rejected` → `settlement_unknown`), statt 409 zu blockieren. Amountless BOLT11 wird am Adapter und am Quote verworfen. Regressionstests für beide Fälle; 251/251 grün.
+
 ## 2026-10-28 — [DECISION] L402 ausschließlich über Nuri Arkade, Spark verworfen — emino
 
 - `4198040` Spark-SDK, Mnemonic und Config vollständig entfernt. `l402-issuer-arkade.mjs` ruft Nuris vorhandenen `/api/arkade/receive/invoice` auf; Router hält keinen Seed. Passkey bleibt Admin/Recovery/Claim, Receive-Grant nur inbound. Solver-Minimum und produktiver Invoice-Empfang bleiben Live-Gates.

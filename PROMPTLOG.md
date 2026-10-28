@@ -2,6 +2,7 @@
 
 ## 2026-10-28 — emino
 
+- **Ziel:** Tool wirklich live testen und funktionieren lassen, ohne Overengineering; unabhängiger Review fand Retry- und Amountless-Blocker. — `5b9e6cf`
 - **Entscheidung:** L402 nur mit Nuri Arkade, Spark als Competitor vollständig verworfen; Passkey für Admin/Recovery/Claim, kein Tap pro Invoice. — `4198040`
 - **Ziel:** Sell-to-State-Germany-Tender-Alerts mit x402 und L402 im paymentrequired Router; ohne Antwort auf die Produktfrage als Pay-per-query-JSON für 0,01 USDC oder Sats umgesetzt, keine E-Mail. — `7458731`
 - **Grenze:** auf Live-SHA `1690130`, Draft-PR, kein Merge/Deploy; DeepSeek-Worker scheiterten am Kontext, daher direkte Umsetzung. — `7458731`
