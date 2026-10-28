@@ -1,3 +1,8 @@
+## 2026-10-28 — ChatGPT/Codex-Modelle aus dem Router-Katalog entfernt, nicht deployed — emino
+
+- Live-Basis `30baaf8`: `gpt-6.1-sol` und `codex-auto-review` aus `modelIds` und Kontext-Tabelle entfernt; Daybreak war im Live-Katalog nicht vorhanden. Bezahlte konfigurierte IDs 20 → 18. ChatGPT-Fallback aus der Expert-Defaultliste sowie aktive Website-/Dokumentationshinweise entfernt. Claude, Gemini, Kimi, DeepSeek/allmodels und übrige Provider bleiben unverändert. Historische Evidence und OpenAI-kompatible Protokoll-/Codex-Client-Dokumentation bleiben unverändert.
+- Remote auf `nuri-support` in isolierten Checkouts ohne Produktions-Credentials/State: Basis 238/238; Kandidat 3× 238/238; MCP Inspector PASS. Negativkontrolle mit wieder eingefügten IDs rot, nach Restore grün. Kein Push, Deploy, Neustart oder Live-Inference.
+
 ## 2026-10-12 — [RELEASE] live-2026-10-12-67a1174: Muse Wonder 1.0 statt Muse Spark 1.3 — emino
 
 - `67a1174` Katalog: `muse-wonder-1.0` + `muse-wonder-1.0-contributor` neu (Kontext 1048576), `muse-spark-1.3` + `muse-spark-1.3-contributor` entfernt. Orbs-Modelle: `mimo-v2.6-flash`, `muse-wonder-1.0`, `gpt-5.6-luna`. 4 Dateien, +8/-8. Tarif unverändert (Basis-Tarif, kein Override).

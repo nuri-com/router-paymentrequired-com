@@ -14,7 +14,7 @@ const listen = async app => {
   return { server, url: `http://127.0.0.1:${server.address().port}` };
 };
 const counters = { inference: 0, verify: 0, settle: 0 };
-const model = 'codex-auto-review';
+const model = 'claude-opus-5-5';
 const payer = privateKeyToAccount(generatePrivateKey()); // Ephemeral, unfunded fixture signer.
 const upstream = express();
 upstream.use(express.json());
@@ -83,7 +83,7 @@ try {
   const rejected = await inspect('tools/call', ['--tool-name', 'chat', '--tool-args-json', JSON.stringify({ ...input, model: 'not-configured' })], 5);
   assert.equal(rejected.isError, true);
   assert.deepEqual(counters, { inference: 1, verify: 1, settle: 1 });
-  console.log('Inspector 2.8.0: initialize, strict schemas, one-tool expert endpoint, models, Codex quote, unpaid challenge, fixture payment, free recovery, invalid model: PASS');
+  console.log('Inspector 2.8.0: initialize, strict schemas, one-tool expert endpoint, models, model quote, unpaid challenge, fixture payment, free recovery, invalid model: PASS');
   console.log('All inference and settlement are local fixtures. No real payment was made.');
 } finally {
   if (host) await new Promise(resolve => host.server.close(resolve));

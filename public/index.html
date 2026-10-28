@@ -51,15 +51,11 @@
       <section id="models" aria-labelledby="models-title">
         <div class="section-heading"><div><p class="eyebrow">01 / Find your model</p><h2 id="models-title">A model for the work.</h2></div><a href="/v1/models">Raw model catalog ↗</a></div>
         <p class="section-intro">Browse configured models, inspect rates, and test an actual text response. A configured model may be unavailable or out of credits; API discovery only lists models with recent healthy observations.</p>
-        <aside class="codex-note" aria-label="Codex discovery">
-          <strong>Looking for Codex?</strong>
-          <p><code>codex-auto-review</code> is the coding model to look for. <span id="codex-status">Availability has not been checked.</span> <a href="#codex-setup">Connect Codex CLI</a>.</p>
-        </aside>
         <noscript><p class="notice">JavaScript is off. Open the <a href="/v1/models">model catalog</a> for current IDs and each model’s <code>payment.pricing</code>. Setup and API documentation remain available below.</p></noscript>
         <div id="model-controls" hidden>
           <div class="filters">
-            <div><label for="model-search">Search models</label><input id="model-search" type="search" placeholder="Try codex, claude, gemini…" autocomplete="off" spellcheck="false" aria-controls="model-select model-status-rows"></div>
-            <div><label for="model-filter">Filter by name</label><select id="model-filter" aria-controls="model-select model-status-rows"><option value="all">All models</option><option value="coding">Codex &amp; coding</option></select></div>
+            <div><label for="model-search">Search models</label><input id="model-search" type="search" placeholder="Try kimi, claude, gemini…" autocomplete="off" spellcheck="false" aria-controls="model-select model-status-rows"></div>
+            <div><label for="model-filter">Filter by name</label><select id="model-filter" aria-controls="model-select model-status-rows"><option value="all">All models</option><option value="coding">Coding</option></select></div>
           </div>
           <div class="catalog-status"><p id="models-status" role="status">Loading the model catalog…</p><button id="models-retry" type="button">Refresh models</button></div>
           <p id="status-help" class="note">Status metadata refreshes every 30 seconds while this page is visible, without running tests or payments. Reset times are provider estimates; a reset being due does not confirm recovery. Times use your local timezone.</p>

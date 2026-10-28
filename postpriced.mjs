@@ -60,7 +60,6 @@ const MODEL_CONTEXT = {
   ...ABLITERATED_CONTEXT,
   'claude-sonnet-5-5': 1000000, 'claude-opus-5-5': 1000000, 'claude-haiku-5-5': 1000000, 'claude-fable-5-1': 1000000,
   'gemini-3.5-flash-lite': 1048576, 'gemini-3.8-flash-high': 1048576, 'gemini-4-argon-high': 1048576,
-  'gpt-6.1-sol': 272000, 'codex-auto-review': 272000,
   'muse-wonder-1.0': 1048576, 'muse-wonder-1.0-contributor': 1048576,
   // allmodels.io via CPA, pinned to the hopper/experiential providers (cliproxyapi payload override).
   'deepseek-v4.1-flash-abliterated': 1048576,
@@ -105,7 +104,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   if (abliteratedModels.length && (typeof abliteratedKey !== 'string' || !/^ak_[A-Za-z0-9_.-]{8,512}$/.test(abliteratedKey))) throw new Error('Configured Abliteration models require a valid ABLITERATED_API_KEY (ak_*)');
   if (expertBearer != null && !INTERNAL_BEARER_PATTERN.test(expertBearer)) throw new Error('Expert bearer must be 16–256 letters, digits, dots, underscores or hyphens');
   const expertModels = expertModelIds === undefined
-    ? ['claude-opus-5-5', 'gpt-5.5'].filter(id => pricedModels.includes(id))
+    ? ['claude-opus-5-5'].filter(id => pricedModels.includes(id))
     : normalizeModelIds(expertModelIds);
   if (expertModels.length > 2 || expertModels.some(id => !pricedModels.includes(id))) throw new Error('Configure one or two priced expert model IDs');
   // Optional second upstream: OpenRouter free models, served ONLY through the free

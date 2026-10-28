@@ -1,5 +1,10 @@
 # Promptlog
 
+## 2026-10-28 — emino
+
+- **Ziel:** Daybreak und alle ChatGPT/Codex-backed Modelle aus Router und lokalem Hermes entfernen. — Live-Basis `30baaf8`, emino (direkt)
+- **Grenze:** lokale Hermes-Änderungen nur planen; Hauptmodell `k3.1-pro`; keine Abos, Credential-Backups, Pushs oder Deploys. — emino (direkt)
+
 ## 2026-10-12 — emino
 
 - **Ziel:** Router und lokales Hermes auf das neue Muse Wonder updaten, Muse Spark 1.3 abschalten. — `67a1174`

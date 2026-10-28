@@ -1,5 +1,4 @@
 const PUBLISHED_ORIGIN = 'https://router.paymentrequired.com';
-const CODEX_MODEL = 'codex-auto-review';
 const initialized = new WeakMap();
 const validTime = value => Number.isSafeInteger(value) && value >= 0 && value <= 8.64e15;
 
@@ -25,17 +24,13 @@ export function readModels(payload) {
     if (!model || typeof model.id !== 'string' || !model.id.trim() || seen.has(model.id)) return false;
     seen.add(model.id);
     return true;
-  }).sort((a, b) => {
-    if (a.id === CODEX_MODEL) return -1;
-    if (b.id === CODEX_MODEL) return 1;
-    return a.id.localeCompare(b.id);
-  });
+  }).sort((a, b) => a.id.localeCompare(b.id));
 }
 
 export function filterModels(models, query, filter) {
   const needle = query.trim().toLowerCase();
   return models.filter(model => model.id.toLowerCase().includes(needle)
-    && (filter !== 'coding' || /codex|code|coding|devin/i.test(model.id)));
+    && (filter !== 'coding' || /code|coding|devin/i.test(model.id)));
 }
 
 export function price(value, currency = 'USDC') {
@@ -225,16 +220,12 @@ export function initSite(doc = document, fetcher = globalThis.fetch) {
     try {
       models = readModels(await fetchJSON('/v1/model-tests', fetcher));
       unconfirmed = false;
-      get('codex-status').textContent = models.some(model => model.id === CODEX_MODEL)
-        ? 'Listed in the latest catalog.'
-        : 'Not returned by the current catalog; availability is not confirmed.';
       renderModels();
       retry.textContent = 'Refresh models';
     } catch {
       unconfirmed = true;
       renderModels();
       if (!models.length) modelStatus.textContent = 'Could not load models. Availability and prices are unconfirmed. Retry or open the raw catalog.';
-      get('codex-status').textContent = 'Availability could not be checked.';
       retry.textContent = 'Retry loading models';
     } finally {
       retry.disabled = false;
