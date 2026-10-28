@@ -28,7 +28,7 @@ flowchart LR
   R --> AB[abliteration.ai]
   R -->|/v1/orbs| O[orbd 178.105.82.203]
   R -->|Germany tender search| STS[Sell to State]
-  R -->|L402 / MPP| LN[Spark Lightning]
+  R -->|L402 / MPP| LN[Nuri Arkade receive]
 ```
 
 ## Simplest path: ask an expert

@@ -9,7 +9,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { mountTenderSearch, normalizeTenderConfig, validateTenderBody, TENDERS_PATH } from './tender-search.mjs';
 import { mppRequestFor } from './l402-utils.mjs';
-import { decodeBolt11 } from './l402-issuer-spark.mjs';
+import { decodeBolt11, createIssuer as createArkadeIssuer } from './l402-issuer-arkade.mjs';
 
 const SELLER = '0xb36322bF12b2d0260d2700fdDf7328774f88722E';
 const PAYER = privateKeyToAccount(generatePrivateKey()).address;
@@ -241,4 +241,24 @@ test('free limits describe the actual fixed-price Germany JSON slice', async t =
   assert.equal(limits.body.price.amount, '0.01');
   assert.equal(limits.body.daily_email, false);
   assert.deepEqual(limits.body.rails, ['x402 exact Base', 'L402', 'MPP Lightning']);
+});
+
+test('Arkade adapter sends only receive identity plus grant and independently verifies BOLT11', async () => {
+  const preimage = randomBytes(32);
+  const paymentHash = createHash('sha256').update(preimage).digest('hex');
+  const invoice = fakeBolt11(10, paymentHash);
+  const calls = [];
+  const issuer = await createArkadeIssuer({
+    baseUrl: 'https://arkade.fixture', credId: 'credential-fixture', clientPk33: `02${'11'.repeat(32)}`, grant: 'inbound-only-grant',
+    fetchImpl: async (url, options) => {
+      calls.push({ url: String(url), options });
+      return new Response(JSON.stringify({ invoice, payment_hash_hex: paymentHash, expires_at_ms: Date.now() + 600000 }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    },
+  });
+  const created = await issuer.createInvoice({ amountSats: 10 });
+  assert.equal(created.bolt11, invoice);
+  assert.equal(created.paymentHash, paymentHash);
+  assert.equal(calls[0].url, 'https://arkade.fixture/api/arkade/receive/invoice');
+  assert.equal(calls[0].options.headers.Authorization, 'Bearer inbound-only-grant');
+  assert.deepEqual(JSON.parse(calls[0].options.body), { cred_id_b64u: 'credential-fixture', client_public_key_33_hex: `02${'11'.repeat(32)}`, amount_sats: 10 });
 });

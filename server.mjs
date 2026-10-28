@@ -414,7 +414,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   let tenders;
   if (process.env.SELLTOSTATE_API_KEY) {
-    tenders = { apiKey: process.env.SELLTOSTATE_API_KEY, ownerBearer: process.env.OWNER_TOKEN, sparkMnemonic: process.env.SPARK_WALLET_MNEMONIC, config: config.tenders };
+    const arkade = process.env.ARKADE_RECEIVE_URL && process.env.ARKADE_CRED_ID && process.env.ARKADE_CLIENT_PK33
+      ? { baseUrl: process.env.ARKADE_RECEIVE_URL, credId: process.env.ARKADE_CRED_ID, clientPk33: process.env.ARKADE_CLIENT_PK33, grant: process.env.ARKADE_RECEIVE_GRANT }
+      : undefined;
+    tenders = { apiKey: process.env.SELLTOSTATE_API_KEY, ownerBearer: process.env.OWNER_TOKEN, arkade, config: config.tenders };
   } else if (config.paymentMode === POSTPRICED_MODE) {
     console.log(JSON.stringify({ tenders: 'disabled (SELLTOSTATE_API_KEY not set)' }));
   }

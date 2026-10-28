@@ -15,7 +15,6 @@
     "mcp:gpu": "node clients/abliterated.mjs mcp"
   },
   "dependencies": {
-    "@buildonspark/spark-sdk": "0.12.0",
     "@circle-fin/x402-batching": "3.4.0",
     "@modelcontextprotocol/sdk": "1.30.0",
     "@x402/core": "2.25.0",

@@ -5,7 +5,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { isAddress } from 'viem';
 import { ExactEvmScheme } from '@x402/evm/exact/server';
 import { decodePaymentSignatureHeader, encodePaymentRequiredHeader, encodePaymentResponseHeader } from '@x402/core/http';
-import { decodeBolt11 } from './l402-issuer-spark.mjs';
+import { decodeBolt11 } from './l402-issuer-arkade.mjs';
 import { L402_BOLT11, L402_PAYMENT_HASH, formatL402Challenge, formatMppChallenge, parseL402Authorization, parseMppAuthorization, preimageHash, readPrice, satsForAtomic, withTimeout } from './l402-utils.mjs';
 
 const BASE_NETWORK = 'eip155:8453';
@@ -97,7 +97,7 @@ async function readCapped(response) {
 }
 
 export async function mountTenderSearch(app, {
-  db, sellerAddress, facilitator, apiKey, ownerBearer, sparkMnemonic,
+  db, sellerAddress, facilitator, apiKey, ownerBearer, arkade,
   config, endpoint = TENDERS_ENDPOINT, upstreamUrl = 'https://app.selltostate.com/api/v1/search',
   fetchImpl = globalThis.fetch, issuer: injectedIssuer, priceProvider: injectedPriceProvider,
 } = {}) {
@@ -114,10 +114,10 @@ export async function mountTenderSearch(app, {
 
   let issuer = injectedIssuer;
   let priceProvider = injectedPriceProvider;
-  if (!issuer && sparkMnemonic) {
-    const spark = await import('./l402-issuer-spark.mjs');
-    issuer = await spark.createIssuer({ mnemonic: sparkMnemonic, ttlSeconds: Math.floor(policy.quoteTtlMs / 1000) });
-    priceProvider ??= spark.createPriceProvider({ fetchImpl });
+  if (!issuer && arkade) {
+    const arkadeIssuer = await import('./l402-issuer-arkade.mjs');
+    issuer = await arkadeIssuer.createIssuer({ ...arkade, fetchImpl });
+    priceProvider ??= arkadeIssuer.createPriceProvider({ fetchImpl });
   }
   if (issuer && (issuer.settleMode !== 'direct' && issuer.settleMode !== 'hold')) throw new Error('Lightning issuer must declare direct or hold settlement');
   if (issuer && typeof priceProvider !== 'function') throw new Error('Lightning issuer requires a BTC/USD priceProvider');
