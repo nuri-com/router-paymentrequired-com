@@ -1,9 +1,23 @@
+## 2026-10-28 — Review: x402-Retry und BOLT11-Betrag härtisiert, nicht deployed — emino
+
+- `5b9e6cf` Definitiv abgelehnte Nonce darf mit identischer Signatur erneut settlen (`rejected` → `settlement_unknown`), statt 409 zu blockieren. Amountless BOLT11 wird am Adapter und am Quote verworfen. Regressionstests für beide Fälle; 251/251 grün.
+
+## 2026-10-28 — [DECISION] L402 ausschließlich über Nuri Arkade, Spark verworfen — emino
+
+- `4198040` Spark-SDK, Mnemonic und Config vollständig entfernt. `l402-issuer-arkade.mjs` ruft Nuris vorhandenen `/api/arkade/receive/invoice` auf; Router hält keinen Seed. Passkey bleibt Admin/Recovery/Claim, Receive-Grant nur inbound. Solver-Minimum und produktiver Invoice-Empfang bleiben Live-Gates.
+- `4198040` Verifiziert: Clean-Install ohne Spark, 249/249 Tests, Mermaid + Negativkontrolle. Nicht deployed, keine echte Arkade-Invoice oder Zahlung.
+
 ## 2026-10-28 — [RELEASE] live-2026-10-28-1690130: ChatGPT/Codex-Modelle aus dem Router-Katalog entfernt — emino
 
 - Deployed commit `1690130`: `gpt-6.1-sol` und `codex-auto-review` aus `modelIds` und Kontext-Tabelle entfernt; Daybreak war im Live-Katalog nicht vorhanden. Bezahlte konfigurierte IDs 20 → 18. ChatGPT-Fallback aus der Expert-Defaultliste sowie Website-/Dokumentationshinweise entfernt.
   Deploy: router.paymentrequired.com (46.225.27.102, Docker `llm-x402-direct:1690130`, Port 8404), 2026-10-28T12:18Z, vorher `30baaf8`. Cutover-Skript: Inflight-Gate leer, Watchdog gestoppt/gestartet, etwa 12 s Cutover-Fenster.
   Proof: `/healthz` revision `1690130`, `orbs: true`. Öffentlicher Chat ohne Bezahlung → 402; unbezahlte Orbs → 402, 50000 atomic. Entfernte Modelle (`gpt-6.1-sol`, `codex-auto-review`, `gpt-daybreak-blue-latest`) antworten mit HTTP 400. 18 bezahlte IDs im Katalog.
   Rollback-Handle: Container `llm-x402-direct-rollback-20261028T121759Z` (gestoppt), DB-Backup `state/before-1690130.sqlite`. PR: https://github.com/nuri-com/router-paymentrequired-com/pull/31.
+
+## 2026-10-28 — Germany-Tendersuche mit x402 + L402/MPP, nicht deployed — emino
+
+- `7458731` `POST /v1/tenders/search` bereitet ein Germany-JSON über Sell to State vor und verkauft es fix für 0,01 USDC auf Base oder gerundete Sats über L402/MPP. Eine SQLite-Quote verhindert Cross-Rail-Doppelzahlungen; UUIDv4-Recovery, Owner-Bypass, Spark-Issuer, Coinbase-Preis und Dark Mode ohne `SELLTOSTATE_API_KEY`. Keine täglichen E-Mail-Alerts.
+- `7458731` Verifiziert: Clean-Install, 248/248 Tests, 2 Mermaid-Blöcke plus Negativkontrolle. Nicht verifiziert: Deploy, echte Sell-to-State-Abfrage mit Produktions-Key, echte x402-/Lightning-Zahlung. Basis: Live-SHA `1690130`.
 
 ## 2026-10-12 — [RELEASE] live-2026-10-12-67a1174: Muse Wonder 1.0 statt Muse Spark 1.3 — emino
 

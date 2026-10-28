@@ -52,6 +52,11 @@
     "maxCalls": 100,
     "maxQueued": 4
   },
+  "tenders": {
+    "priceUSDC": "0.01",
+    "quoteTtlMs": 600000,
+    "maxOutstanding": 8
+  },
   "task": "https://github.com/nuri-com/router-paymentrequired-com/issues/5",
   "upstreamUrl": "http://127.0.0.1:8317/v1/chat/completions",
   "thinkingConsumingModelIds": [
