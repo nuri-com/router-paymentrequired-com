@@ -3,7 +3,7 @@
 ## 2026-10-28 — emino
 
 - **Ziel:** Daybreak und alle ChatGPT/Codex-backed Modelle aus Router und lokalem Hermes entfernen. — Live-Basis `30baaf8`, emino (direkt)
-- **Grenze:** lokale Hermes-Änderungen nur planen; Hauptmodell `k3.1-pro`; keine Abos, Credential-Backups, Pushs oder Deploys. — emino (direkt)
+- **Deployment & Hermes:** Review ohne Blocker; PR #31 erstellt; exact Commit `1690130` via `cutover-orbs.sh` auf VPS deployed (Rollback: `llm-x402-direct-rollback-20261028T121759Z`); Hermes Config/Cron/Fallback/Compression bereinigt.
 
 ## 2026-10-12 — emino
 

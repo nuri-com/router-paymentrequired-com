@@ -1,7 +1,9 @@
-## 2026-10-28 — ChatGPT/Codex-Modelle aus dem Router-Katalog entfernt, nicht deployed — emino
+## 2026-10-28 — [RELEASE] live-2026-10-28-1690130: ChatGPT/Codex-Modelle aus dem Router-Katalog entfernt — emino
 
-- Live-Basis `30baaf8`: `gpt-6.1-sol` und `codex-auto-review` aus `modelIds` und Kontext-Tabelle entfernt; Daybreak war im Live-Katalog nicht vorhanden. Bezahlte konfigurierte IDs 20 → 18. ChatGPT-Fallback aus der Expert-Defaultliste sowie aktive Website-/Dokumentationshinweise entfernt. Claude, Gemini, Kimi, DeepSeek/allmodels und übrige Provider bleiben unverändert. Historische Evidence und OpenAI-kompatible Protokoll-/Codex-Client-Dokumentation bleiben unverändert.
-- Remote auf `nuri-support` in isolierten Checkouts ohne Produktions-Credentials/State: Basis 238/238; Kandidat 3× 238/238; MCP Inspector PASS. Negativkontrolle mit wieder eingefügten IDs rot, nach Restore grün. Kein Push, Deploy, Neustart oder Live-Inference.
+- Deployed commit `1690130`: `gpt-6.1-sol` und `codex-auto-review` aus `modelIds` und Kontext-Tabelle entfernt; Daybreak war im Live-Katalog nicht vorhanden. Bezahlte konfigurierte IDs 20 → 18. ChatGPT-Fallback aus der Expert-Defaultliste sowie Website-/Dokumentationshinweise entfernt.
+  Deploy: router.paymentrequired.com (46.225.27.102, Docker `llm-x402-direct:1690130`, Port 8404), 2026-10-28T12:18Z, vorher `30baaf8`. Cutover-Skript: Inflight-Gate leer, Watchdog gestoppt/gestartet, etwa 12 s Cutover-Fenster.
+  Proof: `/healthz` revision `1690130`, `orbs: true`. Öffentlicher Chat ohne Bezahlung → 402; unbezahlte Orbs → 402, 50000 atomic. Entfernte Modelle (`gpt-6.1-sol`, `codex-auto-review`, `gpt-daybreak-blue-latest`) antworten mit HTTP 400. 18 bezahlte IDs im Katalog.
+  Rollback-Handle: Container `llm-x402-direct-rollback-20261028T121759Z` (gestoppt), DB-Backup `state/before-1690130.sqlite`. PR: https://github.com/nuri-com/router-paymentrequired-com/pull/31.
 
 ## 2026-10-12 — [RELEASE] live-2026-10-12-67a1174: Muse Wonder 1.0 statt Muse Spark 1.3 — emino
 
