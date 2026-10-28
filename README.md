@@ -17,6 +17,8 @@ Nuri Router exposes a private model upstream through public MCP and OpenAI-style
 
 Version `0.3.0` · verified live base `30baaf8` · 2026-10-28 · emino · router.paymentrequired.com (46.225.27.102, Docker `llm-x402-direct:30baaf8`). Live base = branch `fix/model-refresh-20261022`, not `main`. The ChatGPT/Codex-model removal in this branch is not deployed.
 
+Tender-search candidate: 2026-10-28 · emino · fixed-price Germany JSON via x402 and L402/MPP on live SHA `1690130`; not deployed and not paid end-to-end. See [docs/TENDER-SEARCH.md](docs/TENDER-SEARCH.md).
+
 ```mermaid
 flowchart LR
   A[Agent / Wallet] -->|x402 USDC| R[router.paymentrequired.com]
@@ -25,6 +27,8 @@ flowchart LR
   R --> OR[OpenRouter :free]
   R --> AB[abliteration.ai]
   R -->|/v1/orbs| O[orbd 178.105.82.203]
+  R -->|Germany tender search| STS[Sell to State]
+  R -->|L402 / MPP| LN[Spark Lightning]
 ```
 
 ## Simplest path: ask an expert
@@ -118,6 +122,8 @@ Expected: HTTP `402`, not an answer. Do not paste a real invoice token, payment,
 | `GET /v1/model-tests` | All configured paid and token-only models, prices where published, sanitized status and reset timestamps |
 | `POST /v1/model-tests` | Fixed mini-test; send only `{"model":"MODEL_ID"}`. Free for visitors; consumes operator provider credits |
 | `POST /v1/chat/completions` | Buffered JSON answer with exact-after-answer x402 billing |
+| `POST /v1/tenders/search` | Germany tender JSON prepared, then released for 0.01 USDC via x402 or quoted sats via L402/MPP; requires private UUIDv4 `Idempotency-Key` |
+| `GET /v1/tenders/limits` | Free tender price, filters and rail metadata |
 | `POST /mcp` | Stateless Streamable HTTP MCP with JSON responses |
 | `POST /mcp/expert` | Only `ask_expert`: automatic model choice, token access or native x402 |
 | `GET /llms.txt` | Short integration guide |
