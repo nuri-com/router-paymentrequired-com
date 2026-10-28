@@ -1,3 +1,8 @@
+## 2026-10-28 — Germany-Tendersuche mit x402 + L402/MPP, nicht deployed — emino
+
+- `7458731` `POST /v1/tenders/search` bereitet ein Germany-JSON über Sell to State vor und verkauft es fix für 0,01 USDC auf Base oder gerundete Sats über L402/MPP. Eine SQLite-Quote verhindert Cross-Rail-Doppelzahlungen; UUIDv4-Recovery, Owner-Bypass, Spark-Issuer, Coinbase-Preis und Dark Mode ohne `SELLTOSTATE_API_KEY`. Keine täglichen E-Mail-Alerts.
+- `7458731` Verifiziert: Clean-Install, 248/248 Tests, 2 Mermaid-Blöcke plus Negativkontrolle. Nicht verifiziert: Deploy, echte Sell-to-State-Abfrage mit Produktions-Key, echte x402-/Lightning-Zahlung. Basis: Live-SHA `1690130`.
+
 ## 2026-10-28 — ChatGPT/Codex-Modelle aus dem Router-Katalog entfernt, nicht deployed — emino
 
 - Live-Basis `30baaf8`: `gpt-6.1-sol` und `codex-auto-review` aus `modelIds` und Kontext-Tabelle entfernt; Daybreak war im Live-Katalog nicht vorhanden. Bezahlte konfigurierte IDs 20 → 18. ChatGPT-Fallback aus der Expert-Defaultliste sowie aktive Website-/Dokumentationshinweise entfernt. Claude, Gemini, Kimi, DeepSeek/allmodels und übrige Provider bleiben unverändert. Historische Evidence und OpenAI-kompatible Protokoll-/Codex-Client-Dokumentation bleiben unverändert.

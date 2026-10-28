@@ -2,6 +2,8 @@
 
 ## 2026-10-28 — emino
 
+- **Ziel:** Sell-to-State-Germany-Tender-Alerts mit x402 und L402 im paymentrequired Router; ohne Antwort auf die Produktfrage als Pay-per-query-JSON für 0,01 USDC oder Sats umgesetzt, keine E-Mail. — `7458731`
+- **Grenze:** auf Live-SHA `1690130`, Draft-PR, kein Merge/Deploy; DeepSeek-Worker scheiterten am Kontext, daher direkte Umsetzung. — `7458731`
 - **Ziel:** Daybreak und alle ChatGPT/Codex-backed Modelle aus Router und lokalem Hermes entfernen. — Live-Basis `30baaf8`, emino (direkt)
 - **Grenze:** lokale Hermes-Änderungen nur planen; Hauptmodell `k3.1-pro`; keine Abos, Credential-Backups, Pushs oder Deploys. — emino (direkt)
 
