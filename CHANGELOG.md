@@ -1,3 +1,8 @@
+## 2026-10-28 — [DECISION] L402 ausschließlich über Nuri Arkade, Spark verworfen — emino
+
+- `4198040` Spark-SDK, Mnemonic und Config vollständig entfernt. `l402-issuer-arkade.mjs` ruft Nuris vorhandenen `/api/arkade/receive/invoice` auf; Router hält keinen Seed. Passkey bleibt Admin/Recovery/Claim, Receive-Grant nur inbound. Solver-Minimum und produktiver Invoice-Empfang bleiben Live-Gates.
+- `4198040` Verifiziert: Clean-Install ohne Spark, 249/249 Tests, Mermaid + Negativkontrolle. Nicht deployed, keine echte Arkade-Invoice oder Zahlung.
+
 ## 2026-10-28 — [RELEASE] live-2026-10-28-1690130: ChatGPT/Codex-Modelle aus dem Router-Katalog entfernt — emino
 
 - Deployed commit `1690130`: `gpt-6.1-sol` und `codex-auto-review` aus `modelIds` und Kontext-Tabelle entfernt; Daybreak war im Live-Katalog nicht vorhanden. Bezahlte konfigurierte IDs 20 → 18. ChatGPT-Fallback aus der Expert-Defaultliste sowie Website-/Dokumentationshinweise entfernt.
