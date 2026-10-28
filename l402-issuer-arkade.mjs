@@ -205,7 +205,7 @@ export async function createIssuer({
     const bolt11 = body?.invoice;
     if (typeof bolt11 !== 'string' || !bolt11.length) throw new Error('Arkade receive service returned no invoice');
     const decoded = decodeBolt11(bolt11);
-    if (decoded.amountSats !== null && decoded.amountSats !== amountSats) throw new Error('Arkade invoice amount mismatch');
+    if (decoded.amountSats !== amountSats) throw new Error('Arkade invoice amount required and must match');
     const reported = typeof body?.payment_hash_hex === 'string' ? body.payment_hash_hex.toLowerCase() : null;
     if (reported !== null && reported !== decoded.paymentHash) throw new Error('Arkade payment hash disagrees with BOLT11');
     const reportedExpiry = Number(body?.expires_at_ms);

@@ -149,6 +149,7 @@ export async function mountTenderSearch(app, {
     claimL402: db.prepare("UPDATE tender_quotes SET state='completed',rail='l402',receipt=? WHERE token=? AND state='quoted' AND expires_at>?"),
     setQuote: db.prepare('UPDATE tender_quotes SET state=?,rail=?,receipt=? WHERE token=?'),
     reserveNonce: db.prepare("INSERT OR IGNORE INTO tender_nonces(nonce,token_hash,request_id,state) VALUES(?,?,?,'settlement_unknown')"),
+    reclaimNonce: db.prepare("UPDATE tender_nonces SET token_hash=?,request_id=?,state='settlement_unknown',receipt=NULL WHERE nonce=? AND state='rejected'"),
     setNonce: db.prepare('UPDATE tender_nonces SET state=?,receipt=? WHERE nonce=?'),
     reservePreimage: db.prepare("INSERT OR IGNORE INTO tender_preimages(preimage_hash,token_hash,request_id,state,receipt) VALUES(?,?,?,'completed',?)"),
   };
@@ -215,7 +216,7 @@ export async function mountTenderSearch(app, {
         if (!L402_BOLT11.test(invoice?.bolt11 ?? '')) throw new Error('Malformed Lightning invoice');
         const decoded = decodeBolt11(invoice.bolt11);
         const paymentHash = decoded.paymentHash;
-        if (!L402_PAYMENT_HASH.test(paymentHash) || (decoded.amountSats !== null && decoded.amountSats !== amountSats)) throw new Error('Lightning invoice amount or hash mismatch');
+        if (!L402_PAYMENT_HASH.test(paymentHash) || decoded.amountSats !== amountSats) throw new Error('Lightning invoice amount required and must match');
         if (typeof invoice?.paymentHash === 'string' && invoice.paymentHash.toLowerCase() !== paymentHash) throw new Error('Issuer payment hash disagrees with BOLT11');
         const invoiceExpiry = decoded.expiresAt;
         if (invoiceExpiry <= Date.now()) throw new Error('Expired Lightning invoice');
@@ -259,7 +260,9 @@ export async function mountTenderSearch(app, {
     if (!sameAddress(payer, auth.from)) return failure(402, 'unexpected_verified_payer', row.request_id);
     try {
       transaction(() => {
-        if (!sql.claimX402.run(row.token, Date.now()).changes || !sql.reserveNonce.run(nonce, row.token_hash, row.request_id).changes) throw new Error('quote_already_claimed');
+        const claimed = sql.claimX402.run(row.token, Date.now()).changes;
+        const reserved = sql.reclaimNonce.run(row.token_hash, row.request_id, nonce).changes || sql.reserveNonce.run(nonce, row.token_hash, row.request_id).changes;
+        if (!claimed || !reserved) throw new Error('quote_already_claimed');
       });
     } catch { return failure(409, 'Tender quote is already settling or delivered on another rail; do not pay again', row.request_id); }
     let settlement;

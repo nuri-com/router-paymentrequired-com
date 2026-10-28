@@ -22,7 +22,7 @@ const poly = values => { let c = 1; for (const x of values) { const t = c >> 25;
 const toWords = bytes => { const out = []; let acc = 0, bits = 0; for (const b of bytes) { acc = (acc << 8) | b; bits += 8; while (bits >= 5) { bits -= 5; out.push((acc >> bits) & 31); } } if (bits) out.push((acc << (5 - bits)) & 31); return out; };
 const intWords = (n, len) => Array.from({ length: len }, (_, i) => Math.floor(n / 32 ** (len - 1 - i)) % 32);
 function fakeBolt11(amountSats, paymentHash, expirySeconds = 600) {
-  const hrp = `lnbc${amountSats * 10}n`;
+  const hrp = amountSats === null ? 'lnbc' : `lnbc${amountSats * 10}n`;
   const ph = toWords(Buffer.from(paymentHash, 'hex'));
   const data = [...intWords(Math.floor(Date.now() / 1000), 7), 1, ...intWords(ph.length, 2), ...ph, 6, ...intWords(2, 2), ...intWords(expirySeconds, 2), ...Array(104).fill(0)];
   const expanded = [...[...hrp].map(c => c.charCodeAt(0) >> 5), 0, ...[...hrp].map(c => c.charCodeAt(0) & 31)];
@@ -66,7 +66,12 @@ async function harness(t, options = {}) {
   const upstream = await listen(upstreamApp);
   const facilitator = {
     async verify(payment, requirements) { state.verify.push({ payment, requirements }); return options.verifyResult ?? { isValid: true, payer: PAYER }; },
-    async settle(payment, requirements) { state.settle.push({ payment, requirements }); if (options.settleThrow) throw new Error('fixture transport lost'); return options.settleResult ?? { success: true, transaction: TX, network: 'eip155:8453', payer: PAYER, amount: requirements.amount }; },
+    async settle(payment, requirements) {
+      state.settle.push({ payment, requirements });
+      if (options.settleThrow) throw new Error('fixture transport lost');
+      if (options.settleResults) return options.settleResults[Math.min(state.settle.length - 1, options.settleResults.length - 1)];
+      return options.settleResult ?? { success: true, transaction: TX, network: 'eip155:8453', payer: PAYER, amount: requirements.amount };
+    },
   };
   const issuer = options.issuer === null ? undefined : (options.issuer ?? stubIssuer());
   const db = new DatabaseSync(':memory:');
@@ -191,6 +196,21 @@ test('definitive x402 rejection consumes no quote; Lightning can still pay it', 
   assert.equal(paid.status, 200);
 });
 
+test('identical payment can be retried after a definitive rejection and settles once on success', async t => {
+  const h = await harness(t, { settleResults: [
+    { success: false, errorReason: 'invalid_signature' },
+    { success: true, transaction: TX, network: 'eip155:8453', payer: PAYER, amount: '10000' },
+  ] });
+  const q = await h.quote();
+  const signature = pay(q.required.accepts[0], q.required.resource.url);
+  const rejected = await h.call({ key: q.key, headers: { 'PAYMENT-SIGNATURE': signature } });
+  assert.equal(rejected.status, 402);
+  const retry = await h.call({ key: q.key, headers: { 'PAYMENT-SIGNATURE': signature } });
+  assert.equal(retry.status, 200);
+  assert.equal(retry.body.data[0].id, 'de-1');
+  assert.equal(h.state.settle.length, 2);
+});
+
 test('upstream failure, idempotency misuse and ambiguous settlement never release data or auto-retry payment', async t => {
   const failed = await harness(t, { upstreamStatus: 500 });
   const key = randomUUID();
@@ -261,4 +281,13 @@ test('Arkade adapter sends only receive identity plus grant and independently ve
   assert.equal(calls[0].url, 'https://arkade.fixture/api/arkade/receive/invoice');
   assert.equal(calls[0].options.headers.Authorization, 'Bearer inbound-only-grant');
   assert.deepEqual(JSON.parse(calls[0].options.body), { cred_id_b64u: 'credential-fixture', client_public_key_33_hex: `02${'11'.repeat(32)}`, amount_sats: 10 });
+});
+
+test('Arkade adapter refuses an amountless invoice instead of releasing on any preimage', async () => {
+  const paymentHash = createHash('sha256').update(randomBytes(32)).digest('hex');
+  const issuer = await createArkadeIssuer({
+    baseUrl: 'https://arkade.fixture', credId: 'credential-fixture', clientPk33: `02${'11'.repeat(32)}`,
+    fetchImpl: async () => new Response(JSON.stringify({ invoice: fakeBolt11(null, paymentHash), payment_hash_hex: paymentHash, expires_at_ms: Date.now() + 600000 }), { status: 200 }),
+  });
+  await assert.rejects(() => issuer.createInvoice({ amountSats: 10 }), /amount required/);
 });
