@@ -15,7 +15,7 @@ Nuri Router exposes a private model upstream through public MCP and OpenAI-style
 
 ## Status
 
-Version `0.3.0` · verified live base `30baaf8` · 2026-10-28 · emino · router.paymentrequired.com (46.225.27.102, Docker `llm-x402-direct:30baaf8`). Live base = branch `fix/model-refresh-20261022`, not `main`. The ChatGPT/Codex-model removal in this branch is not deployed.
+Version `0.3.0` · live revision `1690130` · 2026-10-28 · emino · router.paymentrequired.com (46.225.27.102, Docker `llm-x402-direct:1690130`). Live base = branch `fix/model-refresh-20261022`, not `main`. PR: #31. Deployed exact commit `1690130` (ChatGPT/Codex models removed).
 
 Tender-search candidate: 2026-10-28 · emino · fixed-price Germany JSON via x402 and L402/MPP on live SHA `1690130`; not deployed and not paid end-to-end. See [docs/TENDER-SEARCH.md](docs/TENDER-SEARCH.md).
 
