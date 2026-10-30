@@ -158,12 +158,25 @@ ID (abliteration → experiential → refuseless for `glm-5.3-abliterated`, expe
 refuseless for the flash variant, `audn` only for qwen), so a deploy must ship that
 override together with these IDs or the upstream answers `model_not_found`.
 
-They are priced above the base tariff because their upstream cost is: **10 / 12.5**,
-**6.7 / 20** and **1 / 3** USDC per million input/output tokens respectively, request
-fee 0.002 USDC for all three. The signed 1-USDC ceiling is unchanged, and the context
-windows published by `/v1/models` are the provider-reported 1048576 / 1048576 / 262144.
-`glm-5.3-flash-abliterated` is the only image-capable one; `qwen3.8-27b-abliterated`
-is markedly slower in wall-clock terms and is not a latency tier.
+Only the two reasoning tiers are priced above the base tariff, following the measured
+upstream cost: **`glm-5.3-abliterated` 10 / 12.5** and **`qwen3.8-27b-abliterated`
+6.7 / 20** USDC per million input/output tokens. **`glm-5.3-flash-abliterated` stays
+on the base tariff, 1 / 3** — it is the cheap, image-capable 1M-context entry, not a
+reasoning tier. Request fee is 0.002 USDC for all three, and the context windows
+published by `/v1/models` are the provider-reported 1048576 / 1048576 / 262144.
+
+The signed 1-USDC ceiling is unchanged and, with the request fee deducted, allows
+roughly **99,800 glm**, **998,000 flash** and **148,955 qwen** input tokens per request.
+Billing runs after the answer on the provider's reported usage, so a request that would
+bill above 1 USDC fails closed with **502 and no settlement** — the same rule as every
+other model here.
+
+`qwen3.8-27b-abliterated` is the fragile one: `audn` is its only provider (single
+provider, no fallback, provider-reported `uptime_1d` was 50.2% at probe time), that
+provider is not zero-data-retention, and real wall-clock throughput is around
+**0.5 tok/s** — the nominal per-token timings are far rosier. Treat it as a
+background/batch model, not a latency tier. `glm-5.3-flash-abliterated` is the only
+image-capable one.
 
 ## Private Abliterated GPU
 
