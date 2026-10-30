@@ -21,11 +21,23 @@ const PER_MILLION = 1_000_000n;
 
 // Per-model rate overrides. `input_per_million` and `output_per_million` are USDC
 // per million tokens; `request_fee` is USDC per request.
+//
+// The allmodels abliterated models are priced off the MEASURED cost of their pinned
+// primary provider (live probe, USD/1M in/out), with the same posture the base
+// tariff already applies to deepseek-v4.1-flash-abliterated (0.3165/1.266 cost vs
+// 1/3 price, i.e. ~3.16x input and ~2.37x output):
+//   glm-5.3-abliterated        3.165/5.275 (abliteration) -> 10/12.5
+//   qwen3.8-27b-abliterated    2.11/8.44   (audn)         -> 6.7/20
+// glm-5.3-flash-abliterated costs 0.1583/0.5275 (experiential), but keeps the base
+// 1/3 price: it is the cheap, image-capable 1M-context entry, not a reasoning tier.
 export const MODEL_TARIFFS = Object.freeze({
   'subs/gpt-6-astra': { input_per_million: '1', output_per_million: '3', request_fee: '0.002' },
   'subs/gpt-5.6-luna': { input_per_million: '2', output_per_million: '6', request_fee: '0.003' },
   'subs/gpt-6.5-think': { input_per_million: '4', output_per_million: '12', request_fee: '0.006' },
   'subs/gpt-5.5-flash': { input_per_million: '0.5', output_per_million: '1.5', request_fee: '0.001' },
+  'glm-5.3-abliterated': { input_per_million: '10', output_per_million: '12.5', request_fee: '0.002' },
+  'glm-5.3-flash-abliterated': { input_per_million: '1', output_per_million: '3', request_fee: '0.002' },
+  'qwen3.8-27b-abliterated': { input_per_million: '6.7', output_per_million: '20', request_fee: '0.002' },
 });
 export const PRICED_TARIFF_MODELS = Object.freeze([...Object.keys(MODEL_TARIFFS)]);
 

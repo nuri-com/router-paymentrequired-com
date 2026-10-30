@@ -149,6 +149,22 @@ The configured IDs `k3.1-pro`, `k3.1-pro-highspeed`, `kimi-for-coding`, and `kim
 
 The same provider route serves paid chat, internal token access (including SSE), expert calls when Kimi is configured in `expertModelIds`, health probes, and public mini-tests. The default expert order remains unchanged. Prices and the 1-USDC ceiling remain the router's published tariffs, not a claim about Kimi's own pricing. Kimi consumes the operator's subscription allowance; unavailable models remain visible in the status table and unknown resets stay unknown.
 
+### Abliterated allmodels models (CPA)
+
+`glm-5.3-abliterated`, `glm-5.3-flash-abliterated` and `qwen3.8-27b-abliterated` are
+served by allmodels.io through the same loopback CPA as the other paid models; they
+need no extra key and no GPU start. The CPA payload override pins a provider order per
+ID (abliteration → experiential → refuseless for `glm-5.3-abliterated`, experiential →
+refuseless for the flash variant, `audn` only for qwen), so a deploy must ship that
+override together with these IDs or the upstream answers `model_not_found`.
+
+They are priced above the base tariff because their upstream cost is: **10 / 12.5**,
+**6.7 / 20** and **1 / 3** USDC per million input/output tokens respectively, request
+fee 0.002 USDC for all three. The signed 1-USDC ceiling is unchanged, and the context
+windows published by `/v1/models` are the provider-reported 1048576 / 1048576 / 262144.
+`glm-5.3-flash-abliterated` is the only image-capable one; `qwen3.8-27b-abliterated`
+is markedly slower in wall-clock terms and is not a latency tier.
+
 ## Private Abliterated GPU
 
 [CLI, MCP, startup progress and 21-minute shutdown](docs/ABLITERATED.md).

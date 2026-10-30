@@ -1,5 +1,10 @@
 # Promptlog
 
+## 2026-10-30 — emino
+
+- **Ziel:** „add the other abliterated models from allmodels please to router" + „go" — die drei in der Live-Probe bewiesenen IDs auf Live-Basis `1690130`.
+- **Regel:** Nur aus `1690130` bauen, kein Default-Modell/Orbs/Expert ändern, Tarif kostenbewusst wie deepseek, PR ohne Deploy/Merge.
+
 ## 2026-10-28 — emino
 
 - **Ziel:** Daybreak und alle ChatGPT/Codex-backed Modelle aus Router und lokalem Hermes entfernen. — Live-Basis `30baaf8`, emino (direkt)

@@ -1,3 +1,10 @@
+## 2026-10-30 — Drei abliterated allmodels-Modelle in den Router-Katalog, nicht deployed — emino
+
+- Live-Basis `1690130`: `glm-5.3-abliterated`, `glm-5.3-flash-abliterated` und `qwen3.8-27b-abliterated` in `modelIds` (bezahlte IDs 18 → 21), Kontexte exakt aus der Live-Probe (1048576 / 1048576 / 262144). Default-Modell, Orbs, Expert-Slot und `abliteratedModelIds` (GPU-Pfad) unverändert.
+- Alle drei sind vorher live gegen allmodels geprüft: `ABLIT-OK`, Tool-Calls ok, kein Fehler in 3 (glm) bzw. 4 (qwen) Samples. Provider-Order je ID im CPA-Payload-Override: glm-5.3-abliterated `abliteration>experiential>refuseless`, glm-5.3-flash-abliterated `experiential>refuseless`, qwen3.8-27b-abliterated `audn` (langsam, 3434–13810 tps nur nominal). Evidence `~/.hermes/cache/scratch/am-abliterated-probe/summary.json`.
+- Tarif kostenbewusst mit derselben Marge wie deepseek (Basistarif 1/3 gegen 0.3165/1.266 gemessene Kosten ≈ 3.16×/2.37×): glm 10/12.5, qwen 6.7/20, glm-flash bewusst Basistarif 1/3 (preisgünstige Bild-/1M-Stufe). Anfragegebühr überall 0.002, signierter 1-USDC-Deckel unverändert.
+- Tests: `npm test` 241/241 (Basis `1690130` 238/238). Negativkontrolle ohne Implementierung: 5 rot, nach Wiederherstellung grün. Nicht verifiziert: kein bezahlter Katalog-Call gegen allmodels, nichts deployed, keine Live-Inference in dieser Runde.
+
 ## 2026-10-28 — [RELEASE] live-2026-10-28-1690130: ChatGPT/Codex-Modelle aus dem Router-Katalog entfernt — emino
 
 - Deployed commit `1690130`: `gpt-6.1-sol` und `codex-auto-review` aus `modelIds` und Kontext-Tabelle entfernt; Daybreak war im Live-Katalog nicht vorhanden. Bezahlte konfigurierte IDs 20 → 18. ChatGPT-Fallback aus der Expert-Defaultliste sowie Website-/Dokumentationshinweise entfernt.
