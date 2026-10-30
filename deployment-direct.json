@@ -14,6 +14,8 @@
     "gemini-3.5-flash-lite",
     "gemini-3.8-flash-high",
     "gemini-4-argon-high",
+    "glm-5.3-abliterated",
+    "glm-5.3-flash-abliterated",
     "k3.1-pro",
     "k3.1-pro-highspeed",
     "kimi-for-coding",
@@ -22,6 +24,7 @@
     "mimo-v2.6-pro",
     "muse-wonder-1.0",
     "muse-wonder-1.0-contributor",
+    "qwen3.8-27b-abliterated",
     "step-3.7-flash",
     "step-5-preview"
   ],

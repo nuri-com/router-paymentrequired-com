@@ -178,6 +178,31 @@ test('Kimi Coding routes paid, token, expert, health and public tests without ch
   assert.equal(h.state.freeCalls.length, 1, 'only the OpenRouter health probe used the OpenRouter credential');
 });
 
+test('the allmodels abliterated models probe, serve and hide on the shared CPA route without a GPU or Kimi key', async t => {
+  const ALLMODELS = ['glm-5.3-abliterated', 'glm-5.3-flash-abliterated', 'qwen3.8-27b-abliterated'];
+  const CONTEXT = { 'glm-5.3-abliterated': 1048576, 'glm-5.3-flash-abliterated': 1048576, 'qwen3.8-27b-abliterated': 262144 };
+  const h = await harness(t, { modelIds: [PAID, ...ALLMODELS] });
+  assert.deepEqual(await h.catalog(), [], 'fail-closed before any probe');
+  await h.probe();
+  assert.deepEqual(await h.catalog(), [PAID, ...ALLMODELS, FREE], 'healthy allmodels IDs become servable next to the free entry');
+  assert.equal(h.state.paidCalls.filter(call => ALLMODELS.includes(call.body.model)).length, ALLMODELS.length, 'each allmodels ID was health-probed');
+  for (const model of ALLMODELS) {
+    const catalog = await (await fetch(h.url + '/v1/models')).json();
+    const entry = catalog.data.find(m => m.id === model);
+    assert.equal(entry.context_length, CONTEXT[model], 'the probe-reported context window is surfaced');
+    const result = await h.core.executePaid({ body: { model, messages: [{ role: 'user', content: 'fixture' }], max_tokens: 8 } });
+    assert.equal(result.status, 402, 'the answer stays withheld for the x402 flow');
+    const row = h.core.db.prepare('SELECT usage FROM postpriced_invoices WHERE model=?').get(model);
+    assert.deepEqual(JSON.parse(row.usage), { input_tokens: 10, output_tokens: 1 }, 'actual usage is metered per request on the CPA route');
+    assert.equal(h.state.paidCalls.at(-1).body.model, model, 'the requested model is forwarded verbatim');
+    assert.equal(h.state.paidCalls.at(-1).auth, 'Bearer fixture-cpa', 'the loopback CPA key is used, never a Kimi or abliteration key');
+  }
+  h.state.status = 429; h.state.payload = { error: { message: 'temporary quota limit' } };
+  assert.equal((await h.chat('qwen3.8-27b-abliterated')).status, 429);
+  assert.ok(!(await h.catalog()).includes('qwen3.8-27b-abliterated'), 'a real 429 hides only the affected model');
+  assert.ok((await h.catalog()).includes('glm-5.3-abliterated'), 'the other allmodels IDs stay servable');
+});
+
 test('Kimi configuration rejects missing or malformed credentials before connecting anywhere', async () => {
   for (const kimiKey of [undefined, '', 'bad\nheader']) {
     await assert.rejects(createApp({

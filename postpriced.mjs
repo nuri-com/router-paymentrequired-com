@@ -63,6 +63,11 @@ const MODEL_CONTEXT = {
   'muse-wonder-1.0': 1048576, 'muse-wonder-1.0-contributor': 1048576,
   // allmodels.io via CPA, pinned to the hopper/experiential providers (cliproxyapi payload override).
   'deepseek-v4.1-flash-abliterated': 1048576,
+  // allmodels.io abliterated models, also via CPA with an explicit provider order
+  // (cliproxyapi payload override): glm-5.3-abliterated abliteration>experiential>refuseless,
+  // glm-5.3-flash-abliterated experiential>refuseless, qwen3.8-27b-abliterated audn only.
+  // Context windows are the provider-reported values from the live probe.
+  'glm-5.3-abliterated': 1048576, 'glm-5.3-flash-abliterated': 1048576, 'qwen3.8-27b-abliterated': 262144,
   'abliterated-model-large-v2': 1000000,
 };
 // OpenRouter free models (served through the free internal path, never the paid path).

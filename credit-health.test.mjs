@@ -452,11 +452,34 @@ test('ratesForModel returns the base rates for an unmapped model and the mapped 
   assert.equal(flash.feeAtomic, 1_000n);
 });
 
+test('the allmodels abliterated models carry their own cost-derived rates and the shared request fee', () => {
+  // Each rate is the measured primary-provider cost times the base tariff's own
+  // markup posture, so the map never sells below cost by accident.
+  const glm = ratesForModel('glm-5.3-abliterated');
+  assert.equal(glm.inputAtomicPerMillion, 10_000_000n, '3.165 USDC/M cost x ~3.16 markup');
+  assert.equal(glm.outputAtomicPerMillion, 12_500_000n, '5.275 USDC/M cost x ~2.37 markup');
+  assert.equal(glm.feeAtomic, 2_000n, 'the request fee stays the shared 0.002');
+  const qwen = ratesForModel('qwen3.8-27b-abliterated');
+  assert.equal(qwen.inputAtomicPerMillion, 6_700_000n, '2.11 USDC/M cost x ~3.16 markup');
+  assert.equal(qwen.outputAtomicPerMillion, 20_000_000n, '8.44 USDC/M cost x ~2.37 markup');
+  assert.equal(qwen.feeAtomic, 2_000n);
+  const flash = ratesForModel('glm-5.3-flash-abliterated');
+  assert.equal(flash.inputAtomicPerMillion, 1_000_000n, 'the cheap image tier stays on the base input rate');
+  assert.equal(flash.outputAtomicPerMillion, 3_000_000n, 'and on the base output rate');
+  assert.equal(flash.feeAtomic, 2_000n);
+  assert.equal(usesBaseTariff('glm-5.3-flash-abliterated'), true);
+  assert.equal(usesBaseTariff('glm-5.3-abliterated'), false);
+  assert.equal(usesBaseTariff('qwen3.8-27b-abliterated'), false);
+});
+
 test('billUsageForModel prices with the model rates and stays inside the shared ceiling', () => {
   assert.equal(billUsageForModel('subs/gpt-6-astra', { input_tokens: 10, output_tokens: 20 }), 2_070n, 'the base-tariff model bills exactly as before');
   assert.equal(formatAtomic(billUsageForModel('subs/gpt-5.6-luna', { input_tokens: 10, output_tokens: 20 })), '0.00314', '2/M input + 6/M output + 0.003 fee = 3000 + 20 + 120 atomic');
   assert.equal(billUsageForModel('subs/gpt-5.5-flash', { input_tokens: 10, output_tokens: 20 }), 1_035n, '0.5 USDC/M input + 1.5 USDC/M output truncate to atomic, never rounding up');
   assert.equal(billUsageForModel('subs/gpt-6.5-think', { input_tokens: 1000, output_tokens: 1000 }), 22_000n, '4/M input + 12/M output + 0.006 fee = 6000 + 4000 + 12000 atomic');
+  assert.equal(formatAtomic(billUsageForModel('glm-5.3-abliterated', { input_tokens: 10, output_tokens: 20 })), '0.00235', '10/M input + 12.5/M output + 0.002 fee = 100 + 250 + 2000 atomic');
+  assert.equal(billUsageForModel('glm-5.3-flash-abliterated', { input_tokens: 10, output_tokens: 20 }), 2_070n, 'the base-priced abliterated model bills like the base tariff');
+  assert.equal(formatAtomic(billUsageForModel('qwen3.8-27b-abliterated', { input_tokens: 10, output_tokens: 20 })), '0.002467', '6.7/M input + 20/M output truncate to 67 + 400 atomic, plus the fee');
   for (const model of PRICED_TARIFF_MODELS) {
     assert.ok(billUsageForModel(model, { input_tokens: 10, output_tokens: 20 }) < BigInt(MAX_AUTHORIZED_ATOMIC), 'every model stays under the shared ceiling');
   }
