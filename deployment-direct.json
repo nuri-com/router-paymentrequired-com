@@ -6,10 +6,6 @@
   "facilitatorUrl": "https://facilitator.payai.network",
   "endpoint": "https://router.paymentrequired.com/v1/chat/completions",
   "modelIds": [
-    "claude-fable-5-1",
-    "claude-haiku-5-5",
-    "claude-opus-5-5",
-    "claude-sonnet-5-5",
     "deepseek-v4.1-flash-abliterated",
     "gemini-3.5-flash-lite",
     "gemini-3.8-flash-high",
@@ -29,11 +25,9 @@
     "step-5-preview"
   ],
   "expertModelIds": [
-    "claude-opus-5-5"
+    "k3.1-pro"
   ],
-  "adaptiveThinkingModelIds": [
-    "claude-fable-5-1"
-  ],
+  "adaptiveThinkingModelIds": [],
   "openrouterFreeModelIds": [
     "cohere/north-mini-code:free",
     "dots-studio/dots-3-note-preview:free",
@@ -63,8 +57,7 @@
   ],
   "answerableModelIds": [
     "mimo-v2.6-pro",
-    "mimo-v2.6-flash",
-    "claude-haiku-5-5"
+    "mimo-v2.6-flash"
   ],
   "abliteratedModelIds": []
 }

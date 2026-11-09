@@ -14,7 +14,7 @@ const listen = async app => {
   return { server, url: `http://127.0.0.1:${server.address().port}` };
 };
 const counters = { inference: 0, verify: 0, settle: 0 };
-const model = 'claude-opus-5-5';
+const model = 'gemini-4-argon-high'; // A still-live paid id; the Claude family is retired.
 const payer = privateKeyToAccount(generatePrivateKey()); // Ephemeral, unfunded fixture signer.
 const upstream = express();
 upstream.use(express.json());
@@ -30,7 +30,7 @@ try {
     endpoint: 'https://inspector.invalid/v1/chat/completions',
     sellerAddress: privateKeyToAccount(generatePrivateKey()).address,
     upstreamKey: 'inspector-fixture', upstreamUrl: `${provider.url}/v1/chat/completions`,
-    dbPath: ':memory:', modelIds: [model],
+    dbPath: ':memory:', modelIds: [model], expertModelIds: [model],
     facilitator: {
       getSupported: async () => ({ kinds: [{ x402Version: 2, scheme: 'exact', network: 'eip155:8453' }] }),
       verify: async payment => { counters.verify++; return { isValid: true, payer: payment.payload.authorization.from }; },

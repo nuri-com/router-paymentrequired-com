@@ -1,5 +1,10 @@
 # Promptlog
 
+## 2026-11-09 — emino
+
+- **Ziel:** Claude stilllegen und dasselbe Release wie PR #33 vorbereiten — „Remove the four dead Claude models safely from the abliterated release and prove the 17-paid-model catalog."
+- **Regel:** Eigener Worktree exakt ab `541bd09`, nichts resetten/mergen/forcen, die drei neuen abliterierten IDs + freie Liste + Tarife unverändert, `expertModelIds` → `['k3.1-pro']`, tote Katalogkonfiguration mit entfernen, Ursache und Rückbauweg dokumentieren, Assertion gegen jedes `claude-*`, volle Tests + Negativkontrolle, PR ohne Deploy.
+
 ## 2026-10-30 — emino
 
 - **Ziel:** „add the other abliterated models from allmodels please to router" + „go" — die drei in der Live-Probe bewiesenen IDs auf Live-Basis `1690130`.
