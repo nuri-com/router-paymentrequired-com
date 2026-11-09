@@ -15,13 +15,13 @@ Nuri Router exposes a private model upstream through public MCP and OpenAI-style
 
 ## Status
 
-Version `0.3.0` · live revision `1690130` · 2026-10-28 · emino · router.paymentrequired.com (46.225.27.102, Docker `llm-x402-direct:1690130`). Live base = branch `fix/model-refresh-20261022`, not `main`. PR: #31. Deployed exact commit `1690130` (ChatGPT/Codex models removed).
+Version `0.3.0` · live revision `9b0fc69` · 2026-11-09 · emino · router.paymentrequired.com (46.225.27.102, Docker `llm-x402-direct:9b0fc69`). Live base = branch `hermes-subagent/subagent-sa-0-3f5c0df4`, not `main`. PR: #34. Deployed exact commit `9b0fc69` (Claude models retired; 16 paid IDs publicly served). Release `live-2026-11-09-9b0fc69`; rollback container `llm-x402-direct-rollback-20261109T143938Z`, DB backup `before-9b0fc69.sqlite`.
 
 ```mermaid
 flowchart LR
   A[Agent / Wallet] -->|x402 USDC| R[router.paymentrequired.com]
   H[Own machines] -->|INTERNAL_BEARER /v1/internal| R
-  R --> CPA[CLIProxyAPI :8317<br/>Antigravity, Claude, Meta Muse]
+  R --> CPA[CLIProxyAPI :8317<br/>Antigravity, Kimi, Meta Muse]
   R --> OR[OpenRouter :free]
   R --> AB[abliteration.ai]
   R -->|/v1/orbs| O[orbd 178.105.82.203]
@@ -192,7 +192,14 @@ Billing runs after the answer on the provider's reported usage, so a request tha
 bill above 1 USDC fails closed with **502 and no settlement** — the same rule as every
 other model here.
 
-`qwen3.8-27b-abliterated` is the fragile one: `audn` is its only provider (single
+**`qwen3.8-27b-abliterated` is configured but currently not served.** Since the
+2026-11-09 deployment (`9b0fc69`) its provider list is empty at allmodels and a direct
+call ends in **502 after about 122 s** (nothing charged, `requestId` in the error), so
+the availability filter keeps the ID out of `/v1/models` while `deployment-direct.json`
+still lists it. **17 configured paid IDs against 16 publicly served IDs is the expected
+state right now** — the model comes back on its own once a provider answers again.
+
+Even when it answers it is the fragile one: `audn` is its only provider (single
 provider, no fallback, provider-reported `uptime_1d` was 50.2% at probe time), that
 provider is not zero-data-retention, and real wall-clock throughput is around
 **0.5 tok/s** — the nominal per-token timings are far rosier. Treat it as a
