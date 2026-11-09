@@ -112,9 +112,12 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   if (expertBearer != null && !INTERNAL_BEARER_PATTERN.test(expertBearer)) throw new Error('Expert bearer must be 16–256 letters, digits, dots, underscores or hyphens');
   // Expert order: k3.1-pro first, then (optionally) one fallback. Claude is retired
   // (upstream 503 `auth_unavailable` for the whole organization), so the default is
-  // the Kimi route instead. An explicit, deploy-supplied list still wins, and an
-  // empty expert set is legal (ask_expert then answers 503 until an expert is
-  // configured) — createExpert handles zero model ids.
+  // the Kimi route instead. An explicit, deploy-supplied list still wins and is
+  // validated strictly: it must be non-empty, because normalizeModelIds rejects `[]`
+  // (unlike abliteratedModelIds, which is special-cased above). Only the DEFAULT path
+  // may come out empty — the filter drops k3.1-pro when it is not priced — and that
+  // is legal: createExpert takes zero model ids and ask_expert answers 503 until an
+  // expert is configured.
   const expertModels = expertModelIds === undefined
     ? ['k3.1-pro'].filter(id => pricedModels.includes(id))
     : normalizeModelIds(expertModelIds);

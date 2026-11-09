@@ -2,6 +2,11 @@
 
 ## 2026-11-09 — emino
 
+- **Ziel:** „record the live router release and correct the expert-empty docs with tag and GitHub release" — Release `live-2026-11-09-9b0fc69` in CHANGELOG/PROMPTLOG/README festhalten, den irreführenden `expertModelIds`-Kommentar korrigieren, Tag und GitHub-Release setzen.
+- **Regel:** Docs-Branch exakt ab dem deployed Commit `9b0fc69`, Tag annotiert auf `9b0fc69` (nicht auf den Docs-Head), Release `--latest`, PR gegen die Live-Linie, volle `npm test`, kein Deploy, keine Subagenten.
+
+## 2026-11-09 — emino
+
 - **Ziel:** Claude stilllegen und dasselbe Release wie PR #33 vorbereiten — „Remove the four dead Claude models safely from the abliterated release and prove the 17-paid-model catalog."
 - **Regel:** Eigener Worktree exakt ab `541bd09`, nichts resetten/mergen/forcen, die drei neuen abliterierten IDs + freie Liste + Tarife unverändert, `expertModelIds` → `['k3.1-pro']`, tote Katalogkonfiguration mit entfernen, Ursache und Rückbauweg dokumentieren, Assertion gegen jedes `claude-*`, volle Tests + Negativkontrolle, PR ohne Deploy.
 

@@ -229,4 +229,13 @@ test('the default expert is the Kimi route (k3.1-pro) now that Claude is retired
   const none = await bare.askExpert({ question: 'Anything?', tokenAccess: true });
   assert.equal(none.status, 503);
   assert.match(none.body.error, /No expert/);
+  // An explicit list is stricter than the default: `[]` is rejected at startup, so the
+  // documented empty-expert case is the default filter emptying, not an explicit list.
+  await assert.rejects(() => createApp({
+    paymentMode: 'exact-after-answer', network: 'eip155:8453',
+    endpoint: 'https://router.paymentrequired.com/v1/chat/completions', sellerAddress: '0xb36322bF12b2d0260d2700fdDf7328774f88722E',
+    upstreamUrl: 'http://127.0.0.1:9/v1/chat/completions', upstreamKey: 'fixture-provider-key', dbPath: ':memory:',
+    modelIds: ['fixture-model'], expertModelIds: [],
+    facilitator: { getSupported: async () => ({ kinds: [{ x402Version: 2, scheme: 'exact', network: 'eip155:8453' }] }) },
+  }), /1–64 model ids/);
 });
