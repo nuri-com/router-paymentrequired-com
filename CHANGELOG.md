@@ -1,3 +1,12 @@
+## 2026-11-09 — [RELEASE-VORBEREITUNG] Claude-Familie aus dem Katalog stillgelegt, nicht deployed — emino
+
+- Ursache (live nachgewiesen): alle vier Claude-IDs (`claude-fable-5-1`, `claude-haiku-5-5`, `claude-opus-5-5`, `claude-sonnet-5-5`) antworten upstream **503 `auth_unavailable`**; die CPA-Auth-Datei `claude-727724a9` existiert, der Upstream sagt aber `permission_error: OAuth authentication currently not allowed for this organization`. Es gibt hinter der Datei kein funktionierendes Claude-Abo. Die übrigen 18 servierten Modelle bestehen die Probe.
+- Basis `541bd09` (PR #33, enthält `1690130` plus die drei abliterierten Modelle): alle vier IDs aus `modelIds`, `expertModelIds`, `adaptiveThinkingModelIds` und `answerableModelIds` entfernt. Bezahlte konfigurierte IDs 21 → 17. `expertModelIds` = `['k3.1-pro']` (Kimi-Route, gleiche Preis-/Deckel-Logik), `adaptiveThinkingModelIds` = `[]` (Claude war die einzige Familie), `answerableModelIds` = nur noch die beiden mimo. Default-Modell, Orbs, freie Liste, Tarife, `abliteratedModelIds` unverändert; die drei neuen abliterierten IDs bleiben.
+- Tote Konfiguration mit entfernt: die vier 1M-Einträge in `MODEL_CONTEXT` (Claude hatte nie einen `MODEL_TARIFFS`-Override, fällt also ohnehin auf den Basistarif). `postpriced.mjs`-Experten-Default von `claude-opus-5-5` auf `k3.1-pro`; `scripts/check-inspector.mjs`-Fixture von `claude-opus-5-5` auf `gemini-4-argon-high` plus explizitem `expertModelIds`, weil der Default im Fixture sonst ins Leere filtert.
+- `deployment.test.mjs`: 21 → 17, Claude-IDs aus der Muss-Liste entfernt, neue Assertion „kein `claude-*` in irgendeiner der vier Katalogsmengen" und `expertModelIds === ['k3.1-pro']`. README: Abschnitt „Retired upstreams" mit Ursache und Rückbauweg (eine Zeile je ID, kein Schema-/Journal-/Billing-Wechsel, alte Rechnungen bleiben lesbar).
+- Rückbaubar: IDs wieder in `modelIds` + Expert-Slot + `MODEL_CONTEXT`-Zeilen aufnehmen, sobald der Upstream wieder antwortet.
+- Tests: siehe Commit (volle `npm test`-Suite, Basis-Baseline `541bd09`, Negativkontrolle). Nicht verifiziert: kein bezahlter Live-Call, nichts deployed.
+
 ## 2026-10-30 — Drei abliterated allmodels-Modelle in den Router-Katalog, nicht deployed — emino
 
 - Live-Basis `1690130`: `glm-5.3-abliterated`, `glm-5.3-flash-abliterated` und `qwen3.8-27b-abliterated` in `modelIds` (bezahlte IDs 18 → 21), Kontexte exakt aus der Live-Probe (1048576 / 1048576 / 262144). Default-Modell, Orbs, Expert-Slot und `abliteratedModelIds` (GPU-Pfad) unverändert.

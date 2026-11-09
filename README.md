@@ -35,7 +35,7 @@ Give a small model just one tool:
 ask_expert({"question":"Check my solution. Here are the task, code, and error: …"})
 ```
 
-The router chooses the first available configured expert (this deployment configures `claude-opus-5-5`). It can switch once after a confirmed unpaid upstream failure when a second expert is configured, never after issuing an invoice or submitting payment. Responses contain the answer, model, payment mode, actual charge, and private recovery ID. Questions are limited to 32,768 characters and answers request at most 2,048 output tokens.
+The router chooses the first available configured expert (this deployment configures `k3.1-pro`). It can switch once after a confirmed unpaid upstream failure when a second expert is configured, never after issuing an invoice or submitting payment. Responses contain the answer, model, payment mode, actual charge, and private recovery ID. Questions are limited to 32,768 characters and answers request at most 2,048 output tokens.
 
 **With an access token:** connect to `https://router.paymentrequired.com/mcp/expert` with `Authorization: Bearer …`. This endpoint exposes only `ask_expert`. The token is transport configuration, never a tool argument. The caller is not charged, but provider credits are consumed. An invalid token fails closed; it never triggers paid fallback.
 
@@ -143,11 +143,32 @@ These routes exist only when `INTERNAL_BEARER` is configured and require that be
 
 Internal streaming, model shaping, optional OpenRouter free-model routing, and immediate quota feedback are preserved. Private credentials never belong in the public config, repository, screenshots, or logs.
 
+### Retired upstreams
+
+**Claude (all four IDs) is retired and must stay out of the catalog.** The CPA auth file
+`claude-727724a9` still exists, but the upstream answers **503 `auth_unavailable`** with
+`permission_error: OAuth authentication currently not allowed for this organization` —
+there is no working Claude subscription behind it. A listed model that can never answer
+is worse than a shorter list, so `claude-fable-5-1`, `claude-haiku-5-5`,
+`claude-opus-5-5` and `claude-sonnet-5-5` are gone from every catalog set: `modelIds`,
+`expertModelIds`, `adaptiveThinkingModelIds` (now empty — Claude was the only
+adaptive-thinking family) and `answerableModelIds`. The paid catalog is 17 IDs. The
+expert slot moved to `k3.1-pro`, and `deployment.test.mjs` asserts that no
+`claude-*` id reappears in any of the four sets.
+
+The maps are deliberately pruned too: `MODEL_CONTEXT` no longer carries the four 1M
+context entries (they would be dead configuration) and Claude never had a
+`MODEL_TARIFFS` override, so it keeps billing on the base tariff at the shared 1-USDC
+ceiling. Re-enabling is one line per ID in `modelIds` (plus the expert slot and the
+`MODEL_CONTEXT` rows) once the upstream answers again — no schema, journal or billing
+change is involved, and old invoices stay readable because the tariff fallback is
+model-independent.
+
 ### Kimi Coding
 
 The configured IDs `k3.1-pro`, `k3.1-pro-highspeed`, `kimi-for-coding`, and `kimi-for-coding-highspeed` use Kimi Coding's native OpenAI-compatible endpoint directly. Inject the existing coding-subscription API key as `KIMI_API_KEY` through the server's secret configuration; never commit it. Startup refuses these IDs without a valid key. No OAuth session or refresh token needs to be copied to the server, and the loopback CPA configuration is unchanged.
 
-The same provider route serves paid chat, internal token access (including SSE), expert calls when Kimi is configured in `expertModelIds`, health probes, and public mini-tests. The default expert order remains unchanged. Prices and the 1-USDC ceiling remain the router's published tariffs, not a claim about Kimi's own pricing. Kimi consumes the operator's subscription allowance; unavailable models remain visible in the status table and unknown resets stay unknown.
+The same provider route serves paid chat, internal token access (including SSE), expert calls when Kimi is configured in `expertModelIds` (the default expert is `k3.1-pro`), health probes, and public mini-tests. Prices and the 1-USDC ceiling remain the router's published tariffs, not a claim about Kimi's own pricing. Kimi consumes the operator's subscription allowance; unavailable models remain visible in the status table and unknown resets stay unknown.
 
 ### Abliterated allmodels models (CPA)
 
