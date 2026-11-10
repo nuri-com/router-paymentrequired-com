@@ -6,7 +6,7 @@
 
 Nuri Router exposes a private model upstream through public MCP and OpenAI-style chat-completions HTTP. Discovery needs no account or API key. Paid answers use **Base USDC, x402 v2 `exact`, and the PayAI facilitator**. Your wallet approves the actual invoice; the router does not hold a customer balance.
 
-> This branch preserves the running service's model IDs, upstream, $1 authorization ceiling, health filtering, internal streaming, and existing invoice hashes. GitHub `main` contains a different deployment with Gateway and Lightning code. Those rails are **not enabled by this runtime**. Do not deploy one branch's configuration onto the other.
+> This branch is based on the running service's `30baaf8` configuration and removes its ChatGPT/Codex-backed model IDs. It preserves the upstream, $1 authorization ceiling, health filtering, internal streaming, and existing invoice hashes. GitHub `main` contains a different deployment with Gateway and Lightning code. Those rails are **not enabled by this runtime**. Do not deploy one branch's configuration onto the other.
 
 ## Logs
 
@@ -15,13 +15,13 @@ Nuri Router exposes a private model upstream through public MCP and OpenAI-style
 
 ## Status
 
-Version `0.3.0` · live revision `67a1174` · 2026-10-12 · emino · router.paymentrequired.com (46.225.27.102, Docker `llm-x402-direct:67a1174`). Live line = branch `feat/sonnet-5-5`, not `main`.
+Version `0.3.0` · live revision `7f50b07` · 2026-11-10 · emino · router.paymentrequired.com (46.225.27.102, Docker `llm-x402-direct:7f50b07`). Live base = branch `hermes-subagent/subagent-sa-0-3f5c0df4`, not `main`. PR: #36. Deployed exact commit `7f50b07` at 2026-11-10T06:18:15Z (four dead free IDs removed; 17 paid + 8 free configured). Release `live-2026-11-10-7f50b07`; rollback container `llm-x402-direct-rollback-20261110T061814Z` (stopped), DB backup `/opt/llmgateway/x402-direct/state/before-7f50b07.sqlite`.
 
 ```mermaid
 flowchart LR
   A[Agent / Wallet] -->|x402 USDC| R[router.paymentrequired.com]
   H[Own machines] -->|INTERNAL_BEARER /v1/internal| R
-  R --> CPA[CLIProxyAPI :8317<br/>Codex, Antigravity, Claude, Meta Muse]
+  R --> CPA[CLIProxyAPI :8317<br/>Antigravity, Kimi, Meta Muse]
   R --> OR[OpenRouter :free]
   R --> AB[abliteration.ai]
   R -->|/v1/orbs| O[orbd 178.105.82.203]
@@ -35,7 +35,7 @@ Give a small model just one tool:
 ask_expert({"question":"Check my solution. Here are the task, code, and error: …"})
 ```
 
-The router chooses the first available configured expert (`claude-opus-5-5`, then `gpt-5.5`). It can switch once after a confirmed unpaid upstream failure, never after issuing an invoice or submitting payment. Responses contain the answer, model, payment mode, actual charge, and private recovery ID. Questions are limited to 32,768 characters and answers request at most 2,048 output tokens.
+The router chooses the first available configured expert (this deployment configures `k3.1-pro`). It can switch once after a confirmed unpaid upstream failure when a second expert is configured, never after issuing an invoice or submitting payment. Responses contain the answer, model, payment mode, actual charge, and private recovery ID. Questions are limited to 32,768 characters and answers request at most 2,048 output tokens.
 
 **With an access token:** connect to `https://router.paymentrequired.com/mcp/expert` with `Authorization: Bearer …`. This endpoint exposes only `ask_expert`. The token is transport configuration, never a tool argument. The caller is not charged, but provider credits are consumed. An invalid token fails closed; it never triggers paid fallback.
 
@@ -64,8 +64,6 @@ codex mcp add nuri-router --url https://router.paymentrequired.com/mcp
 ```
 
 This connects the **Codex client** to the router's MCP tools. `list_models` and `quote` are free. Paying for `chat` still requires an x402-capable wallet/signing integration; adding the endpoint does not give Codex payment support.
-
-The **model ID** `codex-auto-review` is already configured and was advertised by the live service during verification. Use it only while `list_models` includes it. It is a router alias, not a claim about an underlying OpenAI model version. Native `/v1/responses` compatibility is not provided.
 
 For other Streamable HTTP MCP clients:
 
@@ -98,7 +96,7 @@ REQUEST_ID="$(node -e 'console.log(crypto.randomUUID())')"
 curl -i https://router.paymentrequired.com/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -H "Idempotency-Key: $REQUEST_ID" \
-  -d '{"model":"codex-auto-review","messages":[{"role":"user","content":"Explain a safe retry in one sentence."}],"max_tokens":64}'
+  -d '{"model":"k3.1-pro","messages":[{"role":"user","content":"Explain a safe retry in one sentence."}],"max_tokens":64}'
 ```
 
 Expected: HTTP `402`, not an answer. Do not paste a real invoice token, payment, recovery key, or prompt into a public issue.
@@ -145,11 +143,67 @@ These routes exist only when `INTERNAL_BEARER` is configured and require that be
 
 Internal streaming, model shaping, optional OpenRouter free-model routing, and immediate quota feedback are preserved. Private credentials never belong in the public config, repository, screenshots, or logs.
 
+### Retired upstreams
+
+**Claude (all four IDs) is retired and must stay out of the catalog.** The CPA auth file
+`claude-727724a9` still exists, but the upstream answers **503 `auth_unavailable`** with
+`permission_error: OAuth authentication currently not allowed for this organization` —
+there is no working Claude subscription behind it. A listed model that can never answer
+is worse than a shorter list, so `claude-fable-5-1`, `claude-haiku-5-5`,
+`claude-opus-5-5` and `claude-sonnet-5-5` are gone from every catalog set: `modelIds`,
+`expertModelIds`, `adaptiveThinkingModelIds` (now empty — Claude was the only
+adaptive-thinking family) and `answerableModelIds`. The paid catalog is 17 IDs. The
+expert slot moved to `k3.1-pro`, and `deployment.test.mjs` asserts that no
+`claude-*` id reappears in any of the four sets.
+
+The maps are deliberately pruned too: `MODEL_CONTEXT` no longer carries the four 1M
+context entries (they would be dead configuration) and Claude never had a
+`MODEL_TARIFFS` override, so it keeps billing on the base tariff at the shared 1-USDC
+ceiling. Re-enabling is one line per ID in `modelIds` (plus the expert slot and the
+`MODEL_CONTEXT` rows) once the upstream answers again — no schema, journal or billing
+change is involved, and old invoices stay readable because the tariff fallback is
+model-independent.
+
 ### Kimi Coding
 
-The configured IDs `k3`, `k3-256k`, `kimi-for-coding`, and `kimi-for-coding-highspeed` use Kimi Coding's native OpenAI-compatible endpoint directly. Inject the existing coding-subscription API key as `KIMI_API_KEY` through the server's secret configuration; never commit it. Startup refuses these IDs without a valid key. No OAuth session or refresh token needs to be copied to the server, and the loopback CPA configuration is unchanged.
+The configured IDs `k3.1-pro`, `k3.1-pro-highspeed`, `kimi-for-coding`, and `kimi-for-coding-highspeed` use Kimi Coding's native OpenAI-compatible endpoint directly. Inject the existing coding-subscription API key as `KIMI_API_KEY` through the server's secret configuration; never commit it. Startup refuses these IDs without a valid key. No OAuth session or refresh token needs to be copied to the server, and the loopback CPA configuration is unchanged.
 
-The same provider route serves paid chat, internal token access (including SSE), expert calls when Kimi is configured in `expertModelIds`, health probes, and public mini-tests. The default expert order remains unchanged. Prices and the 1-USDC ceiling remain the router's published tariffs, not a claim about Kimi's own pricing. Kimi consumes the operator's subscription allowance; unavailable models remain visible in the status table and unknown resets stay unknown.
+The same provider route serves paid chat, internal token access (including SSE), expert calls when Kimi is configured in `expertModelIds` (the default expert is `k3.1-pro`), health probes, and public mini-tests. Prices and the 1-USDC ceiling remain the router's published tariffs, not a claim about Kimi's own pricing. Kimi consumes the operator's subscription allowance; unavailable models remain visible in the status table and unknown resets stay unknown.
+
+### Abliterated allmodels models (CPA)
+
+`glm-5.3-abliterated`, `glm-5.3-flash-abliterated` and `qwen3.8-27b-abliterated` are
+served by allmodels.io through the same loopback CPA as the other paid models; they
+need no extra key and no GPU start. The CPA payload override pins a provider order per
+ID (abliteration → experiential → refuseless for `glm-5.3-abliterated`, experiential →
+refuseless for the flash variant, `audn` only for qwen), so a deploy must ship that
+override together with these IDs or the upstream answers `model_not_found`.
+
+Only the two reasoning tiers are priced above the base tariff, following the measured
+upstream cost: **`glm-5.3-abliterated` 10 / 12.5** and **`qwen3.8-27b-abliterated`
+6.7 / 20** USDC per million input/output tokens. **`glm-5.3-flash-abliterated` stays
+on the base tariff, 1 / 3** — it is the cheap, image-capable 1M-context entry, not a
+reasoning tier. Request fee is 0.002 USDC for all three, and the context windows
+published by `/v1/models` are the provider-reported 1048576 / 1048576 / 262144.
+
+The signed 1-USDC ceiling is unchanged and, with the request fee deducted, allows
+roughly **99,800 glm**, **998,000 flash** and **148,955 qwen** input tokens per request.
+Billing runs after the answer on the provider's reported usage, so a request that would
+bill above 1 USDC fails closed with **502 and no settlement** — the same rule as every
+other model here.
+
+**`qwen3.8-27b-abliterated` remains configured.** The 2026-11-09 empty-provider/502
+outage was historical, not a reason to remove the paid ID: authenticated internal
+inference on 2026-11-10 returned **HTTP 200** with `PING` and finish reason `stop`
+(21.45 s). Availability remains health-filtered, and the paid catalog stays at 17
+configured IDs.
+
+It remains the fragile one: `audn` is its only provider (single
+provider, no fallback, provider-reported `uptime_1d` was 50.2% at probe time), that
+provider is not zero-data-retention, and real wall-clock throughput is around
+**0.5 tok/s** — the nominal per-token timings are far rosier. Treat it as a
+background/batch model, not a latency tier. `glm-5.3-flash-abliterated` is the only
+image-capable one.
 
 ## Private Abliterated GPU
 
@@ -171,8 +225,9 @@ uses the existing internal router bearer, kept only in browser memory. Set
   Auto mode remains armed; the next authorized inference recreates it. Vast
   also has zero load/cold-worker floors and a one-worker maximum as a fallback.
 - Public health, public model tests, the paid path and background credit probes
-  cannot start this model. It is listed only in the authenticated internal
-  catalog, independently of health-filtered subscription models.
+  cannot start this model. The authenticated internal catalog lists it only while
+  manually enabled, with `on_demand: true`; manual Off hides it and inference
+  returns 409. It never enters the public catalog.
 
 GPU loading and the idle grace period cost money. The current template limits
 matching GPU offers to $2.50/hour before separate disk, transfer and tax charges.
@@ -206,7 +261,7 @@ npm test
 npm run test:inspector
 ```
 
-`npm test` uses local fixtures. `test:inspector` runs the official **MCP Inspector 2.8.0** against loopback fixtures: initialization, strict schemas, discovery, Codex quote, unpaid challenge, fixture payment, free recovery, and invalid input. It downloads the pinned Inspector via `npx` if needed. No real wallet or settlement is used.
+`npm test` uses local fixtures. `test:inspector` runs the official **MCP Inspector 2.8.0** against loopback fixtures: initialization, strict schemas, discovery, model quote, unpaid challenge, fixture payment, free recovery, and invalid input. It downloads the pinned Inspector via `npx` if needed. No real wallet or settlement is used.
 
 Preview the Solarized layout with real production metadata, without inference or payment:
 

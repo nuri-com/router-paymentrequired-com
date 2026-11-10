@@ -1,5 +1,31 @@
 # Promptlog
 
+## 2026-11-10 — emino
+
+- **Choice:** “both local harnesses and router cleanup, implement+PR+live deploy”; PR #36 merged as `7f50b07`, release `live-2026-11-10-7f50b07`. — https://github.com/nuri-com/router-paymentrequired-com/pull/36
+- **Ziel:** Nur die vier nachweislich toten Free-IDs entfernen; Gemma-Free und alle Paid-IDs behalten; GPU-internen Katalog bei Off ausblenden und bei On mit `on_demand` listen. — `68ff36d`
+- **Regel:** Neuer Worktree von Live-Linie `05622ae`, Live-Vorfahre `9b0fc69` und `live..base` zuerst prüfen; historische Evidence, Tarife, Orbs, Payments und Provider-Credentials unverändert; keine lokalen Tests wegen Cloud-only, Ready-PR ohne Merge/Deploy. — emino (direkt)
+
+## 2026-11-09 — emino
+
+- **Ziel:** „record the live router release and correct the expert-empty docs with tag and GitHub release" — Release `live-2026-11-09-9b0fc69` in CHANGELOG/PROMPTLOG/README festhalten, den irreführenden `expertModelIds`-Kommentar korrigieren, Tag und GitHub-Release setzen.
+- **Regel:** Docs-Branch exakt ab dem deployed Commit `9b0fc69`, Tag annotiert auf `9b0fc69` (nicht auf den Docs-Head), Release `--latest`, PR gegen die Live-Linie, volle `npm test`, kein Deploy, keine Subagenten.
+
+## 2026-11-09 — emino
+
+- **Ziel:** Claude stilllegen und dasselbe Release wie PR #33 vorbereiten — „Remove the four dead Claude models safely from the abliterated release and prove the 17-paid-model catalog."
+- **Regel:** Eigener Worktree exakt ab `541bd09`, nichts resetten/mergen/forcen, die drei neuen abliterierten IDs + freie Liste + Tarife unverändert, `expertModelIds` → `['k3.1-pro']`, tote Katalogkonfiguration mit entfernen, Ursache und Rückbauweg dokumentieren, Assertion gegen jedes `claude-*`, volle Tests + Negativkontrolle, PR ohne Deploy.
+
+## 2026-10-30 — emino
+
+- **Ziel:** „add the other abliterated models from allmodels please to router" + „go" — die drei in der Live-Probe bewiesenen IDs auf Live-Basis `1690130`.
+- **Regel:** Nur aus `1690130` bauen, kein Default-Modell/Orbs/Expert ändern, Tarif kostenbewusst wie deepseek, PR ohne Deploy/Merge.
+
+## 2026-10-28 — emino
+
+- **Ziel:** Daybreak und alle ChatGPT/Codex-backed Modelle aus Router und lokalem Hermes entfernen. — Live-Basis `30baaf8`, emino (direkt)
+- **Deployment & Hermes:** Review ohne Blocker; PR #31 erstellt; exact Commit `1690130` via `cutover-orbs.sh` auf VPS deployed (Rollback: `llm-x402-direct-rollback-20261028T121759Z`); Hermes Config/Cron/Fallback/Compression bereinigt.
+
 ## 2026-10-12 — emino
 
 - **Ziel:** Router und lokales Hermes auf das neue Muse Wonder updaten, Muse Spark 1.3 abschalten. — `67a1174`

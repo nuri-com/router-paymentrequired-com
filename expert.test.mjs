@@ -193,3 +193,49 @@ test('concurrent token retries do not duplicate work and access modes cannot be 
   assert.match(unavailable.content[0].text, /No expert/);
   assert.equal(h.counters.inference, 1);
 });
+
+test('the default expert is the Kimi route (k3.1-pro) now that Claude is retired', async t => {
+  // No expertModelIds: the built-in default must not point at a retired id. Kimi is
+  // reached through the global fetch, so only that URL is stubbed here.
+  const realFetch = globalThis.fetch;
+  const seen = [];
+  globalThis.fetch = async (url, options) => {
+    seen.push(String(url));
+    return new Response(JSON.stringify({ model: 'k3.1-pro', choices: [{ message: { role: 'assistant', content: 'Kimi says hi.' } }], usage: { prompt_tokens: 5, completion_tokens: 5 } }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  t.after(() => { globalThis.fetch = realFetch; });
+  const core = await createApp({
+    paymentMode: 'exact-after-answer', network: 'eip155:8453',
+    endpoint: 'https://router.paymentrequired.com/v1/chat/completions', sellerAddress: '0xb36322bF12b2d0260d2700fdDf7328774f88722E',
+    upstreamUrl: 'http://127.0.0.1:9/v1/chat/completions', upstreamKey: 'fixture-provider-key', dbPath: ':memory:',
+    modelIds: ['k3.1-pro'], kimiKey: 'kimi-fixture-key-0123456789',
+    facilitator: { getSupported: async () => ({ kinds: [{ x402Version: 2, scheme: 'exact', network: 'eip155:8453' }] }) },
+  });
+  t.after(() => core.db.close());
+  core.health.record({ model: 'k3.1-pro', status: 'healthy' });
+  const answer = await core.askExpert({ question: 'Which model answers?', tokenAccess: true });
+  assert.equal(answer.status, 200);
+  assert.equal(answer.body.model, 'k3.1-pro');
+  assert.deepEqual(seen, ['https://api.kimi.com/coding/v1/chat/completions']);
+  // Without any configured expert the tool still exists and fails closed, not silently.
+  const bare = await createApp({
+    paymentMode: 'exact-after-answer', network: 'eip155:8453',
+    endpoint: 'https://router.paymentrequired.com/v1/chat/completions', sellerAddress: '0xb36322bF12b2d0260d2700fdDf7328774f88722E',
+    upstreamUrl: 'http://127.0.0.1:9/v1/chat/completions', upstreamKey: 'fixture-provider-key', dbPath: ':memory:',
+    modelIds: ['fixture-model'],
+    facilitator: { getSupported: async () => ({ kinds: [{ x402Version: 2, scheme: 'exact', network: 'eip155:8453' }] }) },
+  });
+  t.after(() => bare.db.close());
+  const none = await bare.askExpert({ question: 'Anything?', tokenAccess: true });
+  assert.equal(none.status, 503);
+  assert.match(none.body.error, /No expert/);
+  // An explicit list is stricter than the default: `[]` is rejected at startup, so the
+  // documented empty-expert case is the default filter emptying, not an explicit list.
+  await assert.rejects(() => createApp({
+    paymentMode: 'exact-after-answer', network: 'eip155:8453',
+    endpoint: 'https://router.paymentrequired.com/v1/chat/completions', sellerAddress: '0xb36322bF12b2d0260d2700fdDf7328774f88722E',
+    upstreamUrl: 'http://127.0.0.1:9/v1/chat/completions', upstreamKey: 'fixture-provider-key', dbPath: ':memory:',
+    modelIds: ['fixture-model'], expertModelIds: [],
+    facilitator: { getSupported: async () => ({ kinds: [{ x402Version: 2, scheme: 'exact', network: 'eip155:8453' }] }) },
+  }), /1–64 model ids/);
+});

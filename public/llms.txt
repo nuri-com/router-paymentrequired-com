@@ -46,7 +46,7 @@ Registering this server does not enable payment. Generic MCP clients require an 
 
 Read data[].id and each model's payment.pricing. Never infer availability from the configured catalog, a previous count or /healthz. Only the current returned catalog is discovery evidence; availability can change before a request. An empty catalog provides no current availability evidence. A failed catalog request leaves availability unknown.
 
-For coding and Codex discovery, look for the exact ID codex-auto-review. If it is absent, do not claim it is available and do not substitute a different model silently.
+For coding, choose an exact ID from the current catalog. Never substitute a different model silently.
 
 Per-model pricing fields are currency, input_per_million, output_per_million, request_fee and max_authorized_usdc. Do not apply a global tariff to every model. Missing prices are not zero. A free flag or missing payment metadata does not grant unauthenticated public free inference; authenticated internal paths are not part of this public contract.
 

@@ -58,12 +58,18 @@ const ABLITERATED_CONTEXT = { 'abliterated-model-large-v2': 1000000, 'abliterate
 const MODEL_CONTEXT = {
   ...KIMI_CONTEXT,
   ...ABLITERATED_CONTEXT,
-  'claude-sonnet-5-5': 1000000, 'claude-opus-5-5': 1000000, 'claude-haiku-5-5': 1000000, 'claude-fable-5-1': 1000000,
+  // No Claude entries: the four Claude IDs are retired from the catalog (see the
+  // "Retired upstreams" note in README). Their 1M context entries would otherwise be
+  // dead configuration for models nobody can select any more.
   'gemini-3.5-flash-lite': 1048576, 'gemini-3.8-flash-high': 1048576, 'gemini-4-argon-high': 1048576,
-  'gpt-6.1-sol': 272000, 'codex-auto-review': 272000,
   'muse-wonder-1.0': 1048576, 'muse-wonder-1.0-contributor': 1048576,
   // allmodels.io via CPA, pinned to the hopper/experiential providers (cliproxyapi payload override).
   'deepseek-v4.1-flash-abliterated': 1048576,
+  // allmodels.io abliterated models, also via CPA with an explicit provider order
+  // (cliproxyapi payload override): glm-5.3-abliterated abliteration>experiential>refuseless,
+  // glm-5.3-flash-abliterated experiential>refuseless, qwen3.8-27b-abliterated audn only.
+  // Context windows are the provider-reported values from the live probe.
+  'glm-5.3-abliterated': 1048576, 'glm-5.3-flash-abliterated': 1048576, 'qwen3.8-27b-abliterated': 262144,
   'abliterated-model-large-v2': 1000000,
 };
 // OpenRouter free models (served through the free internal path, never the paid path).
@@ -104,8 +110,16 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   const abliteratedModels = (Array.isArray(abliteratedIds) && abliteratedIds.length === 0 ? [] : normalizeModelIds(abliteratedIds)).filter(id => pricedModels.includes(id));
   if (abliteratedModels.length && (typeof abliteratedKey !== 'string' || !/^ak_[A-Za-z0-9_.-]{8,512}$/.test(abliteratedKey))) throw new Error('Configured Abliteration models require a valid ABLITERATED_API_KEY (ak_*)');
   if (expertBearer != null && !INTERNAL_BEARER_PATTERN.test(expertBearer)) throw new Error('Expert bearer must be 16–256 letters, digits, dots, underscores or hyphens');
+  // Expert order: k3.1-pro first, then (optionally) one fallback. Claude is retired
+  // (upstream 503 `auth_unavailable` for the whole organization), so the default is
+  // the Kimi route instead. An explicit, deploy-supplied list still wins and is
+  // validated strictly: it must be non-empty, because normalizeModelIds rejects `[]`
+  // (unlike abliteratedModelIds, which is special-cased above). Only the DEFAULT path
+  // may come out empty — the filter drops k3.1-pro when it is not priced — and that
+  // is legal: createExpert takes zero model ids and ask_expert answers 503 until an
+  // expert is configured.
   const expertModels = expertModelIds === undefined
-    ? ['claude-opus-5-5', 'gpt-5.5'].filter(id => pricedModels.includes(id))
+    ? ['k3.1-pro'].filter(id => pricedModels.includes(id))
     : normalizeModelIds(expertModelIds);
   if (expertModels.length > 2 || expertModels.some(id => !pricedModels.includes(id))) throw new Error('Configure one or two priced expert model IDs');
   // Optional second upstream: OpenRouter free models, served ONLY through the free
@@ -512,7 +526,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     internal.get('/models', (req, res) => {
       if (!bearerTokenMatches(readBearerToken(req), internalBearer)) return res.status(401).json({ error: 'Unauthorized' });
       const catalog = servableModels();
-      if (abliterated) catalog.data.push({ ...abliterated.catalog, availability: abliterated.status().state });
+      if (abliterated?.status().enabled) catalog.data.push({ ...abliterated.catalog, availability: abliterated.status().state });
       res.json(catalog);
     });
     internal.post('/chat/completions', async (req, res) => {

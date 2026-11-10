@@ -8,7 +8,7 @@ const html = readFileSync(new URL('./public/index.html', import.meta.url), 'utf8
 const css = readFileSync(new URL('./public/site.css', import.meta.url), 'utf8');
 const fixture = { data: [
   { id: 'other-model', payment: { scheme: 'exact', network: 'eip155:8453', pricing: { currency: 'USDC', input_per_million: '4', output_per_million: '12', request_fee: '0.006', max_authorized_usdc: '1' } } },
-  { id: 'codex-auto-review', context_length: 128000, payment: { scheme: 'exact', network: 'eip155:8453', pricing: { currency: 'USDC', input_per_million: '1', output_per_million: '3', request_fee: '0.002', max_authorized_usdc: '1' } } },
+  { id: 'kimi-for-coding', context_length: 128000, payment: { scheme: 'exact', network: 'eip155:8453', pricing: { currency: 'USDC', input_per_million: '1', output_per_million: '3', request_fee: '0.002', max_authorized_usdc: '1' } } },
   { id: 'unpriced-model', free: true },
 ] };
 
@@ -44,12 +44,12 @@ function documentFixture() {
 }
 const response = body => ({ ok: true, json: async () => body });
 
-test('catalog validates shape, preserves exact IDs, prioritizes Codex and filters by name', () => {
+test('catalog validates shape, preserves exact IDs, sorts by ID and filters coding models', () => {
   assert.throws(() => readModels({ models: [] }), /model list/);
   const models = readModels({ data: [...fixture.data, null, { id: '' }, fixture.data[0], { id: '<unsafe-model>' }] });
   assert.equal(models.length, 4);
-  assert.equal(models[0].id, 'codex-auto-review');
-  assert.deepEqual(filterModels(models, ' CODEX ', 'coding').map(model => model.id), ['codex-auto-review']);
+  assert.deepEqual(readModels({ data: [{ id: 'other-model' }, { id: 'kimi-for-coding' }] }).map(model => model.id), ['kimi-for-coding', 'other-model']);
+  assert.deepEqual(filterModels(models, ' KIMI ', 'coding').map(model => model.id), ['kimi-for-coding']);
   assert.deepEqual(filterModels(models, 'other', 'coding'), []);
   assert.equal(price(undefined), 'Not published');
   assert.equal(price(null), 'Not published');
@@ -113,14 +113,14 @@ test('automatic refresh is read-only, retains selection and filters, and marks f
   assert.ok(get('model-status-rows').children.every(row => row.children[1].textContent === 'Unknown / stale'));
   assert.match(get('models-status').textContent, /Refresh failed.*stale \/ unconfirmed/);
   assert.equal(get('model-select').value, 'other-model');
-  get('model-search').value = 'CODEX';
+  get('model-search').value = 'KIMI';
   get('model-filter').value = 'coding';
   get('model-search').listeners.input();
   fail = false;
   await tick();
-  assert.equal(get('model-search').value, 'CODEX');
+  assert.equal(get('model-search').value, 'KIMI');
   assert.equal(get('model-filter').value, 'coding');
-  assert.equal(get('model-select').value, 'codex-auto-review');
+  assert.equal(get('model-select').value, 'kimi-for-coding');
   assert.equal(get('model-status-rows').children.length, 1);
   assert.equal(get('model-status-rows').children[0].children[1].textContent, 'Available');
   assert.deepEqual(paths, ['/v1/model-tests', '/healthz', '/v1/model-tests', '/v1/model-tests']);
@@ -181,10 +181,9 @@ test('rendering uses per-model prices, handles filters, and never calls inferenc
     return response(path === '/v1/model-tests' ? fixture : { status: 'degraded' });
   });
   assert.deepEqual(calls.sort(), ['/healthz', '/v1/model-tests']);
-  assert.equal(get('model-id').textContent, 'codex-auto-review');
+  assert.equal(get('model-id').textContent, 'kimi-for-coding');
   assert.match(get('model-rates').textContent, /Input \/ 1M tokens1 USDC/);
   assert.match(get('health-status').textContent, /Service reports: degraded/);
-  assert.match(get('codex-status').textContent, /Listed/);
   get('model-select').value = 'other-model';
   get('model-select').listeners.change();
   assert.match(get('model-rates').textContent, /Input \/ 1M tokens4 USDC/);
@@ -199,13 +198,13 @@ test('rendering uses per-model prices, handles filters, and never calls inferenc
   get('model-search').listeners.input();
   assert.equal(get('catalog').hidden, true);
   assert.match(get('models-status').textContent, /No matching/);
-  get('model-search').value = 'codex';
+  get('model-search').value = 'kimi';
   get('model-search').listeners.input();
   assert.equal(get('catalog').hidden, false);
-  assert.equal(get('model-id').textContent, 'codex-auto-review');
+  assert.equal(get('model-id').textContent, 'kimi-for-coding');
 });
 
-test('loading, failed refresh, retry, empty catalog and absent Codex stay truthful', async () => {
+test('loading, failed refresh, retry and an empty catalog stay truthful', async () => {
   const doc = documentFixture();
   const get = id => doc.getElementById(id);
   let catalogResult = fixture;
@@ -219,7 +218,6 @@ test('loading, failed refresh, retry, empty catalog and absent Codex stay truthf
   await initial;
   assert.match(get('models-status').textContent, /Could not load models/);
   assert.match(get('health-status').textContent, /status unavailable/);
-  assert.match(get('codex-status').textContent, /could not be checked/);
   assert.equal(get('models-retry').disabled, false);
   fail = false;
   await get('models-retry').listeners.click();
@@ -233,11 +231,9 @@ test('loading, failed refresh, retry, empty catalog and absent Codex stay truthf
   catalogResult = { data: [] };
   await get('models-retry').listeners.click();
   assert.match(get('models-status').textContent, /No models returned/);
-  assert.match(get('codex-status').textContent, /availability is not confirmed/);
   catalogResult = { data: [fixture.data[0]] };
   await get('models-retry').listeners.click();
   assert.equal(get('model-id').textContent, 'other-model');
-  assert.match(get('codex-status').textContent, /Not returned/);
 });
 
 test('model IDs are literal text and shell examples preserve hostile IDs without expansion', async () => {
@@ -257,13 +253,13 @@ test('model button tests only on click, marks cached results, handles limits and
   const doc = documentFixture();
   const get = id => doc.getElementById(id);
   let calls = 0;
-  let result = { model: 'codex-auto-review', status: 'healthy', answered: true, answer: 'OK', cached: true, checked_at: Date.now(), latency_ms: 12 };
+  let result = { model: 'kimi-for-coding', status: 'healthy', answered: true, answer: 'OK', cached: true, checked_at: Date.now(), latency_ms: 12 };
   let status = 200;
   let release;
   await initSite(doc, async (path, options) => {
     if (options.method !== 'POST') return response(path === '/v1/model-tests' ? fixture : { status: 'ok' });
     calls++;
-    assert.deepEqual(JSON.parse(options.body), { model: 'codex-auto-review' });
+    assert.deepEqual(JSON.parse(options.body), { model: 'kimi-for-coding' });
     if (release) await release;
     return { ok: status === 200, status, json: async () => result };
   });
@@ -277,7 +273,7 @@ test('model button tests only on click, marks cached results, handles limits and
   status = 429; result = { retry_after_seconds: 120 };
   await get('model-test').listeners.click();
   assert.match(get('test-result').textContent, /Retry in 2 minute/);
-  status = 200; result = { model: 'codex-auto-review', status: 'no_answer', answered: false, checked_at: Date.now(), latency_ms: 20 };
+  status = 200; result = { model: 'kimi-for-coding', status: 'no_answer', answered: false, checked_at: Date.now(), latency_ms: 20 };
   await get('model-test').listeners.click();
   assert.match(get('test-result').textContent, /No text answer/);
   let finish;
@@ -285,7 +281,7 @@ test('model button tests only on click, marks cached results, handles limits and
   const pending = get('model-test').listeners.click();
   assert.equal(get('model-test').disabled, true);
   await tick();
-  assert.match(get('test-result').textContent, /Testing codex-auto-review/);
+  assert.match(get('test-result').textContent, /Testing kimi-for-coding/);
   assert.equal(get('model-test').disabled, true);
   get('model-select').value = 'other-model'; get('model-select').listeners.change();
   finish(); await pending;
@@ -317,6 +313,7 @@ test('static page keeps no-JS documentation, working fragment targets and access
   for (const [, id] of html.matchAll(/(?:href="#|data-copy=")([^" ]+)"/g)) assert.ok(ids.includes(id), `Missing target: ${id}`);
   assert.match(html, /<noscript>/);
   assert.match(html, /codex mcp add nuri-router --url https:\/\/router.paymentrequired.com\/mcp/);
+  assert.doesNotMatch(html, /codex-auto-review|gpt-6\.1-sol|gpt-daybreak-blue-latest/);
   assert.match(html, /1 USDC/);
   assert.match(html, /Unknown settlement\? Stop. Do not pay again./);
   assert.match(css, /:focus-visible/);

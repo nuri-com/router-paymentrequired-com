@@ -14,7 +14,7 @@ const listen = async app => {
   return { server, url: `http://127.0.0.1:${server.address().port}` };
 };
 const counters = { inference: 0, verify: 0, settle: 0 };
-const model = 'codex-auto-review';
+const model = 'gemini-4-argon-high'; // A still-live paid id; the Claude family is retired.
 const payer = privateKeyToAccount(generatePrivateKey()); // Ephemeral, unfunded fixture signer.
 const upstream = express();
 upstream.use(express.json());
@@ -30,7 +30,7 @@ try {
     endpoint: 'https://inspector.invalid/v1/chat/completions',
     sellerAddress: privateKeyToAccount(generatePrivateKey()).address,
     upstreamKey: 'inspector-fixture', upstreamUrl: `${provider.url}/v1/chat/completions`,
-    dbPath: ':memory:', modelIds: [model],
+    dbPath: ':memory:', modelIds: [model], expertModelIds: [model],
     facilitator: {
       getSupported: async () => ({ kinds: [{ x402Version: 2, scheme: 'exact', network: 'eip155:8453' }] }),
       verify: async payment => { counters.verify++; return { isValid: true, payer: payment.payload.authorization.from }; },
@@ -83,7 +83,7 @@ try {
   const rejected = await inspect('tools/call', ['--tool-name', 'chat', '--tool-args-json', JSON.stringify({ ...input, model: 'not-configured' })], 5);
   assert.equal(rejected.isError, true);
   assert.deepEqual(counters, { inference: 1, verify: 1, settle: 1 });
-  console.log('Inspector 2.8.0: initialize, strict schemas, one-tool expert endpoint, models, Codex quote, unpaid challenge, fixture payment, free recovery, invalid model: PASS');
+  console.log('Inspector 2.8.0: initialize, strict schemas, one-tool expert endpoint, models, model quote, unpaid challenge, fixture payment, free recovery, invalid model: PASS');
   console.log('All inference and settlement are local fixtures. No real payment was made.');
 } finally {
   if (host) await new Promise(resolve => host.server.close(resolve));

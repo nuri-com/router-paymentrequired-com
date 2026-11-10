@@ -22,11 +22,14 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { createApp } from './server.mjs';
 import { MCP_PATH, PAID_TOOL } from './mcp.mjs';
 import { MAX_AUTHORIZED_ATOMIC, TARIFF, formatAtomic } from './metering.mjs';
-import { billUsageForModel } from './tariff.mjs';
+import { MODEL_TARIFFS, billUsageForModel } from './tariff.mjs';
 
 const ENDPOINT = 'https://postpriced.invalid/v1/chat/completions';
 const NETWORK_BASE = 'eip155:8453';
 const MODEL_IDS = ['subs/gpt-6-astra', 'subs/gpt-5.6-luna'];
+// allmodels abliterated IDs on the CPA route; exact context windows from the probe.
+const ABLITERATED_MODELS = ['glm-5.3-abliterated', 'glm-5.3-flash-abliterated', 'qwen3.8-27b-abliterated'];
+const ABLITERATED_CONTEXT = { 'glm-5.3-abliterated': 1048576, 'glm-5.3-flash-abliterated': 1048576, 'qwen3.8-27b-abliterated': 262144 };
 const ANSWER = 'fixture-postpriced-answer';
 const TRANSACTION = 'fixture-postpriced-not-a-chain-tx';
 const FIXTURE_BODY = { id: 'fixture-completion', object: 'chat.completion', model: MODEL_IDS[0], choices: [{ index: 0, message: { role: 'assistant', content: ANSWER }, finish_reason: 'stop' }] };
@@ -75,7 +78,7 @@ async function harness(t, opts = {}) {
       return { success: true, payer: payment.payload.authorization.from, network: NETWORK_BASE, transaction: TRANSACTION, amount: requirements.amount };
     },
   };
-  const core = await createApp({ paymentMode: 'exact-after-answer', network: NETWORK_BASE, sellerAddress: seller, endpoint: ENDPOINT, upstreamKey: 'unit-fixture-key', upstreamUrl: `${upstreamHost.url}/v1/chat/completions`, dbPath: ':memory:', modelIds: MODEL_IDS, facilitator, internalBearer: opts.internalBearer, adaptiveThinkingModelIds: opts.adaptiveThinkingModelIds, thinkingConsumingModelIds: opts.thinkingConsumingModelIds, answerableModelIds: opts.answerableModelIds, abliteratedModelIds: opts.abliteratedModelIds });
+  const core = await createApp({ paymentMode: 'exact-after-answer', network: NETWORK_BASE, sellerAddress: seller, endpoint: ENDPOINT, upstreamKey: 'unit-fixture-key', upstreamUrl: `${upstreamHost.url}/v1/chat/completions`, dbPath: ':memory:', modelIds: opts.modelIds ?? MODEL_IDS, facilitator, internalBearer: opts.internalBearer, adaptiveThinkingModelIds: opts.adaptiveThinkingModelIds, thinkingConsumingModelIds: opts.thinkingConsumingModelIds, answerableModelIds: opts.answerableModelIds, abliteratedModelIds: opts.abliteratedModelIds });
   const gate = await listen(core.app);
   t.after(async () => {
     await new Promise(r => gate.server.close(r));
@@ -145,6 +148,35 @@ test('catalog advertises exact-after-answer billing on Base with the shared tari
   assert.deepEqual({ model: estimate.model, max_cost_usdc: estimate.max_cost_usdc, flow: estimate.flow }, { model: MODEL_IDS[1], max_cost_usdc: '1', flow: 'prepare_answer_then_exact_invoice' });
   assert.equal((await (await fetch(`${h.url}/healthz`)).json()).mode, 'exact-after-answer');
   assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 0 });
+});
+
+test('the catalog publishes the allmodels abliterated models with exact context, their own tariff and the unchanged base default', async t => {
+  const h = await harness(t, { modelIds: [...MODEL_IDS, ...ABLITERATED_MODELS] });
+  for (const model of [...MODEL_IDS, ...ABLITERATED_MODELS]) h.core.health.record({ model, status: 'healthy' });
+  const catalog = await (await fetch(`${h.url}/v1/models`)).json();
+  assert.deepEqual(catalog.data.map(m => m.id), [...MODEL_IDS, ...ABLITERATED_MODELS], 'exact IDs, no aliases');
+  for (const model of ABLITERATED_MODELS) {
+    const entry = catalog.data.find(m => m.id === model);
+    assert.equal(entry.context_length, ABLITERATED_CONTEXT[model], 'the provider-reported context window is surfaced verbatim');
+    assert.equal(entry.payment.pricing.input_per_million, MODEL_TARIFFS[model].input_per_million);
+    assert.equal(entry.payment.pricing.output_per_million, MODEL_TARIFFS[model].output_per_million);
+    assert.equal(entry.payment.priceUSDC, MODEL_TARIFFS[model].request_fee, 'the published answer price is the model request fee');
+    assert.equal(entry.payment.pricing.max_authorized_usdc, TARIFF.max_authorized_usdc, 'the shared ceiling is untouched');
+  }
+  assert.deepEqual(catalog.tariffs.filter(e => ABLITERATED_MODELS.includes(e.model)).map(e => e.model), ABLITERATED_MODELS);
+  const glm = catalog.tariffs.find(e => e.model === 'glm-5.3-abliterated');
+  assert.equal(glm.rates.input_atomic_per_million, '10000000');
+  assert.equal(glm.rates.output_atomic_per_million, '12500000');
+  assert.equal(glm.sample_10i_20o_usdc, '0.00235');
+  assert.equal(catalog.data[0].payment.pricing.input_per_million, TARIFF.input_per_million, 'the base-priced model keeps the base tariff');
+  assert.equal(h.core.estimateQuote('qwen3.8-27b-abliterated').pricing.input_per_million, '6.7');
+  assert.equal(h.core.estimateQuote('qwen3.8-27b-abliterated').max_cost_usdc, TARIFF.max_authorized_usdc);
+  const { res, quote } = await h.unpaid('qwen3.8-27b-abliterated');
+  assert.equal(res.status, 402);
+  assert.equal(quote.accepts[0].amount, '2467', '10 input + 20 output at 6.7/20 per million plus the 0.002 fee');
+  assert.equal(quote.accepts[0].amount, String(billUsageForModel('qwen3.8-27b-abliterated', { input_tokens: 10, output_tokens: 20 })));
+  assert.equal(quote.model, 'qwen3.8-27b-abliterated');
+  assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 1 });
 });
 
 test('an unsigned first chat prepares the real answer, meters the ACTUAL usage and withholds it', async t => {

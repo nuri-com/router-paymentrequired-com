@@ -1,3 +1,49 @@
+## 2026-11-10 — [RELEASE] live-2026-11-10-7f50b07: four dead free IDs removed, GPU Off honored — emino
+
+- `7f50b07` Merge PR #36 is live since 2026-11-10T06:18:15Z. Configured catalog: 17 paid + 8 free IDs. The four removed IDs (`nvidia/nemotron-3-super-120b-a12b:free`, `nvidia/nemotron-3.5-content-safety:free`, `poolside/laguna-s-2.1:free`, `poolside/laguna-xs-2.1:free`) return HTTP 404 `Unknown model`. `abliterated/qwen3.8-27b` is absent from the internal catalog while Off.
+  Deploy: router.paymentrequired.com (46.225.27.102, Docker `llm-x402-direct:7f50b07`).
+  Proof: 3 × 242 VPS tests passed; independent review: **APPROVE**. Unpaid chat and orbs return HTTP 402; the orbs amount is `50000`. Postdeploy, 23/25 retained IDs returned HTTP 200 with nonempty responses. Only `google/gemma-4-26b-a4b-it:free` and `google/gemma-4-31b-it:free` remain on temporary shared-pool HTTP 429 and were intentionally kept.
+  Rollback: container `llm-x402-direct-rollback-20261110T061814Z` (stopped); DB backup `/opt/llmgateway/x402-direct/state/before-7f50b07.sqlite`.
+  PR: https://github.com/nuri-com/router-paymentrequired-com/pull/36.
+
+## 2026-11-10 — Vier dauerhaft tote Free-IDs entfernt, GPU-Katalog respektiert Off; nicht deployed — emino
+
+- `68ff36d` `nvidia/nemotron-3-super-120b-a12b:free`, `nvidia/nemotron-3.5-content-safety:free`, `poolside/laguna-s-2.1:free` und `poolside/laguna-xs-2.1:free` aus der aktuellen Runtime-Konfiguration entfernt (Free 12 → 8). Evidence `router-hidden-models-20261110.json`: alle vier 404 dauerhaft nicht verfügbar. Beide Gemma-Free-IDs bleiben trotz temporärer Shared-Pool-429; alle 17 Paid-IDs einschließlich `qwen3.8-27b-abliterated` (neue Probe 200) sowie Tarife, Orbs und Provider-Routing unverändert. Historische Evidence unangetastet.
+- `68ff36d` `/v1/internal/models` listet `abliterated/qwen3.8-27b` nur bei manuell enabled, weiterhin mit `on_demand: true`; bei Off fehlt die ID und Inferenz bleibt 409. Öffentlicher Katalog weiterhin ohne GPU-ID. Tests ergänzt für Off-Abwesenheit, On-Präsenz, Public-Ausschluss und die vier entfernten Free-Präfixe.
+- Tests: **NOT RUN locally** wegen Cloud-only-Regel; `git diff --check` bestanden. Remote-Ausführung und Review durch Parent ausstehend. Nicht gemergt, nicht deployed, keine Live-Änderung.
+
+## 2026-11-09 — [RELEASE] live-2026-11-09-9b0fc69: Claude-Stilllegung live, 16 bezahlte IDs — emino
+
+- Deployed commit `9b0fc69` (Merge PR #34, enthält die abliterierten Modelle aus PR #33 `541bd09`), vorher `1690130`. Bezahlte konfigurierte IDs 17, öffentlich serviert 16: `qwen3.8-27b-abliterated` bleibt konfiguriert, ist aber nicht im Katalog (Grund unten). Kein Schema-, Tarif-, Journal- oder Billing-Wechsel; alte Rechnungen bleiben lesbar.
+  Deploy: router.paymentrequired.com (46.225.27.102, Docker `llm-x402-direct:9b0fc69`, Port 8404), 2026-11-09T14:39Z, `built_at` 2026-11-09T14:39:39Z.
+  Proof: `/healthz` revision `9b0fc69`, `orbs: true`, `mode: exact-after-answer`. Öffentlicher Chat ohne Bezahlung für `glm-5.3-abliterated` und `glm-5.3-flash-abliterated` (max_tokens 512) → je 402. `/v1/internal`: beide antworten `GLM-ABLIT-OK` bzw. `FLASH-ABLIT-OK` ohne Verweigerung (refuseless). Billing über die Hermes-CLI gegen den Router: exakte Antworten, Rechnung nach tatsächlicher Nutzung. `deepseek-v4.1-flash-abliterated` und `k3.1-pro` unverändert (`OLD-OK`). `/v1/models`: 22 IDs, davon 16 bezahlt, kein `claude-*`.
+  Rollback-Handle: Container `llm-x402-direct-rollback-20261109T143938Z` (gestoppt), DB-Backup `/opt/llmgateway/x402-direct/state/before-9b0fc69.sqlite`. Rückbau der Modelle selbst: eine Zeile je ID (siehe Eintrag `[RELEASE-VORBEREITUNG]` vom selben Tag). PR: https://github.com/nuri-com/router-paymentrequired-com/pull/34.
+- **Vorbehalt `qwen3.8-27b-abliterated`:** konfiguriert, aber ohne Provider. Die Provider-Endpunktliste von allmodels ist für die ID leer, ein direkter Aufruf endet nach 122 s in **502** („Upstream failed or returned an incomplete answer; nothing was charged", requestId `087f953c-a0b0-4afa-b975-1d37ac5329b6`, nachgestellt 2026-11-09). Deshalb fehlt die ID in `/v1/models`, obwohl `deployment-direct.json` sie führt; `modelIds` (17) und Katalog (16) weichen damit bewusst voneinander ab. Kein Rückbau nötig — die ID kommt zurück, sobald wieder ein Provider antwortet.
+- Doku-Nachtrag: der `postpriced.mjs`-Kommentar zum Expert-Slot behauptete, eine explizite leere `expertModelIds`-Liste sei legal. Tatsächlich wirft `normalizeModelIds` bei `[]` (anders als `abliteratedModelIds`, das oberhalb gesondert behandelt wird); nur der Default-Pfad darf leer filtern, und das ist legal, weil `createExpert` null IDs nimmt und `ask_expert` dann 503 antwortet. Kommentar entsprechend präzisiert, plus eine Assertion auf den Wurf bei `expertModelIds: []`.
+
+## 2026-11-09 — [RELEASE-VORBEREITUNG] Claude-Familie aus dem Katalog stillgelegt, nicht deployed — emino
+
+- Ursache (live nachgewiesen): alle vier Claude-IDs (`claude-fable-5-1`, `claude-haiku-5-5`, `claude-opus-5-5`, `claude-sonnet-5-5`) antworten upstream **503 `auth_unavailable`**; die CPA-Auth-Datei `claude-727724a9` existiert, der Upstream sagt aber `permission_error: OAuth authentication currently not allowed for this organization`. Es gibt hinter der Datei kein funktionierendes Claude-Abo. Die übrigen 18 servierten Modelle bestehen die Probe.
+- Basis `541bd09` (PR #33, enthält `1690130` plus die drei abliterierten Modelle): alle vier IDs aus `modelIds`, `expertModelIds`, `adaptiveThinkingModelIds` und `answerableModelIds` entfernt. Bezahlte konfigurierte IDs 21 → 17. `expertModelIds` = `['k3.1-pro']` (Kimi-Route, gleiche Preis-/Deckel-Logik), `adaptiveThinkingModelIds` = `[]` (Claude war die einzige Familie), `answerableModelIds` = nur noch die beiden mimo. Default-Modell, Orbs, freie Liste, Tarife, `abliteratedModelIds` unverändert; die drei neuen abliterierten IDs bleiben.
+- Tote Konfiguration mit entfernt: die vier 1M-Einträge in `MODEL_CONTEXT` (Claude hatte nie einen `MODEL_TARIFFS`-Override, fällt also ohnehin auf den Basistarif). `postpriced.mjs`-Experten-Default von `claude-opus-5-5` auf `k3.1-pro`; `scripts/check-inspector.mjs`-Fixture von `claude-opus-5-5` auf `gemini-4-argon-high` plus explizitem `expertModelIds`, weil der Default im Fixture sonst ins Leere filtert.
+- `deployment.test.mjs`: 21 → 17, Claude-IDs aus der Muss-Liste entfernt, neue Assertion „kein `claude-*` in irgendeiner der vier Katalogsmengen" und `expertModelIds === ['k3.1-pro']`. README: Abschnitt „Retired upstreams" mit Ursache und Rückbauweg (eine Zeile je ID, kein Schema-/Journal-/Billing-Wechsel, alte Rechnungen bleiben lesbar).
+- Rückbaubar: IDs wieder in `modelIds` + Expert-Slot + `MODEL_CONTEXT`-Zeilen aufnehmen, sobald der Upstream wieder antwortet.
+- Tests: siehe Commit (volle `npm test`-Suite, Basis-Baseline `541bd09`, Negativkontrolle). Nicht verifiziert: kein bezahlter Live-Call, nichts deployed.
+
+## 2026-10-30 — Drei abliterated allmodels-Modelle in den Router-Katalog, nicht deployed — emino
+
+- Live-Basis `1690130`: `glm-5.3-abliterated`, `glm-5.3-flash-abliterated` und `qwen3.8-27b-abliterated` in `modelIds` (bezahlte IDs 18 → 21), Kontexte exakt aus der Live-Probe (1048576 / 1048576 / 262144). Default-Modell, Orbs, Expert-Slot und `abliteratedModelIds` (GPU-Pfad) unverändert.
+- Alle drei sind vorher live gegen allmodels geprüft: `ABLIT-OK`, Tool-Calls ok, kein Fehler in 3 (glm) bzw. 4 (qwen) Samples. Provider-Order je ID im CPA-Payload-Override: glm-5.3-abliterated `abliteration>experiential>refuseless`, glm-5.3-flash-abliterated `experiential>refuseless`, qwen3.8-27b-abliterated `audn` (langsam, 3434–13810 tps nur nominal). Evidence `~/.hermes/cache/scratch/am-abliterated-probe/summary.json`.
+- Tarif kostenbewusst mit derselben Marge wie deepseek (Basistarif 1/3 gegen 0.3165/1.266 gemessene Kosten ≈ 3.16×/2.37×): glm 10/12.5, qwen 6.7/20, glm-flash bewusst Basistarif 1/3 (preisgünstige Bild-/1M-Stufe). Anfragegebühr überall 0.002, signierter 1-USDC-Deckel unverändert.
+- Tests: `npm test` 241/241 (Basis `1690130` 238/238). Negativkontrolle ohne Implementierung: 5 rot, nach Wiederherstellung grün. Nicht verifiziert: kein bezahlter Katalog-Call gegen allmodels, nichts deployed, keine Live-Inference in dieser Runde.
+
+## 2026-10-28 — [RELEASE] live-2026-10-28-1690130: ChatGPT/Codex-Modelle aus dem Router-Katalog entfernt — emino
+
+- Deployed commit `1690130`: `gpt-6.1-sol` und `codex-auto-review` aus `modelIds` und Kontext-Tabelle entfernt; Daybreak war im Live-Katalog nicht vorhanden. Bezahlte konfigurierte IDs 20 → 18. ChatGPT-Fallback aus der Expert-Defaultliste sowie Website-/Dokumentationshinweise entfernt.
+  Deploy: router.paymentrequired.com (46.225.27.102, Docker `llm-x402-direct:1690130`, Port 8404), 2026-10-28T12:18Z, vorher `30baaf8`. Cutover-Skript: Inflight-Gate leer, Watchdog gestoppt/gestartet, etwa 12 s Cutover-Fenster.
+  Proof: `/healthz` revision `1690130`, `orbs: true`. Öffentlicher Chat ohne Bezahlung → 402; unbezahlte Orbs → 402, 50000 atomic. Entfernte Modelle (`gpt-6.1-sol`, `codex-auto-review`, `gpt-daybreak-blue-latest`) antworten mit HTTP 400. 18 bezahlte IDs im Katalog.
+  Rollback-Handle: Container `llm-x402-direct-rollback-20261028T121759Z` (gestoppt), DB-Backup `state/before-1690130.sqlite`. PR: https://github.com/nuri-com/router-paymentrequired-com/pull/31.
+
 ## 2026-10-12 — [RELEASE] live-2026-10-12-67a1174: Muse Wonder 1.0 statt Muse Spark 1.3 — emino
 
 - `67a1174` Katalog: `muse-wonder-1.0` + `muse-wonder-1.0-contributor` neu (Kontext 1048576), `muse-spark-1.3` + `muse-spark-1.3-contributor` entfernt. Orbs-Modelle: `mimo-v2.6-flash`, `muse-wonder-1.0`, `gpt-5.6-luna`. 4 Dateien, +8/-8. Tarif unverändert (Basis-Tarif, kein Override).
