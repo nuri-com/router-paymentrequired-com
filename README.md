@@ -15,7 +15,7 @@ Nuri Router exposes a private model upstream through public MCP and OpenAI-style
 
 ## Status
 
-Version `0.3.0` · live revision `9b0fc69` · 2026-11-09 · emino · router.paymentrequired.com (46.225.27.102, Docker `llm-x402-direct:9b0fc69`). Live base = branch `hermes-subagent/subagent-sa-0-3f5c0df4`, not `main`. PR: #34. Deployed exact commit `9b0fc69` (Claude models retired; 16 paid IDs publicly served). Release `live-2026-11-09-9b0fc69`; rollback container `llm-x402-direct-rollback-20261109T143938Z`, DB backup `before-9b0fc69.sqlite`.
+Version `0.3.0` · live revision `7f50b07` · 2026-11-10 · emino · router.paymentrequired.com (46.225.27.102, Docker `llm-x402-direct:7f50b07`). Live base = branch `hermes-subagent/subagent-sa-0-3f5c0df4`, not `main`. PR: #36. Deployed exact commit `7f50b07` at 2026-11-10T06:18:15Z (four dead free IDs removed; 17 paid + 8 free configured). Release `live-2026-11-10-7f50b07`; rollback container `llm-x402-direct-rollback-20261110T061814Z` (stopped), DB backup `/opt/llmgateway/x402-direct/state/before-7f50b07.sqlite`.
 
 ```mermaid
 flowchart LR
