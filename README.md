@@ -192,14 +192,13 @@ Billing runs after the answer on the provider's reported usage, so a request tha
 bill above 1 USDC fails closed with **502 and no settlement** — the same rule as every
 other model here.
 
-**`qwen3.8-27b-abliterated` is configured but currently not served.** Since the
-2026-11-09 deployment (`9b0fc69`) its provider list is empty at allmodels and a direct
-call ends in **502 after about 122 s** (nothing charged, `requestId` in the error), so
-the availability filter keeps the ID out of `/v1/models` while `deployment-direct.json`
-still lists it. **17 configured paid IDs against 16 publicly served IDs is the expected
-state right now** — the model comes back on its own once a provider answers again.
+**`qwen3.8-27b-abliterated` remains configured.** The 2026-11-09 empty-provider/502
+outage was historical, not a reason to remove the paid ID: authenticated internal
+inference on 2026-11-10 returned **HTTP 200** with `PING` and finish reason `stop`
+(21.45 s). Availability remains health-filtered, and the paid catalog stays at 17
+configured IDs.
 
-Even when it answers it is the fragile one: `audn` is its only provider (single
+It remains the fragile one: `audn` is its only provider (single
 provider, no fallback, provider-reported `uptime_1d` was 50.2% at probe time), that
 provider is not zero-data-retention, and real wall-clock throughput is around
 **0.5 tok/s** — the nominal per-token timings are far rosier. Treat it as a
@@ -226,8 +225,9 @@ uses the existing internal router bearer, kept only in browser memory. Set
   Auto mode remains armed; the next authorized inference recreates it. Vast
   also has zero load/cold-worker floors and a one-worker maximum as a fallback.
 - Public health, public model tests, the paid path and background credit probes
-  cannot start this model. It is listed only in the authenticated internal
-  catalog, independently of health-filtered subscription models.
+  cannot start this model. The authenticated internal catalog lists it only while
+  manually enabled, with `on_demand: true`; manual Off hides it and inference
+  returns 409. It never enters the public catalog.
 
 GPU loading and the idle grace period cost money. The current template limits
 matching GPU offers to $2.50/hour before separate disk, transfer and tax charges.
