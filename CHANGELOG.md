@@ -1,3 +1,9 @@
+## 2026-11-10 — Vier dauerhaft tote Free-IDs entfernt, GPU-Katalog respektiert Off; nicht deployed — emino
+
+- `68ff36d` `nvidia/nemotron-3-super-120b-a12b:free`, `nvidia/nemotron-3.5-content-safety:free`, `poolside/laguna-s-2.1:free` und `poolside/laguna-xs-2.1:free` aus der aktuellen Runtime-Konfiguration entfernt (Free 12 → 8). Evidence `router-hidden-models-20261110.json`: alle vier 404 dauerhaft nicht verfügbar. Beide Gemma-Free-IDs bleiben trotz temporärer Shared-Pool-429; alle 17 Paid-IDs einschließlich `qwen3.8-27b-abliterated` (neue Probe 200) sowie Tarife, Orbs und Provider-Routing unverändert. Historische Evidence unangetastet.
+- `68ff36d` `/v1/internal/models` listet `abliterated/qwen3.8-27b` nur bei manuell enabled, weiterhin mit `on_demand: true`; bei Off fehlt die ID und Inferenz bleibt 409. Öffentlicher Katalog weiterhin ohne GPU-ID. Tests ergänzt für Off-Abwesenheit, On-Präsenz, Public-Ausschluss und die vier entfernten Free-Präfixe.
+- Tests: **NOT RUN locally** wegen Cloud-only-Regel; `git diff --check` bestanden. Remote-Ausführung und Review durch Parent ausstehend. Nicht gemergt, nicht deployed, keine Live-Änderung.
+
 ## 2026-11-09 — [RELEASE] live-2026-11-09-9b0fc69: Claude-Stilllegung live, 16 bezahlte IDs — emino
 
 - Deployed commit `9b0fc69` (Merge PR #34, enthält die abliterierten Modelle aus PR #33 `541bd09`), vorher `1690130`. Bezahlte konfigurierte IDs 17, öffentlich serviert 16: `qwen3.8-27b-abliterated` bleibt konfiguriert, ist aber nicht im Katalog (Grund unten). Kein Schema-, Tarif-, Journal- oder Billing-Wechsel; alte Rechnungen bleiben lesbar.

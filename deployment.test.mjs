@@ -16,6 +16,17 @@ test('the live deployment catalog starts, excludes ChatGPT/Codex- and Claude-bac
   for (const list of ['modelIds', 'expertModelIds', 'adaptiveThinkingModelIds', 'answerableModelIds'])
     assert.deepEqual(config[list].filter(model => model.startsWith('claude-')), [], `${list} carries no retired Claude id`);
   for (const model of claude) assert.ok(!config.modelIds.includes(model));
+  const removedFreePrefixes = [
+    'nvidia/nemotron-3-super-120b-a12b',
+    'nvidia/nemotron-3.5-content-safety',
+    'poolside/laguna-s-2.1',
+    'poolside/laguna-xs-2.1',
+  ];
+  for (const prefix of removedFreePrefixes)
+    assert.ok(!config.openrouterFreeModelIds.some(model => model.startsWith(`${prefix}:free`)), `${prefix}:free stays retired`);
+  assert.equal(config.openrouterFreeModelIds.length, 8, 'only the four permanently dead free IDs are removed');
+  for (const model of ['google/gemma-4-26b-a4b-it:free', 'google/gemma-4-31b-it:free'])
+    assert.ok(config.openrouterFreeModelIds.includes(model), `${model} survives temporary shared-pool 429s`);
   assert.deepEqual(config.expertModelIds, ['k3.1-pro'], 'the retired Claude expert slot falls back to the Kimi route');
   assert.deepEqual(config.modelIds.filter(model => model.startsWith('muse-')), [
     'muse-wonder-1.0',

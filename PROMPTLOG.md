@@ -1,5 +1,10 @@
 # Promptlog
 
+## 2026-11-10 — emino
+
+- **Ziel:** Nur die vier nachweislich toten Free-IDs entfernen; Gemma-Free und alle Paid-IDs behalten; GPU-internen Katalog bei Off ausblenden und bei On mit `on_demand` listen. — `68ff36d`
+- **Regel:** Neuer Worktree von Live-Linie `05622ae`, Live-Vorfahre `9b0fc69` und `live..base` zuerst prüfen; historische Evidence, Tarife, Orbs, Payments und Provider-Credentials unverändert; keine lokalen Tests wegen Cloud-only, Ready-PR ohne Merge/Deploy. — emino (direkt)
+
 ## 2026-11-09 — emino
 
 - **Ziel:** „record the live router release and correct the expert-empty docs with tag and GitHub release" — Release `live-2026-11-09-9b0fc69` in CHANGELOG/PROMPTLOG/README festhalten, den irreführenden `expertModelIds`-Kommentar korrigieren, Tag und GitHub-Release setzen.
