@@ -2,6 +2,7 @@
 
 ## 2026-11-10 — emino
 
+- **Choice:** “both local harnesses and router cleanup, implement+PR+live deploy”; PR #36 merged as `7f50b07`, release `live-2026-11-10-7f50b07`. — https://github.com/nuri-com/router-paymentrequired-com/pull/36
 - **Ziel:** Nur die vier nachweislich toten Free-IDs entfernen; Gemma-Free und alle Paid-IDs behalten; GPU-internen Katalog bei Off ausblenden und bei On mit `on_demand` listen. — `68ff36d`
 - **Regel:** Neuer Worktree von Live-Linie `05622ae`, Live-Vorfahre `9b0fc69` und `live..base` zuerst prüfen; historische Evidence, Tarife, Orbs, Payments und Provider-Credentials unverändert; keine lokalen Tests wegen Cloud-only, Ready-PR ohne Merge/Deploy. — emino (direkt)
 

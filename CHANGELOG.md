@@ -1,3 +1,11 @@
+## 2026-11-10 — [RELEASE] live-2026-11-10-7f50b07: four dead free IDs removed, GPU Off honored — emino
+
+- `7f50b07` Merge PR #36 is live since 2026-11-10T06:18:15Z. Configured catalog: 17 paid + 8 free IDs. The four removed IDs (`nvidia/nemotron-3-super-120b-a12b:free`, `nvidia/nemotron-3.5-content-safety:free`, `poolside/laguna-s-2.1:free`, `poolside/laguna-xs-2.1:free`) return HTTP 404 `Unknown model`. `abliterated/qwen3.8-27b` is absent from the internal catalog while Off.
+  Deploy: router.paymentrequired.com (46.225.27.102, Docker `llm-x402-direct:7f50b07`).
+  Proof: 3 × 242 VPS tests passed; independent review: **APPROVE**. Unpaid chat and orbs return HTTP 402; the orbs amount is `50000`. Postdeploy, 23/25 retained IDs returned HTTP 200 with nonempty responses. Only `google/gemma-4-26b-a4b-it:free` and `google/gemma-4-31b-it:free` remain on temporary shared-pool HTTP 429 and were intentionally kept.
+  Rollback: container `llm-x402-direct-rollback-20261110T061814Z` (stopped); DB backup `/opt/llmgateway/x402-direct/state/before-7f50b07.sqlite`.
+  PR: https://github.com/nuri-com/router-paymentrequired-com/pull/36.
+
 ## 2026-11-10 — Vier dauerhaft tote Free-IDs entfernt, GPU-Katalog respektiert Off; nicht deployed — emino
 
 - `68ff36d` `nvidia/nemotron-3-super-120b-a12b:free`, `nvidia/nemotron-3.5-content-safety:free`, `poolside/laguna-s-2.1:free` und `poolside/laguna-xs-2.1:free` aus der aktuellen Runtime-Konfiguration entfernt (Free 12 → 8). Evidence `router-hidden-models-20261110.json`: alle vier 404 dauerhaft nicht verfügbar. Beide Gemma-Free-IDs bleiben trotz temporärer Shared-Pool-429; alle 17 Paid-IDs einschließlich `qwen3.8-27b-abliterated` (neue Probe 200) sowie Tarife, Orbs und Provider-Routing unverändert. Historische Evidence unangetastet.
