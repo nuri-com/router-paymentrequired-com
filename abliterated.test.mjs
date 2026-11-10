@@ -145,10 +145,16 @@ test('router authentication, public discovery and probes cannot start the GPU', 
     assert.equal((await fetch(base + '/v1/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body })).status, 400);
     assert.equal((await fetch(base + '/v1/model-tests', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: ABL_MODEL }) })).status, 400);
     assert.equal((await fetch(base + '/internal/health/credits?probe=1&model=' + encodeURIComponent(ABL_MODEL), { headers: { Authorization: `Bearer ${bearer}` } })).status, 404);
-    const catalog = await (await fetch(base + '/v1/internal/models', { headers: { Authorization: `Bearer ${bearer}` } })).json();
-    assert(catalog.data.some(row => row.id === ABL_MODEL && row.on_demand));
+    const internalCatalog = async () => (await fetch(base + '/v1/internal/models', { headers: { Authorization: `Bearer ${bearer}` } })).json();
+    const offCatalog = await internalCatalog();
+    assert(!offCatalog.data.some(row => row.id === ABL_MODEL), 'manual Off hides the on-demand model');
     const stopped = await fetch(base + '/v1/internal/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${bearer}` }, body });
     assert.equal(stopped.status, 409);
+    core.gpuStart();
+    const onCatalog = await internalCatalog();
+    assert(onCatalog.data.some(row => row.id === ABL_MODEL && row.on_demand === true), 'manual enable advertises on-demand metadata');
+    const publicCatalog = await (await fetch(base + '/v1/models')).json();
+    assert(!publicCatalog.data.some(row => row.id === ABL_MODEL), 'manual enable never enters the public catalog');
     assert(remoteCalls.every(([, method]) => method === 'GET'));
   } finally {
     if (server) await new Promise(resolve => server.close(resolve));

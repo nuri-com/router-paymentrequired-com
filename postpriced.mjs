@@ -526,7 +526,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     internal.get('/models', (req, res) => {
       if (!bearerTokenMatches(readBearerToken(req), internalBearer)) return res.status(401).json({ error: 'Unauthorized' });
       const catalog = servableModels();
-      if (abliterated) catalog.data.push({ ...abliterated.catalog, availability: abliterated.status().state });
+      if (abliterated?.status().enabled) catalog.data.push({ ...abliterated.catalog, availability: abliterated.status().state });
       res.json(catalog);
     });
     internal.post('/chat/completions', async (req, res) => {
