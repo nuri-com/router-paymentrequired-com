@@ -6,7 +6,7 @@ mkdir -p "$HERMES_HOME"
 cat > "$HERMES_HOME/config.yaml" <<EOF
 model:
   provider: 402router
-  default: ${ORB_MODEL:-step-5-preview}
+  default: ${ORB_MODEL:-deepseek-v4.1-flash-abliterated}
   api_mode: chat_completions
 
 providers:
@@ -14,7 +14,7 @@ providers:
     api: ${ORB_ROUTER_BASE:-https://router.paymentrequired.com/v1/internal}
     key_env: ORB_ROUTER_KEY
     name: 402router
-    default_model: ${ORB_MODEL:-step-5-preview}
+    default_model: ${ORB_MODEL:-deepseek-v4.1-flash-abliterated}
     transport: chat_completions
 
 agent:

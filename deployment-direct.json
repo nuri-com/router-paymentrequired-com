@@ -15,10 +15,7 @@
     "k3.1-pro",
     "k3.1-pro-highspeed",
     "kimi-for-coding",
-    "kimi-for-coding-highspeed",
-    "mimo-v2.6-flash",
-    "mimo-v2.6-pro",
-    "qwen3.8-27b-abliterated"
+    "kimi-for-coding-highspeed"
   ],
   "expertModelIds": [
     "k3.1-pro"
@@ -27,29 +24,20 @@
   "openrouterFreeModelIds": [
     "cohere/north-mini-code:free",
     "dots-studio/dots-3-note-preview:free",
-    "google/gemma-4-26b-a4b-it:free",
-    "google/gemma-4-31b-it:free",
-    "liquid/lfm-2.5-2.6b:free",
     "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
     "nvidia/nemotron-3-ultra-550b-a55b:free",
     "nvidia/nemotron-3.5-lightning:free"
   ],
   "orbs": {
     "priceUSDC": "0.05",
-    "models": ["mimo-v2.6-flash"],
+    "models": ["deepseek-v4.1-flash-abliterated"],
     "maxTtlS": 600,
     "maxCalls": 100,
     "maxQueued": 4
   },
   "task": "https://github.com/nuri-com/router-paymentrequired-com/issues/5",
   "upstreamUrl": "http://127.0.0.1:8317/v1/chat/completions",
-  "thinkingConsumingModelIds": [
-    "mimo-v2.6-pro",
-    "mimo-v2.6-flash"
-  ],
-  "answerableModelIds": [
-    "mimo-v2.6-pro",
-    "mimo-v2.6-flash"
-  ],
+  "thinkingConsumingModelIds": [],
+  "answerableModelIds": [],
   "abliteratedModelIds": []
 }

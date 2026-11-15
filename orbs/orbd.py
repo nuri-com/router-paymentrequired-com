@@ -43,7 +43,7 @@ ROUTER_KEY = os.environ.get("ORB_ROUTER_KEY", "")
 ADMIN_KEY = ROUTER_KEY  # the owner's internal bearer; the same string that opens /v1/internal
 GW_BIND = os.environ.get("ORB_GW_BIND", "172.28.0.1")
 GW_PORT = int(os.environ.get("ORB_GW_PORT", "8766"))
-DEFAULT_MODEL = os.environ.get("ORB_DEFAULT_MODEL", "step-5-preview")
+DEFAULT_MODEL = os.environ.get("ORB_DEFAULT_MODEL", "deepseek-v4.1-flash-abliterated")
 MAX_CONCURRENT = int(os.environ.get("ORB_MAX_CONCURRENT", "4"))
 MAX_TTL = int(os.environ.get("ORB_MAX_TTL", "3600"))
 DEFAULT_TTL = int(os.environ.get("ORB_DEFAULT_TTL", "900"))
@@ -51,7 +51,7 @@ ADMIN_CALLS = int(os.environ.get("ORB_ADMIN_CALLS", "500"))  # also Hermes max_t
 
 # Public free-trial policy. Every number is a cost/abuse knob.
 PUBLIC_MODELS = [m for m in os.environ.get(
-    "ORB_PUBLIC_MODELS", "gemini-3.7-flash-high,gemini-3.5-flash-lite,gpt-5.6-luna").split(",") if m]
+    "ORB_PUBLIC_MODELS", "deepseek-v4.1-flash-abliterated").split(",") if m]
 PUBLIC_TTL = int(os.environ.get("ORB_PUBLIC_TTL", "300"))
 PUBLIC_CALLS = int(os.environ.get("ORB_PUBLIC_CALLS", "40"))
 PUBLIC_PER_IP_HOUR = int(os.environ.get("ORB_PUBLIC_PER_IP_HOUR", "3"))

@@ -6,6 +6,12 @@
   Rollback: container `llm-x402-direct-rollback-20261110T061814Z` (stopped); DB backup `/opt/llmgateway/x402-direct/state/before-7f50b07.sqlite`.
   PR: https://github.com/nuri-com/router-paymentrequired-com/pull/36.
 
+## 2026-11-15 — Hidden models and Xiaomi Token Plan removed — emino
+
+- Removed unreachable `qwen3.8-27b-abliterated`; failing free IDs `google/gemma-4-26b-a4b-it:free`, `google/gemma-4-31b-it:free`, `liquid/lfm-2.5-2.6b:free`; and Xiaomi `mimo-v2.6-flash` / `mimo-v2.6-pro`. Total configured catalog 21 → 15 (10 paid + 5 free).
+- Removed Xiaomi from active local Hermes models and credential/discovery pools. Removed the cancelled StepFun and Xiaomi Token Plan upstream blocks from server CPA; protected configuration backup retained.
+- Orbs moved from its removed MiMo model to user-selected `deepseek-v4.1-flash-abliterated` after live benchmarks: complete answers in 1.02–1.35 seconds (147–192 output tokens/s with 256-token budget).
+
 ## 2026-11-15 — Cancelled StepFun and Meta Muse subscriptions removed — emino
 
 - Removed `step-3.7-flash`, `step-5-preview`, `muse-wonder-1.0` and `muse-wonder-1.0-contributor` from `modelIds`; paid configured catalog 17 → 13 and total configured catalog 25 → 21. Active Orbs already used `mimo-v2.6-flash` and is unchanged.
