@@ -1,3 +1,8 @@
+## 2026-11-15 — Orb model response window raised to 65,536 tokens — emino
+
+- Replaced the inherited fixed 8,192-token gateway ceiling with configurable `ORB_MAX_TOKENS_CAP=65536`; the dispatcher passes the same budget to goose as `GOOSE_MAX_TOKENS` through `ORB_MAX_TOKENS`. This is a per-response ceiling, not the model's 1,048,576-token context window.
+- Live proof: `orb-3d82f5047a48` completed in 3.98 seconds and confirmed `TOKEN_BUDGET=65536`. Updated image `orb:goose-1.59.0` ID `sha256:bddd7a6bbe715a8460be35a805261c43b7ef482f75bbfe13ec9cc6bbd130f126`. Previous dispatcher and unit backups retained on the Orb host.
+
 ## 2026-11-15 — Orbs coding harness replaced with goose CLI — emino
 
 - Replaced Hermes Agent 0.15.2 with pinned goose CLI 1.59.0 in the Orb image. Preserved memoryless execution, the developer tools, 40 public turns, DeepSeek, the per-Orb model/call-capped gateway token, and router-only inference; no direct-provider fallback was added.

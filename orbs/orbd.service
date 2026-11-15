@@ -13,6 +13,7 @@ Environment=ORB_ROUTER_BASE=https://router.paymentrequired.com/v1/internal
 Environment=ORB_DEFAULT_MODEL=deepseek-v4.1-flash-abliterated
 Environment=ORB_PUBLIC_MODELS=deepseek-v4.1-flash-abliterated
 Environment=ORB_MAX_CONCURRENT=4
+Environment=ORB_MAX_TOKENS_CAP=65536
 Environment=ORBD_BIND=127.0.0.1
 Environment=ORBD_PORT=8765
 ExecStart=/usr/local/bin/orbd-start.sh

@@ -8,7 +8,9 @@ set -euo pipefail
 : "${ORB_ROUTER_KEY:?ORB_ROUTER_KEY is required}"
 : "${ORB_MODEL:=deepseek-v4.1-flash-abliterated}"
 : "${ORB_MAX_TURNS:=40}"
+: "${ORB_MAX_TOKENS:=65536}"
 
+export GOOSE_MAX_TOKENS="$ORB_MAX_TOKENS"
 export OPENAI_API_KEY="$ORB_ROUTER_KEY"
 export OPENAI_HOST="${ORB_ROUTER_BASE%/}"
 export OPENAI_BASE_PATH="chat/completions"

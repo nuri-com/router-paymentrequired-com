@@ -61,7 +61,7 @@ PUBLIC_QUEUE = int(os.environ.get("ORB_PUBLIC_QUEUE", "20"))
 PUBLIC_RUNNING = int(os.environ.get("ORB_PUBLIC_RUNNING", "3"))
 PUBLIC_TASK_CHARS = 8000
 PUBLIC_BODY_BYTES = 16 * 1024
-MAX_TOKENS_CAP = 8192
+MAX_TOKENS_CAP = int(os.environ.get("ORB_MAX_TOKENS_CAP", "65536"))
 MAX_TASK_BYTES = 256 * 1024
 ALLOWED_FIELDS = {"task", "model", "ttl_s", "files", "max_calls"}  # max_calls: admin only
 DONE = ("done", "failed", "timeout", "killed")
@@ -179,6 +179,7 @@ def spawn(oid, model, task, ttl, workdir, gw_token, max_turns):
         "--pids-limit", "256", "--memory", "512m", "--cpus", "1",
         "--ulimit", "fsize=67108864:67108864", "--ulimit", "nofile=256:256",
         "-e", f"ORB_MODEL={model}", "-e", f"ORB_MAX_TURNS={max_turns}",
+        "-e", f"ORB_MAX_TOKENS={MAX_TOKENS_CAP}",
         "-e", f"ORB_ROUTER_BASE=http://{GW_BIND}:{GW_PORT}/v1",
         "-e", "ORB_ROUTER_KEY",  # the per-orb gateway token, inherited from env, not argv
         "-e", "ORB_TASK",  # the task, inherited from env, never an argv element

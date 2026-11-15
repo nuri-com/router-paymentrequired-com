@@ -59,7 +59,7 @@ API on `127.0.0.1:8765`. Public callers come through Caddy. A caller is admin on
 
 Orb token = `Authorization: Bearer <token>` (header only, the `?token=` fallback is gone). Admin = `Authorization: Bearer <router key>` (the owner's `ROUTER_INTERNAL_KEY`) with an exact `Bearer ` prefix, compared in constant time; anything else, including a wrong bearer, gets the public trial rules.
 
-Gateway on `172.28.0.1:8766` (reachable only from `orb-net`): `POST /v1/chat/completions` (model forced to the orb's model, `max_tokens` capped at 8192, call cap per orb, streams through) and `GET /v1/models`. Any other token returns 401.
+Gateway on `172.28.0.1:8766` (reachable only from `orb-net`): `POST /v1/chat/completions` (model forced to the orb's model, `max_tokens` capped at 65536, call cap per orb, streams through) and `GET /v1/models`. Any other token returns 401.
 
 ## Limits
 
