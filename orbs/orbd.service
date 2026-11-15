@@ -1,12 +1,12 @@
 [Unit]
-Description=orbd - isolated Hermes CLI orb dispatcher (API 127.0.0.1:8765, gateway 172.28.0.1:8766)
+Description=orbd - isolated goose CLI orb dispatcher (API 127.0.0.1:8765, gateway 172.28.0.1:8766)
 After=docker.service orb-firewall.service
 Requires=docker.service orb-firewall.service
 
 [Service]
 Type=simple
 Environment=ORBD_ROOT=/srv/orbd
-Environment=ORB_IMAGE=orb:5
+Environment=ORB_IMAGE=orb:goose-1.59.0
 Environment=ORB_NETWORK=orb-net
 Environment=ORB_RUNTIME=runsc-systrap
 Environment=ORB_ROUTER_BASE=https://router.paymentrequired.com/v1/internal

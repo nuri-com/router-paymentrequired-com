@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""orbd — dispatch bounded tasks into isolated, memoryless Hermes CLI orbs.
+"""orbd — dispatch bounded tasks into isolated, memoryless goose CLI orbs.
 
-An orb = one gVisor container from the pinned orb image: fresh tmpfs HERMES_HOME,
-no memory/skills, read-only rootfs, NO network except the gateway below.
+An orb = one gVisor container from the pinned orb image: fresh tmpfs home,
+no stored sessions, read-only rootfs, NO network except the gateway below.
 
 Two listeners:
   API      127.0.0.1:8765   behind Caddy for the public; only the admin bearer is admin.
@@ -47,7 +47,7 @@ DEFAULT_MODEL = os.environ.get("ORB_DEFAULT_MODEL", "deepseek-v4.1-flash-abliter
 MAX_CONCURRENT = int(os.environ.get("ORB_MAX_CONCURRENT", "4"))
 MAX_TTL = int(os.environ.get("ORB_MAX_TTL", "3600"))
 DEFAULT_TTL = int(os.environ.get("ORB_DEFAULT_TTL", "900"))
-ADMIN_CALLS = int(os.environ.get("ORB_ADMIN_CALLS", "500"))  # also Hermes max_turns inside the orb
+ADMIN_CALLS = int(os.environ.get("ORB_ADMIN_CALLS", "500"))  # also goose max_turns inside the orb
 
 # Public free-trial policy. Every number is a cost/abuse knob.
 PUBLIC_MODELS = [m for m in os.environ.get(
@@ -227,7 +227,7 @@ def spawn(oid, model, task, ttl, workdir, gw_token, max_turns):
         with open(log_path, "rb") as log:
             out = log.read(1_000_000).decode(errors="replace")
     if status == "done" and not out.strip():
-        status = "failed"  # hermes exits 0 with empty stdout on auth/provider failure
+        status = "failed"  # Treat an empty response as a failed run.
     return status, out, code, round(now() - t0, 2)
 
 

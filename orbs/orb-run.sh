@@ -1,36 +1,25 @@
 #!/bin/bash
-# Entry script for one orb: writes a minimal config into the writable HERMES_HOME
-# tmpfs, then runs one bounded Hermes CLI turn. No memory, no skills, no plugins.
-set -e
-mkdir -p "$HERMES_HOME"
-cat > "$HERMES_HOME/config.yaml" <<EOF
-model:
-  provider: 402router
-  default: ${ORB_MODEL:-deepseek-v4.1-flash-abliterated}
-  api_mode: chat_completions
+# Entry script for one Orb: one bounded, memoryless goose CLI run. The per-Orb
+# gateway token only permits the selected model through the router; no provider
+# credentials or direct-provider fallback exist inside the container.
+set -euo pipefail
 
-providers:
-  402router:
-    api: ${ORB_ROUTER_BASE:-https://router.paymentrequired.com/v1/internal}
-    key_env: ORB_ROUTER_KEY
-    name: 402router
-    default_model: ${ORB_MODEL:-deepseek-v4.1-flash-abliterated}
-    transport: chat_completions
+: "${ORB_ROUTER_BASE:?ORB_ROUTER_BASE is required}"
+: "${ORB_ROUTER_KEY:?ORB_ROUTER_KEY is required}"
+: "${ORB_MODEL:=deepseek-v4.1-flash-abliterated}"
+: "${ORB_MAX_TURNS:=40}"
 
-agent:
-  max_turns: ${ORB_MAX_TURNS:-40}
+export OPENAI_API_KEY="$ORB_ROUTER_KEY"
+export OPENAI_HOST="${ORB_ROUTER_BASE%/}"
+export OPENAI_BASE_PATH="chat/completions"
 
-memory:
-  enabled: false
-
-toolsets: ["terminal", "file", "search"]
-platform_toolsets:
-  cli: []
-
-plugins:
-  enabled: []
-EOF
-: > "$HERMES_HOME/.env"
-export ORB_ROUTER_KEY="${ORB_ROUTER_KEY:-}"
-# The task arrives in ORB_TASK, never as an argument: a task starting with "-" must not be read as a flag.
-exec /usr/local/bin/hermes -z "${ORB_TASK:-$1}" --ignore-user-config --ignore-rules --yolo --toolset terminal,file,search
+# The task arrives in ORB_TASK, never through eval or shell interpolation.
+# --no-session keeps the container memoryless; quiet stdout is the Orb result.
+exec /usr/local/bin/goose run \
+  --no-session \
+  --quiet \
+  --max-turns "$ORB_MAX_TURNS" \
+  --provider openai \
+  --model "$ORB_MODEL" \
+  --with-builtin developer \
+  --text "${ORB_TASK:-${1:-}}"

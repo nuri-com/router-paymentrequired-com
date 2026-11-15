@@ -1,3 +1,9 @@
+## 2026-11-15 — Orbs coding harness replaced with goose CLI — emino
+
+- Replaced Hermes Agent 0.15.2 with pinned goose CLI 1.59.0 in the Orb image. Preserved memoryless execution, the developer tools, 40 public turns, DeepSeek, the per-Orb model/call-capped gateway token, and router-only inference; no direct-provider fallback was added.
+- Live `orb:goose-1.59.0` image ID `sha256:4a0926899151fde515f989c7c3b3dee471e25d1b14be390a1308b4472dae9e86`. Owner Orb `orb-23882ae766e3` completed in 3.99 seconds under gVisor, executed a shell command, and returned `GOOSE_ORB_OK` using `deepseek-v4.1-flash-abliterated`.
+- Rollback retained: image `orb:7`, ID `sha256:0c8a3b895508d789e8c7a1c8ac4b0d95b52d3a66aee7f7819131bfbfcedbf72a`, and unit backup `/srv/orbd/orbd.service.before-goose-20261115`.
+
 ## 2026-11-10 — [RELEASE] live-2026-11-10-7f50b07: four dead free IDs removed, GPU Off honored — emino
 
 - `7f50b07` Merge PR #36 is live since 2026-11-10T06:18:15Z. Configured catalog: 17 paid + 8 free IDs. The four removed IDs (`nvidia/nemotron-3-super-120b-a12b:free`, `nvidia/nemotron-3.5-content-safety:free`, `poolside/laguna-s-2.1:free`, `poolside/laguna-xs-2.1:free`) return HTTP 404 `Unknown model`. `abliterated/qwen3.8-27b` is absent from the internal catalog while Off.
