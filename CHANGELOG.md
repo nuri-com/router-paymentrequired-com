@@ -6,6 +6,13 @@
   Rollback: container `llm-x402-direct-rollback-20261110T061814Z` (stopped); DB backup `/opt/llmgateway/x402-direct/state/before-7f50b07.sqlite`.
   PR: https://github.com/nuri-com/router-paymentrequired-com/pull/36.
 
+## 2026-11-15 — Cancelled StepFun and Meta Muse subscriptions removed — emino
+
+- Removed `step-3.7-flash`, `step-5-preview`, `muse-wonder-1.0` and `muse-wonder-1.0-contributor` from `modelIds`; paid configured catalog 17 → 13 and total configured catalog 25 → 21. Active Orbs already used `mimo-v2.6-flash` and is unchanged.
+- Removed StepFun and all Muse entries from active local Hermes config, Meta entries from its credential/discovery pools, and Meta credentials from local and server CPA auth directories. Protected backups retained outside active auth directories.
+- Applied only the live container's `deployment-direct.json`, preserving image `llm-x402-direct:toolcalls-20261111`, other credentials, payment state and runtime patches. Previous router configuration backed up at `/opt/llmgateway/x402-direct/state/deployment-before-remove-stepfun-20261115.json`.
+- Verification: deployment regression test passed; `/healthz` healthy; `/v1/model-tests` has 21 configured IDs and no `step-*` or `muse-*` IDs.
+
 ## 2026-11-10 — Vier dauerhaft tote Free-IDs entfernt, GPU-Katalog respektiert Off; nicht deployed — emino
 
 - `68ff36d` `nvidia/nemotron-3-super-120b-a12b:free`, `nvidia/nemotron-3.5-content-safety:free`, `poolside/laguna-s-2.1:free` und `poolside/laguna-xs-2.1:free` aus der aktuellen Runtime-Konfiguration entfernt (Free 12 → 8). Evidence `router-hidden-models-20261110.json`: alle vier 404 dauerhaft nicht verfügbar. Beide Gemma-Free-IDs bleiben trotz temporärer Shared-Pool-429; alle 17 Paid-IDs einschließlich `qwen3.8-27b-abliterated` (neue Probe 200) sowie Tarife, Orbs und Provider-Routing unverändert. Historische Evidence unangetastet.

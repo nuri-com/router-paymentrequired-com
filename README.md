@@ -21,7 +21,7 @@ Version `0.3.0` · live revision `7f50b07` · 2026-11-10 · emino · router.paym
 flowchart LR
   A[Agent / Wallet] -->|x402 USDC| R[router.paymentrequired.com]
   H[Own machines] -->|INTERNAL_BEARER /v1/internal| R
-  R --> CPA[CLIProxyAPI :8317<br/>Antigravity, Kimi, Meta Muse]
+  R --> CPA[CLIProxyAPI :8317<br/>Antigravity, Kimi]
   R --> OR[OpenRouter :free]
   R --> AB[abliteration.ai]
   R -->|/v1/orbs| O[orbd 178.105.82.203]

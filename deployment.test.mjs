@@ -7,7 +7,9 @@ import { MAX_AUTHORIZED_ATOMIC } from './metering.mjs';
 test('the live deployment catalog starts, excludes ChatGPT/Codex- and Claude-backed models, and matches its billing ceiling', () => {
   const config = JSON.parse(readFileSync(new URL('./deployment-direct.json', import.meta.url), 'utf8'));
   assert.deepEqual(normalizeModelIds(config.modelIds), config.modelIds);
-  assert.equal(config.modelIds.length, 17, 'the catalog is exactly the 17 configured paid IDs');
+  assert.equal(config.modelIds.length, 13, 'the catalog is exactly the 13 configured paid IDs');
+  assert.equal(config.modelIds.some(id => id.startsWith('step-')), false, 'cancelled StepFun models stay out of the catalog');
+  assert.equal(config.modelIds.some(id => id.startsWith('muse-')), false, 'cancelled Meta Muse models stay out of the catalog');
   for (const model of ['codex-auto-review', 'gpt-6.1-sol', 'gpt-daybreak-blue-latest']) assert.ok(!config.modelIds.includes(model));
   // Claude is retired: the whole organization returns 503 auth_unavailable (OAuth
   // permission_error) upstream. No Claude id may survive in ANY catalog set, or a
@@ -28,11 +30,7 @@ test('the live deployment catalog starts, excludes ChatGPT/Codex- and Claude-bac
   for (const model of ['google/gemma-4-26b-a4b-it:free', 'google/gemma-4-31b-it:free'])
     assert.ok(config.openrouterFreeModelIds.includes(model), `${model} survives temporary shared-pool 429s`);
   assert.deepEqual(config.expertModelIds, ['k3.1-pro'], 'the retired Claude expert slot falls back to the Kimi route');
-  assert.deepEqual(config.modelIds.filter(model => model.startsWith('muse-')), [
-    'muse-wonder-1.0',
-    'muse-wonder-1.0-contributor',
-  ]);
-  for (const model of ['gemini-4-argon-high', 'muse-wonder-1.0', 'deepseek-v4.1-flash-abliterated']) assert.ok(config.modelIds.includes(model));
+  for (const model of ['gemini-4-argon-high', 'deepseek-v4.1-flash-abliterated']) assert.ok(config.modelIds.includes(model));
   for (const model of ['atria-dawn-preview', 'abliterated-model-large-v2', 'devin-fable-5-1-high', 'devin-fusion', 'zai-glm-5.3', 'deepseek-chat', 'muse-wonder-full-1.0', 'k3', 'k3-256k']) assert.ok(!config.modelIds.includes(model));
   assert.deepEqual(config.abliteratedModelIds, [], 'the allmodels abliterated models use the CPA upstream, not the GPU abliteration key');
   assert.deepEqual(config.modelIds.filter(model => model.includes('abliterated')), [

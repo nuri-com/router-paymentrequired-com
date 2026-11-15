@@ -18,11 +18,7 @@
     "kimi-for-coding-highspeed",
     "mimo-v2.6-flash",
     "mimo-v2.6-pro",
-    "muse-wonder-1.0",
-    "muse-wonder-1.0-contributor",
-    "qwen3.8-27b-abliterated",
-    "step-3.7-flash",
-    "step-5-preview"
+    "qwen3.8-27b-abliterated"
   ],
   "expertModelIds": [
     "k3.1-pro"
