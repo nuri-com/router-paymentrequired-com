@@ -36,6 +36,7 @@ import { ABL_MODEL, mountAbliterated } from './abliterated.mjs';
 import { createExpert } from './expert.mjs';
 import { mountOrbs } from './orbs-gate.mjs';
 import { createL402Rail } from './l402.mjs';
+import { mountPrepaidStreaming } from './prepaid-streaming.mjs';
 
 export const POSTPRICED_MODE = 'exact-after-answer';
 export const PAYAI_FACILITATOR = 'https://facilitator.payai.network';
@@ -94,7 +95,7 @@ const limits = { requestBytes: null, outputTokens: null, messages: null, streami
  * Builds the exact-after-answer core. `validateBody`/`normalizeModelIds` are the
  * shared server.mjs validators passed in by createApp (no import cycle).
  */
-export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath = '.state/postpriced.sqlite', modelIds, network, facilitatorUrl = PAYAI_FACILITATOR, facilitator, revision = 'development', orbs, validateBody, normalizeModelIds, internalBearer, expertBearer, expertModelIds, probeTimeoutMs, openrouterKey, kimiKey, openrouterFreeModelIds, abliteratedKey, abliteratedModelIds, adaptiveThinkingModelIds, thinkingConsumingModelIds, answerableModelIds, l402: l402Options }) {
+export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath = '.state/postpriced.sqlite', modelIds, network, facilitatorUrl = PAYAI_FACILITATOR, facilitator, revision = 'development', orbs, validateBody, normalizeModelIds, internalBearer, expertBearer, expertModelIds, probeTimeoutMs, openrouterKey, kimiKey, openrouterFreeModelIds, abliteratedKey, abliteratedModelIds, adaptiveThinkingModelIds, thinkingConsumingModelIds, answerableModelIds, l402: l402Options, endpointAliases = [] }) {
   if (facilitatorUrl !== PAYAI_FACILITATOR || (network !== undefined && network !== BASE_NETWORK)) throw new Error('Unsupported or mismatched payment-network policy');
   if (!isAddress(sellerAddress) || !upstreamKey || typeof validateBody !== 'function' || typeof normalizeModelIds !== 'function') throw new Error('Seller, private upstream key and shared validators required');
   if (internalBearer != null && !INTERNAL_BEARER_PATTERN.test(internalBearer)) throw new Error('Internal bearer must be 16–256 letters, digits, dots, underscores or hyphens');
@@ -252,6 +253,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     gatewayDepositRequired: false, restrictedPayer: false, restrictedTestnet: false, priceUSDC: tariffForModel(id).request_fee,
     responseRecoveryHours: 24, pricing: tariffForModel(id),
     ...(l402Options ? { l402: { protocol: 'L402', scheme: 'bolt11', unit: 'sats', settleMode: l402Options.issuer.settleMode, inRollout: true, minSats: l402Options.minSats ?? 1, challenge: 'WWW-Authenticate: L402 macaroon="<token>", invoice="<bolt11>"', authorization: 'Authorization: L402 <token>:<preimage>' } } : {}),
+    prepaid_streaming: { enabled: true, realtime_sse: true, package_usdc: '1', rails: ['x402', ...(l402 ? ['l402'] : [])], purchase_endpoint: new URL('../credits', endpoint).href, balance_endpoint: new URL('../credits', endpoint).href, credential: 'Authorization: Bearer <credit_key> or cached L402 credential', billing: 'actual_reported_usage_debited_from_reusable_remainder' },
   }, limits })) });
   // Full catalog (all configured models) plus the credit-filtered view (only models
   // that still have credit — what OpenRouter-style clients should actually see).
@@ -625,8 +627,11 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   app.use('/mcp/expert', express.json({ limit: '256kb', strict: true }));
   mountPublicModelTests(app, { db, models, displayModels: { ...models, data: [...models.data, ...buildFreeCatalog(openrouterFree).data] }, health, routeForModel, adaptiveThinking, answerable, origin: publicUrl.origin });
   app.use(express.json({ limit: '100mb', strict: true }));
-  app.get('/healthz', (_req, res) => res.json({ status: 'ok', version: APP_VERSION, built_at: process.env.BUILT_AT || null, built_by: process.env.BUILT_BY || null, revision, network: BASE_NETWORK, mode: POSTPRICED_MODE, rails: l402 ? ['x402', 'l402'] : ['x402'], ...(orbsContract ? { orbs: true } : {}) }));
+  app.get('/healthz', (_req, res) => res.json({ status: 'ok', version: APP_VERSION, built_at: process.env.BUILT_AT || null, built_by: process.env.BUILT_BY || null, revision, network: BASE_NETWORK, mode: POSTPRICED_MODE, streaming: 'prepaid-realtime-sse', rails: ['x402', ...(l402 ? ['l402'] : [])], ...(orbsContract ? { orbs: true } : {}) }));
   app.get('/v1/models', (_req, res) => res.json(servableModels()));
+  const prepaidEndpoints = [endpoint, ...endpointAliases];
+  for (const candidate of prepaidEndpoints) { const url = new URL(candidate); if (url.protocol !== 'https:' || url.pathname !== PATH || url.search || url.hash) throw new Error('Invalid prepaid public endpoint'); }
+  mountPrepaidStreaming({ app, db, facilitator, sellerAddress, endpoint, endpoints: prepaidEndpoints, modelIds: pricedModels, routeForModel, shapeBody: withAnswerableBody, noteUpstream, health, l402 });
   app.post(PATH, async (req, res) => {
     const result = await executePaid({ body: req.body, paymentHeader: req.get('PAYMENT-SIGNATURE'), authorization: /^(?:L402|Payment)(?:\s|$)/i.test(req.get('Authorization') || '') ? req.get('Authorization') : undefined, idempotencyKey: req.get('Idempotency-Key') });
     res.status(result.status).set(result.headers).send(result.body);

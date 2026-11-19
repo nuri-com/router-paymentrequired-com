@@ -118,7 +118,7 @@ test('free surfaces: initialize, tools/list, list_models and quote settle nothin
   const chat = tools.find(tool => tool.name === 'chat');
   assert.equal(chat.inputSchema.additionalProperties, false, 'chat arguments must be strict');
   assert.deepEqual(chat.inputSchema.required, ['messages']);
-  assert.deepEqual(chat.inputSchema.properties.max_tokens, { type: 'integer', minimum: 1 });
+  assert.deepEqual(chat.inputSchema.properties.max_tokens, { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
   assert.equal(chat.inputSchema.properties.request_id.pattern, '^[A-Za-z0-9._-]{8,128}$');
   assert.equal(chat.inputSchema.properties.messages.maxItems, undefined, 'no message cap (1:1 OpenRouter)');
   assert.equal(chat.inputSchema.properties.messages.items.additionalProperties, false);
