@@ -253,7 +253,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     gatewayDepositRequired: false, restrictedPayer: false, restrictedTestnet: false, priceUSDC: tariffForModel(id).request_fee,
     responseRecoveryHours: 24, pricing: tariffForModel(id),
     ...(l402Options ? { l402: { protocol: 'L402', scheme: 'bolt11', unit: 'sats', settleMode: l402Options.issuer.settleMode, inRollout: true, minSats: l402Options.minSats ?? 1, challenge: 'WWW-Authenticate: L402 macaroon="<token>", invoice="<bolt11>"', authorization: 'Authorization: L402 <token>:<preimage>' } } : {}),
-    prepaid_streaming: { enabled: true, realtime_sse: true, package_usdc: '1', rails: ['x402', ...(l402 ? ['l402'] : [])], purchase_endpoint: new URL('../credits', endpoint).href, balance_endpoint: new URL('../credits', endpoint).href, credential: 'Authorization: Bearer <credit_key> or cached L402 credential', billing: 'actual_reported_usage_debited_from_reusable_remainder' },
+    prepaid_streaming: { enabled: true, realtime_sse: true, package_usdc: '1', rails: ['x402', ...(l402Options ? ['l402'] : [])], purchase_endpoint: new URL('../credits', endpoint).href, balance_endpoint: new URL('../credits', endpoint).href, credential: 'Authorization: Bearer <credit_key> or cached L402 credential', billing: 'actual_reported_usage_debited_from_reusable_remainder' },
   }, limits })) });
   // Full catalog (all configured models) plus the credit-filtered view (only models
   // that still have credit — what OpenRouter-style clients should actually see).

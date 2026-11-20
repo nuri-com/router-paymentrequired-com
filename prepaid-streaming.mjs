@@ -192,11 +192,11 @@ export function mountPrepaidStreaming({ app, db, facilitator, sellerAddress, end
   };
   app.post('/v1/credits', purchaseHandler);
   app.post(PATH, async (req, res, next) => {
+    if (!req.body?.stream) return next(); // Existing post-priced non-stream flow remains compatible.
     const credential = auth(req), account = credential && accountFor(credential);
     if (account) return stream(req, res, account);
     if (credential?.scheme === 'bearer') return res.status(402).json({ error: 'invalid_credit_credential' });
-    if (req.body?.stream || parseL402Authorization(req.get('authorization')) || parseMppAuthorization(req.get('authorization'))) return purchaseHandler(req, res, next);
-    next(); // Existing post-priced non-stream flow remains compatible.
+    return purchaseHandler(req, res, next);
   });
   return { auth, accountFor, balance };
 }

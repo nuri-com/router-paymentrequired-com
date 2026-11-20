@@ -7,7 +7,7 @@ import { MAX_AUTHORIZED_ATOMIC } from './metering.mjs';
 test('the live deployment catalog starts, excludes ChatGPT/Codex- and Claude-backed models, and matches its billing ceiling', () => {
   const config = JSON.parse(readFileSync(new URL('./deployment-direct.json', import.meta.url), 'utf8'));
   assert.deepEqual(normalizeModelIds(config.modelIds), config.modelIds);
-  assert.equal(config.modelIds.length, 17, 'the catalog is exactly the 17 configured paid IDs');
+  assert.equal(config.modelIds.length, 10, 'the catalog is exactly the 10 configured paid IDs');
   for (const model of ['codex-auto-review', 'gpt-6.1-sol', 'gpt-daybreak-blue-latest']) assert.ok(!config.modelIds.includes(model));
   // Claude is retired: the whole organization returns 503 auth_unavailable (OAuth
   // permission_error) upstream. No Claude id may survive in ANY catalog set, or a
@@ -24,23 +24,19 @@ test('the live deployment catalog starts, excludes ChatGPT/Codex- and Claude-bac
   ];
   for (const prefix of removedFreePrefixes)
     assert.ok(!config.openrouterFreeModelIds.some(model => model.startsWith(`${prefix}:free`)), `${prefix}:free stays retired`);
-  assert.equal(config.openrouterFreeModelIds.length, 8, 'only the four permanently dead free IDs are removed');
-  for (const model of ['google/gemma-4-26b-a4b-it:free', 'google/gemma-4-31b-it:free'])
-    assert.ok(config.openrouterFreeModelIds.includes(model), `${model} survives temporary shared-pool 429s`);
+  assert.equal(config.openrouterFreeModelIds.length, 5, 'the catalog is exactly the five configured free IDs');
+  for (const model of ['cohere/north-mini-code:free', 'nvidia/nemotron-3.5-lightning:free'])
+    assert.ok(config.openrouterFreeModelIds.includes(model));
   assert.deepEqual(config.expertModelIds, ['k3.1-pro'], 'the retired Claude expert slot falls back to the Kimi route');
-  assert.deepEqual(config.modelIds.filter(model => model.startsWith('muse-')), [
-    'muse-wonder-1.0',
-    'muse-wonder-1.0-contributor',
-  ]);
-  for (const model of ['gemini-4-argon-high', 'muse-wonder-1.0', 'deepseek-v4.1-flash-abliterated']) assert.ok(config.modelIds.includes(model));
+  assert.deepEqual(config.modelIds.filter(model => model.startsWith('muse-')), []);
+  for (const model of ['gemini-4-argon-high', 'deepseek-v4.1-flash-abliterated']) assert.ok(config.modelIds.includes(model));
   for (const model of ['atria-dawn-preview', 'abliterated-model-large-v2', 'devin-fable-5-1-high', 'devin-fusion', 'zai-glm-5.3', 'deepseek-chat', 'muse-wonder-full-1.0', 'k3', 'k3-256k']) assert.ok(!config.modelIds.includes(model));
   assert.deepEqual(config.abliteratedModelIds, [], 'the allmodels abliterated models use the CPA upstream, not the GPU abliteration key');
   assert.deepEqual(config.modelIds.filter(model => model.includes('abliterated')), [
     'deepseek-v4.1-flash-abliterated',
     'glm-5.3-abliterated',
     'glm-5.3-flash-abliterated',
-    'qwen3.8-27b-abliterated',
-  ], 'exactly the four proven abliterated allmodels IDs, all on the CPA route');
+  ], 'exactly the three configured abliterated allmodels IDs, all on the CPA route');
   assert.ok(config.orbs.models.every(model => config.modelIds.includes(model)));
   assert.ok(config.orbs.models.every(model => !model.startsWith('muse-')), 'quota-exhausted Muse must not be sold as an orb');
   for (const model of ['k3.1-pro', 'k3.1-pro-highspeed', 'kimi-for-coding', 'kimi-for-coding-highspeed']) assert.ok(config.modelIds.includes(model));
