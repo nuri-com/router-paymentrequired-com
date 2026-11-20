@@ -64,7 +64,7 @@ export function mountPrepaidStreaming({ app, db, facilitator, sellerAddress, end
         db.prepare('INSERT INTO prepaid_l402(token,payment_hash,bolt11,amount_sats,expires_at) VALUES(?,?,?,?,?)').run(token, invoice.paymentHash, invoice.bolt11, sats, Math.min(invoice.expiresAt, Date.now() + 600000));
         const expiresAt = Date.now() + 600000;
         headers['WWW-Authenticate'] = `${formatL402Challenge({ macaroon: token, invoice: invoice.bolt11 })}, ${formatMppChallenge({ token, bolt11: invoice.bolt11, amountSats: sats, realm: new URL(endpointFor(req)).host, expiresAt })}`;
-      } catch (cause) { l402Error = 'L402 issuer unavailable; x402 remains available'; }
+      } catch (cause) { l402Error = 'L402 issuer unavailable; x402 remains available'; console.warn(JSON.stringify({ event: 'prepaid_l402_unavailable', error: cause instanceof Error ? cause.message : String(cause) })); }
     }
     return failure(402, error, { ...(l402Error ? { l402_error: l402Error } : {}), package_usdc: '1' }, headers);
   }

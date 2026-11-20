@@ -631,7 +631,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   app.get('/v1/models', (_req, res) => res.json(servableModels()));
   const prepaidEndpoints = [endpoint, ...endpointAliases];
   for (const candidate of prepaidEndpoints) { const url = new URL(candidate); if (url.protocol !== 'https:' || url.pathname !== PATH || url.search || url.hash) throw new Error('Invalid prepaid public endpoint'); }
-  mountPrepaidStreaming({ app, db, facilitator, sellerAddress, endpoint, endpoints: prepaidEndpoints, modelIds: pricedModels, routeForModel, shapeBody: withAnswerableBody, noteUpstream, health, l402 });
+  mountPrepaidStreaming({ app, db, facilitator, sellerAddress, endpoint, endpoints: prepaidEndpoints, modelIds: pricedModels, routeForModel, shapeBody: withAnswerableBody, noteUpstream, health, l402: l402Options });
   app.post(PATH, async (req, res) => {
     const result = await executePaid({ body: req.body, paymentHeader: req.get('PAYMENT-SIGNATURE'), authorization: /^(?:L402|Payment)(?:\s|$)/i.test(req.get('Authorization') || '') ? req.get('Authorization') : undefined, idempotencyKey: req.get('Idempotency-Key') });
     res.status(result.status).set(result.headers).send(result.body);
