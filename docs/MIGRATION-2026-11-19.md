@@ -1,6 +1,6 @@
 # Router inventory and migration gate — updated 2026-11-20
 
-Initial inventory was read-only/local. **Partial cutover is now live:** `router.nuri.com` resolves to the new host and serves HTTPS revision `24f04a03db5686345805d7233356633293063eab`. The authoritative Porkbun A record for `router.paymentrequired.com` still points to old production, which remains intact for rollback.
+Initial inventory was read-only/local. **Public cutover is now live:** both router names resolve to the new host and serve HTTPS revision `24f04a03db5686345805d7233356633293063eab`. Old production remains intact for rollback.
 
 ## Verified production
 
@@ -36,7 +36,7 @@ Worktree `/Users/eminmahrt/Developer/router-migration-20261120`, branch `feat/pr
 - New-host `cliproxyapi` and `llm-x402-direct-prepaid` are running in one private network namespace. Only router port 8404 is published, on host loopback; CPA 8317 has no public or host port. Containers have read-only root filesystems, dropped capabilities and `no-new-privileges`. CPA uses the exact old binary (version 8.0.38, matching SHA-256) and copied current credentials; secret values were not printed or stored locally.
 - A consistent online SQLite backup was taken without stopping old production. Its SHA-256 matched after transfer, `PRAGMA integrity_check` returned `ok`, and the row counts matched inventory (11 L402 invoices, 41 post-priced invoices, 4 gateway-chat nonces). The new router now uses this snapshot; the previous fresh test DB is retained separately on the new host. The temporary remote snapshot was deleted.
 - Private verification passed: CPA authenticated catalog (47 models), healthy paid DeepSeek probe, healthy free NVIDIA probe, x402 + L402 + MPP prepaid challenges, distinct host-bound credit URLs for both router names, and real free SSE through nginx (7 chunks plus `[DONE]`). No real prepaid purchase/settlement has been made yet.
-- nginx uses `proxy_buffering off`, HTTP/1.1 and 240-second read/send timeouts. A Let's Encrypt certificate for `router.nuri.com` is installed and public HTTPS health, the payment challenge, and host-bound resource were verified. Normal 60-second credit probes are restored; the public health-filtered catalog currently exposes 13 models. TLS and public cutover for `router.paymentrequired.com` remain blocked on its authoritative A record.
+- nginx uses `proxy_buffering off`, HTTP/1.1 and 240-second read/send timeouts. One Let's Encrypt SAN certificate covers both router names. Public DNS, direct HTTPS connections, health responses and certificate names were verified for both hosts; the `router.nuri.com` payment challenge and host-bound resource were also verified. Normal 60-second credit probes are restored; the public health-filtered catalog currently exposes 13 models. Real prepaid purchase, settlement, usage debit and remainder reuse remain unverified.
 
 ## Old-host deletion is blocked
 
