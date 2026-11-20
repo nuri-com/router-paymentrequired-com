@@ -26,14 +26,17 @@ Public fingerprints from the initial inventory:
 - `/proof.json`: `e37fa1a6d81c6d27a8c17faa400ff766bfb26356008c6768d7ea440e346ba6e6`
 - `/l402-proof.json`: `1ef039f5672a1b4b7971eec55492c6cdfb19bc8b0b177e512a29fc8ce8078cce`
 
-## Local integration, not deployed
+## Integrated and privately staged; not public
 
 Worktree `/Users/eminmahrt/Developer/router-migration-20261120`, branch `feat/prepaid-streaming-live`:
 
-- `f3a2847` imports the verified live artifact.
-- `fa7c335` adds prepaid realtime SSE while retaining the live Nuri L402/MPP implementation. Spark remains optional code and is not selected by `deployment-direct.json`.
-- Prepaid streaming adds reusable 1 USDC credit, actual-reported-usage debit, x402 and L402 purchase, one active stream per credit, and host-bound x402 resource URLs. Legacy non-stream requests retain exact-after-answer behavior.
-- Full local suite: **307 passed, 0 failed**. `git diff --check` passed; `npm audit` reported zero vulnerabilities. These results apply only to the tested local worktree, not production.
+- `f3a2847` imports the verified live artifact; `fa7c335` adds prepaid realtime SSE while retaining the live Nuri L402/MPP implementation. Spark remains optional code and is not selected by `deployment-direct.json`.
+- `d7b73c2` preserves non-stream payments and reconciles the live catalog; `296bc92` makes the listen host configurable; `24f04a0` connects prepaid streaming to the live Nuri issuer. The private router image reports revision `24f04a03db5686345805d7233356633293063eab`.
+- Full local suite at `24f04a0`: **307 passed, 0 failed**. `git diff --check` passed; `npm audit` reported zero vulnerabilities.
+- New-host `cliproxyapi` and `llm-x402-direct-prepaid` are running in one private network namespace. Only router port 8404 is published, on host loopback; CPA 8317 has no public or host port. Containers have read-only root filesystems, dropped capabilities and `no-new-privileges`. CPA uses the exact old binary (version 8.0.38, matching SHA-256) and copied current credentials; secret values were not printed or stored locally.
+- The router uses a **fresh private test database**, not production payment state. Background credit probes are temporarily disabled to avoid duplicate provider traffic. The old host and public DNS remain unchanged.
+- Private verification passed: CPA authenticated catalog (47 models), healthy paid DeepSeek probe, healthy free NVIDIA probe, x402 + L402 + MPP prepaid challenges, distinct host-bound credit URLs for both router names, and real free SSE through nginx (7 chunks plus `[DONE]`). No real prepaid purchase/settlement has been made yet.
+- nginx has an HTTP-only staging site for both names with `proxy_buffering off`, HTTP/1.1 and 240-second read/send timeouts. TLS certificates, final production DB restore, normal probe scheduling and public cutover remain pending.
 
 ## Old-host deletion is blocked
 
