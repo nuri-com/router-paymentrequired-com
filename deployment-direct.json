@@ -1,7 +1,7 @@
 {
   "network": "eip155:8453",
   "paymentMode": "exact-after-answer",
-  "sellerAddress": "0xb36322bF12b2d0260d2700fdDf7328774f88722E",
+  "sellerAddress": "0xd353663587c3eFbeF566cbA5527D755D624E0205",
   "ceilingAtomic": "1000000",
   "facilitatorUrl": "https://facilitator.payai.network",
   "endpoint": "https://router.paymentrequired.com/v1/chat/completions",
@@ -30,7 +30,9 @@
   ],
   "orbs": {
     "priceUSDC": "0.05",
-    "models": ["deepseek-v4.1-flash-abliterated"],
+    "models": [
+      "deepseek-v4.1-flash-abliterated"
+    ],
     "maxTtlS": 600,
     "maxCalls": 100,
     "maxQueued": 4
@@ -39,5 +41,7 @@
   "upstreamUrl": "http://127.0.0.1:8317/v1/chat/completions",
   "thinkingConsumingModelIds": [],
   "answerableModelIds": [],
-  "abliteratedModelIds": []
+  "abliteratedModelIds": [],
+  "l402IssuerModule": "./l402-issuer-nuri.mjs",
+  "l402MinSats": 340
 }

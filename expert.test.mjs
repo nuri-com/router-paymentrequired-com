@@ -39,7 +39,7 @@ async function harness(t) {
   const directory = mkdtempSync(join(tmpdir(), 'expert-fixture-')); t.after(() => rmSync(directory, { recursive: true, force: true }));
   const config = {
     paymentMode: 'exact-after-answer', network: 'eip155:8453',
-    endpoint: 'https://router.paymentrequired.com/v1/chat/completions', sellerAddress: '0xb36322bF12b2d0260d2700fdDf7328774f88722E',
+    endpoint: 'https://router.paymentrequired.com/v1/chat/completions', sellerAddress: '0xd353663587c3eFbeF566cbA5527D755D624E0205',
     upstreamUrl: upstreamUrl + '/v1/chat/completions', upstreamKey: 'fixture-provider-key', dbPath: join(directory, 'payments.sqlite'),
     modelIds: [PRIMARY, BACKUP], expertModelIds: [PRIMARY, BACKUP], expertBearer: TOKEN,
     facilitator: {
@@ -206,7 +206,7 @@ test('the default expert is the Kimi route (k3.1-pro) now that Claude is retired
   t.after(() => { globalThis.fetch = realFetch; });
   const core = await createApp({
     paymentMode: 'exact-after-answer', network: 'eip155:8453',
-    endpoint: 'https://router.paymentrequired.com/v1/chat/completions', sellerAddress: '0xb36322bF12b2d0260d2700fdDf7328774f88722E',
+    endpoint: 'https://router.paymentrequired.com/v1/chat/completions', sellerAddress: '0xd353663587c3eFbeF566cbA5527D755D624E0205',
     upstreamUrl: 'http://127.0.0.1:9/v1/chat/completions', upstreamKey: 'fixture-provider-key', dbPath: ':memory:',
     modelIds: ['k3.1-pro'], kimiKey: 'kimi-fixture-key-0123456789',
     facilitator: { getSupported: async () => ({ kinds: [{ x402Version: 2, scheme: 'exact', network: 'eip155:8453' }] }) },
@@ -220,7 +220,7 @@ test('the default expert is the Kimi route (k3.1-pro) now that Claude is retired
   // Without any configured expert the tool still exists and fails closed, not silently.
   const bare = await createApp({
     paymentMode: 'exact-after-answer', network: 'eip155:8453',
-    endpoint: 'https://router.paymentrequired.com/v1/chat/completions', sellerAddress: '0xb36322bF12b2d0260d2700fdDf7328774f88722E',
+    endpoint: 'https://router.paymentrequired.com/v1/chat/completions', sellerAddress: '0xd353663587c3eFbeF566cbA5527D755D624E0205',
     upstreamUrl: 'http://127.0.0.1:9/v1/chat/completions', upstreamKey: 'fixture-provider-key', dbPath: ':memory:',
     modelIds: ['fixture-model'],
     facilitator: { getSupported: async () => ({ kinds: [{ x402Version: 2, scheme: 'exact', network: 'eip155:8453' }] }) },
@@ -233,7 +233,7 @@ test('the default expert is the Kimi route (k3.1-pro) now that Claude is retired
   // documented empty-expert case is the default filter emptying, not an explicit list.
   await assert.rejects(() => createApp({
     paymentMode: 'exact-after-answer', network: 'eip155:8453',
-    endpoint: 'https://router.paymentrequired.com/v1/chat/completions', sellerAddress: '0xb36322bF12b2d0260d2700fdDf7328774f88722E',
+    endpoint: 'https://router.paymentrequired.com/v1/chat/completions', sellerAddress: '0xd353663587c3eFbeF566cbA5527D755D624E0205',
     upstreamUrl: 'http://127.0.0.1:9/v1/chat/completions', upstreamKey: 'fixture-provider-key', dbPath: ':memory:',
     modelIds: ['fixture-model'], expertModelIds: [],
     facilitator: { getSupported: async () => ({ kinds: [{ x402Version: 2, scheme: 'exact', network: 'eip155:8453' }] }) },

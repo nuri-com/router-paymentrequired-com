@@ -18,7 +18,7 @@ const ENDPOINT = 'https://router.paymentrequired.com/mcp/expert';
 const NETWORK = 'eip155:8453';
 const ASSET = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
 // Public seller from deployment-direct.json; changing deployment must require code review.
-const SELLER = '0xb36322bF12b2d0260d2700fdDf7328774f88722E';
+const SELLER = '0xd353663587c3eFbeF566cbA5527D755D624E0205';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const hash = value => createHash('sha256').update(value).digest('hex');
 const sameAddress = (a, b) => typeof a === 'string' && a.toLowerCase() === b.toLowerCase();

@@ -5,7 +5,7 @@ import { getAddress, getTypesForEIP712Domain } from 'viem';
 import { PERMIT2_ADDRESS, x402UptoPermit2ProxyAddress } from '@x402/evm';
 
 export const BASE_USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
-export const SELLER = '0xb36322bF12b2d0260d2700fdDf7328774f88722E';
+export const SELLER = '0xd353663587c3eFbeF566cbA5527D755D624E0205';
 export const DEXTER_FACILITATOR = '0x402Feee072D655B85e08f1751AF9ddbCd249521f';
 const same = (a, b) => getAddress(a) === getAddress(b);
 const serialize = value => {

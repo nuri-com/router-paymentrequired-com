@@ -165,6 +165,7 @@ export function createMcpServer(core, { expertOnly = false, tokenAccess = false,
     const model = args.model ?? priced.id;
     const body = { model, messages: args.messages, stream: false, ...(args.max_tokens === undefined ? {} : { max_tokens: args.max_tokens }) };
     const payment = extractPaymentFromMeta(extra);
+    const lightningAuthorization = extra?._meta?.['l402/authorization'];
     // Always delegate to the shared core. With no payment it returns the native
     // PaymentRequired; in the exact-after-answer mode that call also prepares the
     // bounded answer and quotes the ACTUAL metered amount, so the retry below must
@@ -173,6 +174,7 @@ export function createMcpServer(core, { expertOnly = false, tokenAccess = false,
     const result = await core.executePaid({
       body,
       paymentHeader: payment ? encodePaymentSignatureHeader(payment) : undefined,
+      authorization: typeof lightningAuthorization === 'string' ? lightningAuthorization : undefined,
       resourceUrl,
       idempotencyKey: args.request_id,
     });
@@ -280,7 +282,9 @@ function toToolResult(result, expert = false) {
     const error = typeof body === 'object' && body !== null ? body.error : undefined;
     // The plain "pay me" challenge is returned verbatim (legacy zero-signature shape
     // unchanged); an informative reason is only attached when there is one.
-    return paymentRequiredResult(error && error !== 'payment_required' ? { ...decoded, error } : decoded);
+    const lightning = typeof body === 'object' && body !== null ? body.l402 : undefined;
+    const challenge = error && error !== 'payment_required' ? { ...decoded, error } : decoded;
+    return paymentRequiredResult(lightning ? { ...challenge, l402: lightning } : challenge);
   }
   // Every other failure is reported as an informative tool error with no new
   // payment requirement, so an x402 client cannot settle by retrying it.
@@ -306,7 +310,10 @@ function settledResult(headers, body, expert = false) {
   // charged for THIS call (0 for a cached/idempotent replay, never a second charge)
   // and the request id that recovers it. The itemised invoice stays in
   // structuredContent, where a replay keeps the original usage and amount.
-  if (headers['X-Charged-USDC'] !== undefined || headers['X-Request-ID'] !== undefined) {
+  if (headers['X-Charged-Sats'] !== undefined) {
+    toolResult._meta = { ...(toolResult._meta ?? {}), 'l402/billing': { chargedSats: headers['X-Charged-Sats'], requestId: headers['X-Request-ID'] ?? null } };
+  }
+  if (headers['X-Charged-USDC'] !== undefined || (headers['X-Request-ID'] !== undefined && headers['X-Charged-Sats'] === undefined)) {
     toolResult._meta = { ...(toolResult._meta ?? {}), 'x402/billing': {
       chargedUSDC: headers['X-Charged-USDC'] ?? null,
       requestId: headers['X-Request-ID'] ?? null,

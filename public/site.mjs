@@ -142,7 +142,7 @@ export function initSite(doc = document, fetcher = globalThis.fetch) {
     testButton.disabled = testing || !publicRoute;
     testButton.setAttribute('title', publicRoute ? 'Run a fixed public mini-test' : 'Token-only models show cached provider observations; public mini-tests are not enabled');
     get('model-route').textContent = publicRoute
-      ? 'Listed for direct Base USDC payment. Availability may change before your request.'
+      ? 'Pay with Lightning sats or direct Base USDC. Availability may change before your request.'
       : 'A public paid route is not confirmed by this entry. Missing payment metadata does not mean public free inference.';
     get('model-meta').textContent = Number.isSafeInteger(model.context_length) && model.context_length > 0
       ? `Published context: ${model.context_length.toLocaleString('en-US')} tokens. The ceiling is a limit, not a charge.`

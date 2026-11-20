@@ -24,7 +24,7 @@ The command always connects to `https://router.paymentrequired.com/mcp/expert`; 
 
 ## Fixed payment policy
 
-The bridge uses the installed official `@x402/evm` exact client with EIP-3009. Before signing it requires x402 v2, exactly one offer, scheme `exact`, Base `eip155:8453`, USDC `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`, and seller `0xb36322bF12b2d0260d2700fdDf7328774f88722E`. The public seller is pinned from `deployment-direct.json`; deployment changes require reviewing this client policy.
+The bridge uses the installed official `@x402/evm` exact client with EIP-3009. Before signing it requires x402 v2, exactly one offer, scheme `exact`, Base `eip155:8453`, USDC `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`, and seller `0xd353663587c3eFbeF566cbA5527D755D624E0205`. The public seller is pinned from `deployment-direct.json`; deployment changes require reviewing this client policy.
 
 Only same-origin `/mcp?invoice=…` or `/mcp/expert?invoice=…` resources with one 48-character lowercase hexadecimal invoice are accepted. The shared production core currently issues `/mcp` invoices. Redirects, other paths/origins, changed assets/sellers/networks/schemes, Permit2, extensions, and unexpected signing domains are rejected. Authorization lifetime is at most 600 seconds. The exact amount must fit both owner budgets and the deployment's 1 USDC ceiling.
 

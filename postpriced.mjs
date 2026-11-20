@@ -35,6 +35,7 @@ import { mountPublicModelTests } from './public-model-tests.mjs';
 import { ABL_MODEL, mountAbliterated } from './abliterated.mjs';
 import { createExpert } from './expert.mjs';
 import { mountOrbs } from './orbs-gate.mjs';
+import { createL402Rail } from './l402.mjs';
 
 export const POSTPRICED_MODE = 'exact-after-answer';
 export const PAYAI_FACILITATOR = 'https://facilitator.payai.network';
@@ -93,7 +94,7 @@ const limits = { requestBytes: null, outputTokens: null, messages: null, streami
  * Builds the exact-after-answer core. `validateBody`/`normalizeModelIds` are the
  * shared server.mjs validators passed in by createApp (no import cycle).
  */
-export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath = '.state/postpriced.sqlite', modelIds, network, facilitatorUrl = PAYAI_FACILITATOR, facilitator, revision = 'development', orbs, validateBody, normalizeModelIds, internalBearer, expertBearer, expertModelIds, probeTimeoutMs, openrouterKey, kimiKey, openrouterFreeModelIds, abliteratedKey, abliteratedModelIds, adaptiveThinkingModelIds, thinkingConsumingModelIds, answerableModelIds }) {
+export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath = '.state/postpriced.sqlite', modelIds, network, facilitatorUrl = PAYAI_FACILITATOR, facilitator, revision = 'development', orbs, validateBody, normalizeModelIds, internalBearer, expertBearer, expertModelIds, probeTimeoutMs, openrouterKey, kimiKey, openrouterFreeModelIds, abliteratedKey, abliteratedModelIds, adaptiveThinkingModelIds, thinkingConsumingModelIds, answerableModelIds, l402: l402Options }) {
   if (facilitatorUrl !== PAYAI_FACILITATOR || (network !== undefined && network !== BASE_NETWORK)) throw new Error('Unsupported or mismatched payment-network policy');
   if (!isAddress(sellerAddress) || !upstreamKey || typeof validateBody !== 'function' || typeof normalizeModelIds !== 'function') throw new Error('Seller, private upstream key and shared validators required');
   if (internalBearer != null && !INTERNAL_BEARER_PATTERN.test(internalBearer)) throw new Error('Internal bearer must be 16–256 letters, digits, dots, underscores or hyphens');
@@ -250,6 +251,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     facilitator: facilitatorUrl, payTo: sellerAddress, billing: 'actual_tokens_exact_after_answer', unit: 'actual_tokens_and_request',
     gatewayDepositRequired: false, restrictedPayer: false, restrictedTestnet: false, priceUSDC: tariffForModel(id).request_fee,
     responseRecoveryHours: 24, pricing: tariffForModel(id),
+    ...(l402Options ? { l402: { protocol: 'L402', scheme: 'bolt11', unit: 'sats', settleMode: l402Options.issuer.settleMode, inRollout: true, minSats: l402Options.minSats ?? 1, challenge: 'WWW-Authenticate: L402 macaroon="<token>", invoice="<bolt11>"', authorization: 'Authorization: L402 <token>:<preimage>' } } : {}),
   }, limits })) });
   // Full catalog (all configured models) plus the credit-filtered view (only models
   // that still have credit — what OpenRouter-style clients should actually see).
@@ -267,6 +269,8 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     CREATE TABLE IF NOT EXISTS postpriced_nonces (nonce TEXT PRIMARY KEY, invoice_hash TEXT NOT NULL, request_id TEXT NOT NULL, state TEXT NOT NULL, receipt TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
     CREATE UNIQUE INDEX IF NOT EXISTS postpriced_key ON postpriced_invoices(key_hash, request_hash) WHERE key_hash IS NOT NULL;
     CREATE INDEX IF NOT EXISTS postpriced_expiry ON postpriced_invoices(state, expires_at)`);
+  const l402 = l402Options ? createL402Rail({ db, ...l402Options, invoiceTtlMs: QUOTE_TTL_MS, endpoint, mcpEndpoint, modelIds: pricedModels, revision }) : null;
+  const l402AnswerState = l402 ? db.prepare('SELECT state FROM l402_invoices WHERE answer_token_hash=?') : null;
   const byToken = db.prepare('SELECT * FROM postpriced_invoices WHERE token_hash=?');
   const byKey = db.prepare('SELECT * FROM postpriced_invoices WHERE key_hash=? AND request_hash=?');
   const byNonce = db.prepare('SELECT * FROM postpriced_nonces WHERE nonce=?');
@@ -305,6 +309,11 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     return auth && isAddress(auth.from) && typeof auth.nonce === 'string' ? `${BASE_NETWORK}:${auth.from.toLowerCase()}:${auth.nonce.toLowerCase()}` : null;
   };
 
+  const withL402Challenge = (result, x402Token) => {
+    const lightning = l402?.challengeFor(x402Token);
+    return lightning ? { ...result, headers: { ...result.headers, 'WWW-Authenticate': lightning.header }, body: { ...result.body, l402: lightning.body } } : result;
+  };
+
   // Unpaid: generate the real answer, meter the ACTUAL reported usage, persist it
   // durably and hand back an exact invoice. The answer itself is never returned.
   async function prepareUnpaid(body, requestHash, base, keyHash, generate, allowGeneration) {
@@ -312,8 +321,10 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     if (keyHash) {
       const existing = byKey.get(keyHash, requestHash);
       if (existing) {
+        const lightningRecovery = l402?.recoverFor(existing.token, keyHash);
+        if (lightningRecovery) return lightningRecovery;
         if (existing.state === 'completed' && existing.receipt) return success(existing, true);
-        if (existing.state === 'quoted' && existing.expires_at > Date.now()) return challenge(base, existing.model, existing.atomic, existing.token);
+        if (existing.state === 'quoted' && existing.expires_at > Date.now()) return withL402Challenge(await challenge(base, existing.model, existing.atomic, existing.token), existing.token);
         if (existing.state === 'settlement_unknown') return failure(503, 'Settlement outcome unknown for this Idempotency-Key; do not pay again', existing.request_id);
         return failure(409, 'This Idempotency-Key already produced an answer; reuse its private invoice URL or wait for it to expire', existing.request_id);
       }
@@ -339,7 +350,13 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
         if (!response.ok) { const errText = await response.text().catch(() => ''); noteUpstream(body.model, response.status, errText); notedFailure = true; throw new Error('Upstream rejected'); }
         completion = JSON.parse(await response.text());
         }
-        if (completion.error || completion.choices?.length !== 1 || typeof completion.choices[0]?.message?.content !== 'string' || !completion.choices[0].message.content.length) throw new Error('No valid upstream answer');
+        const message = completion.choices?.[0]?.message;
+        const hasContent = typeof message?.content === 'string' && message.content.length > 0;
+        const hasToolCalls = Array.isArray(message?.tool_calls) && message.tool_calls.some(call =>
+          call?.type === 'function' && typeof call.function?.name === 'string' && call.function.name.length > 0
+          && (typeof call.function?.arguments === 'string'
+            || (call.function?.arguments && typeof call.function.arguments === 'object' && !Array.isArray(call.function.arguments))));
+        if (completion.error || completion.choices?.length !== 1 || (!hasContent && !hasToolCalls)) throw new Error('No valid upstream answer');
       } catch {
         if (!notedFailure) noteUpstream(body.model, 502, '');
         return failure(502, 'Upstream failed or returned an incomplete answer; nothing was charged', requestId);
@@ -350,7 +367,8 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
       noteUpstream(body.model, 200, JSON.stringify(completion), previousSeq);
       const token = randomBytes(24).toString('hex');
       insertInvoice.run(token, hash(token), requestId, requestHash, keyHash, body.model, JSON.stringify(completion), JSON.stringify(usage), atomic.toString(), 'quoted', Date.now() + QUOTE_TTL_MS);
-      return challenge(base, body.model, atomic.toString(), token);
+      if (l402) await l402.issueFor({ base, model: body.model, atomic: atomic.toString(), usage, completion, requestId, requestHash, keyHash, x402Token: token });
+      return withL402Challenge(await challenge(base, body.model, atomic.toString(), token), token);
     } finally {
       generating--;
       if (pendingKey) pendingKeys.delete(pendingKey);
@@ -373,6 +391,9 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     const tokenHash = hash(token);
     const row = byToken.get(tokenHash);
     if (!row || row.request_hash !== requestHash) return failure(402, 'invalid_invoice');
+    const lightningTwin = l402AnswerState?.get(tokenHash)?.state;
+    if (lightningTwin === 'completed') return failure(409, 'This answer was already delivered over Lightning; do not pay again', row.request_id);
+    if (lightningTwin === 'settlement_unknown') return failure(503, 'The Lightning settlement for this answer is uncertain; do not pay again', row.request_id);
     const knownNonce = nonceOf(payment) ? byNonce.get(nonceOf(payment)) : undefined;
     if (row.state === 'completed' && row.receipt) {
       if ((keyHash && row.key_hash === keyHash) || (knownNonce?.state === 'completed' && knownNonce.invoice_hash === tokenHash)) return success(row, true);
@@ -402,6 +423,11 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     // claim the nonce afterwards, including when two different nonces race.
     db.exec('BEGIN IMMEDIATE');
     try {
+      const racedLightning = l402AnswerState?.get(tokenHash)?.state;
+      if (racedLightning && racedLightning !== 'quoted') {
+        db.exec('ROLLBACK');
+        return failure(racedLightning === 'settlement_unknown' ? 503 : 409, 'This answer is already settling or was delivered over Lightning; do not pay again', row.request_id);
+      }
       if (!claimInvoice.run(token, Date.now()).changes || !reserveNonce.run(nonce, tokenHash, row.request_id).changes) {
         db.exec('ROLLBACK');
         const raced = byNonce.get(nonce);
@@ -445,7 +471,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     return success(byToken.get(tokenHash), false);
   }
 
-  async function executePaid({ body: input, paymentHeader, resourceUrl = endpoint, idempotencyKey, generate, allowGeneration = true }) {
+  async function executePaid({ body: input, paymentHeader, authorization, resourceUrl = endpoint, idempotencyKey, generate, allowGeneration = true }) {
     let body;
     try {
       // Only the internal GPU service supplies this callback. HTTP/MCP input cannot select it.
@@ -456,6 +482,10 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     } catch (error) { return failure(400, error.message); }
     const requestHash = hash(JSON.stringify(body));
     const keyHash = idempotencyKey ? hash(idempotencyKey) : null;
+    if (authorization !== undefined) {
+      if (!l402) return failure(402, 'Lightning payments are not enabled');
+      return l402.settlePaid(authorization, requestHash, keyHash);
+    }
     return paymentHeader ? settlePaid(paymentHeader, requestHash, keyHash) : prepareUnpaid(body, requestHash, resourceUrl, keyHash, generate, allowGeneration);
   }
 
@@ -595,13 +625,13 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   app.use('/mcp/expert', express.json({ limit: '256kb', strict: true }));
   mountPublicModelTests(app, { db, models, displayModels: { ...models, data: [...models.data, ...buildFreeCatalog(openrouterFree).data] }, health, routeForModel, adaptiveThinking, answerable, origin: publicUrl.origin });
   app.use(express.json({ limit: '100mb', strict: true }));
-  app.get('/healthz', (_req, res) => res.json({ status: 'ok', version: APP_VERSION, built_at: process.env.BUILT_AT || null, built_by: process.env.BUILT_BY || null, revision, network: BASE_NETWORK, mode: POSTPRICED_MODE, ...(orbsContract ? { orbs: true } : {}) }));
+  app.get('/healthz', (_req, res) => res.json({ status: 'ok', version: APP_VERSION, built_at: process.env.BUILT_AT || null, built_by: process.env.BUILT_BY || null, revision, network: BASE_NETWORK, mode: POSTPRICED_MODE, rails: l402 ? ['x402', 'l402'] : ['x402'], ...(orbsContract ? { orbs: true } : {}) }));
   app.get('/v1/models', (_req, res) => res.json(servableModels()));
   app.post(PATH, async (req, res) => {
-    const result = await executePaid({ body: req.body, paymentHeader: req.get('PAYMENT-SIGNATURE'), idempotencyKey: req.get('Idempotency-Key') });
+    const result = await executePaid({ body: req.body, paymentHeader: req.get('PAYMENT-SIGNATURE'), authorization: /^(?:L402|Payment)(?:\s|$)/i.test(req.get('Authorization') || '') ? req.get('Authorization') : undefined, idempotencyKey: req.get('Idempotency-Key') });
     res.status(result.status).set(result.headers).send(result.body);
   });
-  const core = { probeDue, app, db, version: APP_VERSION, executePaid, askExpert, authorizeExpert, askAbliterated, gpuStatus, authorizeGpuOwner, gpuStart: abliterated?.arm, gpuStop: abliterated?.stop, getPaymentRequired, estimateQuote, models, availableModels: () => buildCatalog(health.servable(pricedModels)), mcpEndpoint, modelIds: pricedModels, pricing: { ...TARIFF }, tariffs: modelTariffMap(pricedModels), health, limits, paymentMode: POSTPRICED_MODE, network: BASE_NETWORK, asset: BASE_USDC, facilitatorUrl, orbs: orbsContract };
+  const core = { probeDue, app, db, l402, version: APP_VERSION, executePaid, askExpert, authorizeExpert, askAbliterated, gpuStatus, authorizeGpuOwner, gpuStart: abliterated?.arm, gpuStop: abliterated?.stop, getPaymentRequired, estimateQuote, models, availableModels: () => buildCatalog(health.servable(pricedModels)), mcpEndpoint, modelIds: pricedModels, pricing: { ...TARIFF }, tariffs: modelTariffMap(pricedModels), health, limits, paymentMode: POSTPRICED_MODE, network: BASE_NETWORK, asset: BASE_USDC, facilitatorUrl, orbs: orbsContract };
   mountMcp(app, core);
   // The internal credit-health endpoint is only mounted with a bearer, and never on
   // the payment path: it answers no 402, journals nothing and settles nothing.
