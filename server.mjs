@@ -419,7 +419,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     l402 = { issuer, priceProvider: issuerModule.priceProvider, minSats: config.l402MinSats ?? 1 };
   }
   const { app } = await createApp({ ...config, orbs, l402, upstreamKey: process.env.UPSTREAM_KEY, dbPath: process.env.DB_PATH || '.state/payments.sqlite', revision: process.env.BUILD_SHA || 'development', internalBearer: process.env.INTERNAL_BEARER, expertBearer: process.env.EXPERT_BEARER, probeTimeoutMs: Number(process.env.PROBE_TIMEOUT_MS || 60000), openrouterKey: process.env.OPENROUTER_KEY, kimiKey: process.env.KIMI_API_KEY, abliteratedKey: process.env.ABLITERATED_API_KEY, openrouterFreeModelIds: config.openrouterFreeModelIds, abliteratedModelIds: config.abliteratedModelIds, thinkingConsumingModelIds: config.thinkingConsumingModelIds, answerableModelIds: config.answerableModelIds });
-  const server = app.listen(port, '127.0.0.1', () => console.log(JSON.stringify({ listening: `127.0.0.1:${port}`, network: config.network, paymentMode: config.paymentMode ?? 'legacy-exact-or-upto', lightning: !!l402 })));
+  const host = process.env.HOST || '127.0.0.1';
+  const server = app.listen(port, host, () => console.log(JSON.stringify({ listening: `${host}:${port}`, network: config.network, paymentMode: config.paymentMode ?? 'legacy-exact-or-upto', lightning: !!l402 })));
   server.requestTimeout = 200000;
   server.headersTimeout = 10000;
 }
