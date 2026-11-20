@@ -1,6 +1,6 @@
 # Router inventory and migration gate — updated 2026-11-20
 
-Inventory and integration are read-only/local. **No production container, DNS record, proxy, database, or service has been changed.** The old host remains production and rollback.
+Initial inventory was read-only/local. **Partial cutover is now live:** `router.nuri.com` resolves to the new host and serves HTTPS revision `24f04a03db5686345805d7233356633293063eab`. The authoritative Porkbun A record for `router.paymentrequired.com` still points to old production, which remains intact for rollback.
 
 ## Verified production
 
@@ -34,9 +34,9 @@ Worktree `/Users/eminmahrt/Developer/router-migration-20261120`, branch `feat/pr
 - `d7b73c2` preserves non-stream payments and reconciles the live catalog; `296bc92` makes the listen host configurable; `24f04a0` connects prepaid streaming to the live Nuri issuer. The private router image reports revision `24f04a03db5686345805d7233356633293063eab`.
 - Full local suite at `24f04a0`: **307 passed, 0 failed**. `git diff --check` passed; `npm audit` reported zero vulnerabilities.
 - New-host `cliproxyapi` and `llm-x402-direct-prepaid` are running in one private network namespace. Only router port 8404 is published, on host loopback; CPA 8317 has no public or host port. Containers have read-only root filesystems, dropped capabilities and `no-new-privileges`. CPA uses the exact old binary (version 8.0.38, matching SHA-256) and copied current credentials; secret values were not printed or stored locally.
-- The router uses a **fresh private test database**, not production payment state. Background credit probes are temporarily disabled to avoid duplicate provider traffic. The old host and public DNS remain unchanged.
+- A consistent online SQLite backup was taken without stopping old production. Its SHA-256 matched after transfer, `PRAGMA integrity_check` returned `ok`, and the row counts matched inventory (11 L402 invoices, 41 post-priced invoices, 4 gateway-chat nonces). The new router now uses this snapshot; the previous fresh test DB is retained separately on the new host. The temporary remote snapshot was deleted.
 - Private verification passed: CPA authenticated catalog (47 models), healthy paid DeepSeek probe, healthy free NVIDIA probe, x402 + L402 + MPP prepaid challenges, distinct host-bound credit URLs for both router names, and real free SSE through nginx (7 chunks plus `[DONE]`). No real prepaid purchase/settlement has been made yet.
-- nginx has an HTTP-only staging site for both names with `proxy_buffering off`, HTTP/1.1 and 240-second read/send timeouts. TLS certificates, final production DB restore, normal probe scheduling and public cutover remain pending.
+- nginx uses `proxy_buffering off`, HTTP/1.1 and 240-second read/send timeouts. A Let's Encrypt certificate for `router.nuri.com` is installed and public HTTPS health, the payment challenge, and host-bound resource were verified. Normal 60-second credit probes are restored; the public health-filtered catalog currently exposes 13 models. TLS and public cutover for `router.paymentrequired.com` remain blocked on its authoritative A record.
 
 ## Old-host deletion is blocked
 
@@ -48,7 +48,7 @@ The newest backup found under the old backup tree was dated 2026-09-29 and is in
 
 1. Finish local payment/recovery, replay, concurrency, disconnect, SSE, free-route, MCP, orb, and configured-model verification. Design and test the private upstream topology; do not expose upstream/admin ports.
 2. Build an isolated container on `.135.119`; inject existing secrets without logging values; bind router to loopback 8404. Configure nginx with `proxy_buffering off`, HTTP/1.1, suitable read timeouts, and TLS for both router names.
-3. Test privately before public cutover. Obtain explicit approval for the paid-traffic freeze, final consistent DB copy, and DNS changes. Then switch both router A records and verify purchases, actual-usage debit, remainder reuse, L402/pi402 SSE, x402 host binding, non-stream payment recovery, free routes, MCP, and orbs.
+3. Test privately before public cutover. The user explicitly rejected a paid-traffic freeze for these POC tools and approved direct cutover; use a consistent online SQLite snapshot. Switch both router A records and verify purchases, actual-usage debit, remainder reuse, L402/pi402 SSE, x402 host binding, non-stream payment recovery, free routes, MCP, and orbs.
 4. Keep the old host intact through an agreed observation period. Inventory every service and obtain separate explicit approval before deleting router rollback containers or unrelated Hermes/Abliterated/CLIProxyAPI/other-router services.
 
 Historical runbooks and embedded revision/config hashes are not live evidence. Do not execute an old deployment runbook without reconciling it with this inventory.
