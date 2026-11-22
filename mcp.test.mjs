@@ -415,3 +415,19 @@ test('MCP reports an unmetered answer as an informative error with no new paymen
   assert.equal(result._meta, undefined);
   assert.deepEqual(h.counters, { settlement: 0, verification: 1, inference: 1 }, 'an unmetered answer is never charged');
 });
+
+test('MCP accepts trailing slash /mcp/ and forwards thinking/reasoning controls', async t => {
+  const h = await harness(t, { network: 'eip155:8453', modelIds: [MODEL] });
+  const res = await fetch(`${h.url}/mcp/`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+  });
+  assert.equal(res.status, 200);
+  const tools = (await res.json()).result.tools;
+  const chatTool = tools.find(tool => tool.name === 'chat');
+  assert.ok(chatTool.inputSchema.properties.reasoning_effort);
+  assert.ok(chatTool.inputSchema.properties.reasoning);
+  assert.ok(chatTool.inputSchema.properties.thinking);
+  assert.ok(chatTool.inputSchema.properties.max_completion_tokens);
+});

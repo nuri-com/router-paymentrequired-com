@@ -118,6 +118,12 @@ export function createMcpServer(core, { expertOnly = false, tokenAccess = false,
       content: z.string().min(1),
     }).strict()).min(1),
     max_tokens: z.number().int().min(1).optional(),
+    max_completion_tokens: z.number().int().min(1).optional(),
+    reasoning_effort: z.enum(['minimal', 'low', 'medium', 'high', 'max', 'xhigh']).optional(),
+    reasoning: z.object({ effort: z.enum(['minimal', 'low', 'medium', 'high', 'max', 'xhigh']).optional(), max_tokens: z.number().int().min(1).optional(), exclude: z.boolean().optional() }).strict().optional(),
+    thinking: z.object({ type: z.enum(['enabled', 'disabled', 'adaptive']), budget_tokens: z.number().int().min(1).optional() }).strict().optional(),
+    temperature: z.number().min(0).max(2).optional(),
+    top_p: z.number().min(0).max(1).optional(),
     request_id: z.string().regex(IDEMPOTENCY_KEY).optional(),
   }).strict();
 
@@ -163,7 +169,16 @@ export function createMcpServer(core, { expertOnly = false, tokenAccess = false,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   }, async (args, extra) => {
     const model = args.model ?? priced.id;
-    const body = { model, messages: args.messages, stream: false, ...(args.max_tokens === undefined ? {} : { max_tokens: args.max_tokens }) };
+    const body = {
+      model, messages: args.messages, stream: false,
+      ...(args.max_tokens === undefined ? {} : { max_tokens: args.max_tokens }),
+      ...(args.max_completion_tokens === undefined ? {} : { max_completion_tokens: args.max_completion_tokens }),
+      ...(args.reasoning_effort === undefined ? {} : { reasoning_effort: args.reasoning_effort }),
+      ...(args.reasoning === undefined ? {} : { reasoning: args.reasoning }),
+      ...(args.thinking === undefined ? {} : { thinking: args.thinking }),
+      ...(args.temperature === undefined ? {} : { temperature: args.temperature }),
+      ...(args.top_p === undefined ? {} : { top_p: args.top_p }),
+    };
     const payment = extractPaymentFromMeta(extra);
     const lightningAuthorization = extra?._meta?.['l402/authorization'];
     // Always delegate to the shared core. With no payment it returns the native
@@ -243,7 +258,7 @@ export function mountMcp(app, core) {
     const ownerAccess = !!core.authorizeGpuOwner?.(readBearerToken(req));
     const tokenAccess = ownerAccess || !!core.authorizeExpert?.(readBearerToken(req));
     if ((core.askExpert || core.askAbliterated) && req.get('Authorization') && !tokenAccess) return res.status(401).json({ error: 'Invalid access token; no paid fallback' });
-    const server = createMcpServer(core, { expertOnly: req.path === '/mcp/expert', tokenAccess, ownerAccess });
+    const server = createMcpServer(core, { expertOnly: req.path === '/mcp/expert' || req.path === '/mcp/expert/', tokenAccess, ownerAccess });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on('close', () => {
       transport.close().catch(() => {});
@@ -258,11 +273,11 @@ export function mountMcp(app, core) {
     }
   };
   if (core.askExpert) {
-    app.post('/mcp/expert', handler);
-    app.all('/mcp/expert', (_req, res) => res.status(405).set('Allow', 'POST').json({ error: 'MCP accepts POST only' }));
+    app.post(['/mcp/expert', '/mcp/expert/'], handler);
+    app.all(['/mcp/expert', '/mcp/expert/'], (_req, res) => res.status(405).set('Allow', 'POST').json({ error: 'MCP accepts POST only' }));
   }
-  app.post(MCP_PATH, handler);
-  app.all(MCP_PATH, (_req, res) => res.status(405).set('Allow', 'POST').json({ jsonrpc: '2.0', error: { code: -32600, message: 'MCP streamable HTTP endpoint accepts POST only' }, id: null }));
+  app.post([MCP_PATH, `${MCP_PATH}/`], handler);
+  app.all([MCP_PATH, `${MCP_PATH}/`], (_req, res) => res.status(405).set('Allow', 'POST').json({ jsonrpc: '2.0', error: { code: -32600, message: 'MCP streamable HTTP endpoint accepts POST only' }, id: null }));
   return app;
 }
 

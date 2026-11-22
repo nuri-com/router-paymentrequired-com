@@ -89,3 +89,25 @@ test('missing usage and incomplete streams debit nothing and release the credit'
   const response = await completion(f.base); const text = await response.text(); assert.match(text, /incomplete/); assert.match(text, /charged_usdc":"0/);
   assert.equal(f.db.prepare('SELECT balance_atomic FROM prepaid_accounts').get().balance_atomic, '1000000'); assert.equal(f.db.prepare('SELECT state FROM prepaid_accounts').get().state, 'ready');
 });
+
+test('prepaid credits clamp max_tokens to model cap, honor max_completion_tokens, and support stream:false', async t => {
+  const seen = [];
+  const f = await fixture({
+    fetchImpl: async (_url, options) => {
+      const sent = JSON.parse(options.body);
+      seen.push(sent);
+      if (sent.stream) return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5}}\n\ndata: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+      return new Response(JSON.stringify({ id: 'cmpl-1', choices: [{ message: { role: 'assistant', content: 'json-ok' } }], usage: { prompt_tokens: 100, completion_tokens: 20 } }), { headers: { 'Content-Type': 'application/json' } });
+    },
+  });
+  t.after(f.close); credit(f.db);
+  const s1 = await completion(f.base); assert.equal(s1.status, 200); await s1.text();
+  assert.equal(seen[0].max_tokens, 65536, 'default max_tokens clamps to model max output instead of 332k');
+  const s2 = await fetch(`${f.base}/v1/chat/completions`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` }, body: JSON.stringify({ model: 'TEST-MODEL', messages: [{ role: 'user', content: 'hi' }], max_completion_tokens: 512, stream: false }) });
+  assert.equal(s2.status, 200);
+  assert.equal(seen[1].model, 'test-model');
+  assert.equal(seen[1].max_tokens, 512);
+  assert.equal(seen[1].max_completion_tokens, undefined);
+  assert.equal((await s2.json()).choices[0].message.content, 'json-ok');
+  assert.ok(Number(s2.headers.get('x-credit-charged-usdc')) > 0);
+});

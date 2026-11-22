@@ -149,12 +149,15 @@ export async function probeModel({ model, upstreamUrl, upstreamKey, timeoutMs = 
   //     plus a budget that can still emit content is used;
   // (c) everything else gets the classic 1-token shape.
   const isAnswerable = answerable instanceof Set && answerable.has(String(model).toLowerCase());
+  const isThinkingConsuming = thinkingConsuming instanceof Set && thinkingConsuming.has(String(model).toLowerCase());
 
   const probeBody = isAnswerable
     ? { model, messages: [{ role: 'user', content: 'credit probe' }], max_tokens: 64, thinking: { type: 'disabled' }, stream: false }
     : adaptiveThinking
       ? { model, messages: [{ role: 'user', content: 'credit probe' }], max_tokens: 16, output_config: { effort: 'low' }, stream: false }
-      : { model, messages: [{ role: 'user', content: 'credit probe' }], max_tokens: 1, reasoning_effort: 'low', stream: false };
+      : isThinkingConsuming
+        ? { model, messages: [{ role: 'user', content: 'credit probe' }], max_tokens: 64, reasoning_effort: 'low', stream: false }
+        : { model, messages: [{ role: 'user', content: 'credit probe' }], max_tokens: 1, reasoning_effort: 'low', stream: false };
   if (replyCheck) {
     probeBody.messages = [{ role: 'user', content: 'Reply with exactly OK.' }];
     probeBody.max_tokens = 64;

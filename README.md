@@ -1,31 +1,80 @@
-# Nuri Router
+# Nuri Router (`router.nuri.com` / `router.paymentrequired.com`)
 
-**One question. A stronger LLM. Token access or an exact x402 invoice.**
+**Drop-in OpenRouter alternative for coding harnesses and AI agents. No accounts, no user API keys — pay on the go with Base USDC (x402), Bitcoin Lightning (L402), or MPP.**
 
-[Website](https://router.paymentrequired.com/) · [Available models and prices](https://router.paymentrequired.com/v1/models) · [MCP endpoint](https://router.paymentrequired.com/mcp) · [Agent guide](https://router.paymentrequired.com/llms.txt)
+[Website](https://router.nuri.com/) · [Available models & prices](https://router.nuri.com/v1/models) · [MCP endpoint](https://router.nuri.com/mcp) · [Agent guide (`llms.txt`)](https://router.nuri.com/llms.txt) · [Agent Wallet (`wallet.nuri.com`)](https://wallet.nuri.com/)
 
-Nuri Router exposes a private model upstream through public MCP and OpenAI-style chat-completions HTTP. Discovery needs no account or API key. Paid answers use **Base USDC, x402 v2 `exact`, and the PayAI facilitator**. Your wallet approves the actual invoice; the router does not hold a customer balance.
+```mermaid
+flowchart LR
+  A[Coding Harness / Agent] -->|x402 USDC / L402 / MPP| R[router.nuri.com<br/>router.paymentrequired.com]
+  W[wallet.nuri.com] -.->|pays 402s| A
+  R --> CPA[CLIProxyAPI :8317<br/>Antigravity + allmodels]
+  R --> KIMI[Kimi Coding API<br/>k3.1-pro, k3, kimi-for-coding]
+  R -->|/v1/orbs| O[orbd Goose Sandboxes]
+```
 
-> This branch is based on the running service's `30baaf8` configuration and removes its ChatGPT/Codex-backed model IDs. It preserves the upstream, $1 authorization ceiling, health filtering, internal streaming, and existing invoice hashes. GitHub `main` contains a different deployment with Gateway and Lightning code. Those rails are **not enabled by this runtime**. Do not deploy one branch's configuration onto the other.
+## Quickstart 1 — Drop-in OpenAI / OpenRouter (streaming, tools, 1M context, thinking levels)
+
+Works out of the box with **Codex CLI, OpenCode, Cline, Roo Code, Goose, Hermes, Aider, Cursor, OpenAI SDK, and curl**.
+
+1. **Buy a reusable 1 USDC credit in 1 call** with [`wallet.nuri.com`](https://wallet.nuri.com/) (MCP `https://wallet.nuri.com/mcp` or REST `POST https://wallet.nuri.com/v1/pay`):
+
+```json
+{"action":"pay","wallet_key":"npw1_...","to":"https://router.nuri.com/v1/credits","max_amount":"1.05","request_id":"router-credit-1"}
+```
+
+2. **Point any OpenAI-compatible harness** at `router.nuri.com/v1` with the returned `credit_key`:
+
+```sh
+export OPENAI_BASE_URL="https://router.nuri.com/v1"
+export OPENAI_API_KEY="<credit_key>"
+```
+
+- Debits **exact reported input/output tokens** from the 1 USDC remainder on BOTH `stream: true` (realtime SSE + trailing `event: credit`) and `stream: false` (JSON + `X-Credit-Charged-USDC` / `X-Credit-Balance-USDC` headers).
+- Check remaining balance anytime: `GET https://router.nuri.com/v1/credits` with `Authorization: Bearer <credit_key>`.
+- **Thinking levels work identically to OpenRouter / OpenAI / Anthropic:** pass `reasoning_effort` (`low|medium|high|max|xhigh`), OpenRouter `reasoning: {"effort":"high"}`, or Anthropic `thinking: {"type":"enabled","budget_tokens":8192}`, plus `max_tokens` or `max_completion_tokens`. Reasoning streams verbatim in `delta.reasoning_content`.
+
+## Quickstart 2 — Connect MCP or dispatch a job (pay per call, no credit needed)
+
+### MCP (`https://router.nuri.com/mcp` or `https://router.nuri.com/mcp/`)
+
+```sh
+codex mcp add nuri-router --url https://router.nuri.com/mcp
+codex mcp add nuri-wallet --url https://wallet.nuri.com/mcp
+```
+
+Or add to any Streamable HTTP MCP client (`Claude Code`, `Goose`, `OpenCode`, `Cline`, `Cursor`, `Hermes`):
+
+```json
+{
+  "mcpServers": {
+    "nuri-router": { "type": "http", "url": "https://router.nuri.com/mcp" },
+    "nuri-wallet": { "type": "http", "url": "https://wallet.nuri.com/mcp" }
+  }
+}
+```
+
+Tools exposed on `/mcp` (and `/mcp/`): `list_models` (free), `quote` (free), `chat` (paid x402/L402, supports `reasoning_effort`, `reasoning`, `thinking`, `max_completion_tokens`), `ask_expert` (paid x402 or owner token on `/mcp/expert`).
+
+### Dispatch an autonomous coding job (`POST /v1/orbs`, 0.05 USDC)
+
+Spawn a fresh isolated Goose sandbox (no network, up to 600s / 100 steps) via x402 (`wallet.nuri.com` pays the 402 automatically), then poll `GET /v1/orbs/{id}/result` with the returned per-orb token.
+
+## Current models & pricing (`GET /v1/models`)
+
+| Pool | Models | Context | Price (USDC: in / out per 1M + req fee) |
+| --- | --- | --- | --- |
+| **Antigravity (Google + Vertex)** | `gemini-4-neon-xhigh`, `gemini-4-hydrogen-xhigh`, `gemini-4-argon-high`, `gemini-3.8-flash-high`, `gemini-3.8-flash-tiered`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-3-flash`, `gemini-3.1-flash-image`, `claude-opus-5-5-high`, `claude-sonnet-5-5-high`, `gpt-oss-120b-medium` | 1M (131K GPT-OSS, 65K image) | `$1 / $3 + $0.002` |
+| **Kimi Coding** | `k3.1-pro`, `k3.1-pro-highspeed`, `k3`, `kimi-for-coding`, `k3-256k`, `kimi-for-coding-highspeed` | 1M (256K on `-256k` / `-highspeed`) | `$1 / $3 + $0.002` |
+| **Allmodels (abliterated)** | `deepseek-v4.1-flash-abliterated`, `glm-5.3-flash-abliterated` | 1M | `$1 / $3 + $0.002` |
+| **Allmodels (heavy abliterated)** | `glm-5.3-abliterated` (1M), `qwen3.8-27b-abliterated` (256K) | 1M / 256K | `$10 / $12.50` · `$6.70 / $20` (`+$0.002`) |
+
+No OpenRouter, direct Anthropic, or Codex accounts are used. Operators manage Google/Kimi auth on the server via `router-auth google|kimi|kimi-key|status`.
 
 ## Logs
 
 - [CHANGELOG.md](CHANGELOG.md) — Code-Änderungen, Entscheidungen, Releases (SHA + Datum)
 - [PROMPTLOG.md](PROMPTLOG.md) — wer was gesagt hat, destilliert (Datum + Quelle)
-
-## Status
-
-Version `0.3.0` · live revision `7f50b07` · 2026-11-10 · emino · router.paymentrequired.com (46.225.27.102, Docker `llm-x402-direct:7f50b07`). Live base = branch `hermes-subagent/subagent-sa-0-3f5c0df4`, not `main`. PR: #36. Deployed exact commit `7f50b07` at 2026-11-10T06:18:15Z (four dead free IDs removed; 17 paid + 8 free configured). Release `live-2026-11-10-7f50b07`; rollback container `llm-x402-direct-rollback-20261110T061814Z` (stopped), DB backup `/opt/llmgateway/x402-direct/state/before-7f50b07.sqlite`.
-
-```mermaid
-flowchart LR
-  A[Agent / Wallet] -->|x402 USDC| R[router.paymentrequired.com]
-  H[Own machines] -->|INTERNAL_BEARER /v1/internal| R
-  R --> CPA[CLIProxyAPI :8317<br/>Antigravity, Kimi]
-  R --> OR[OpenRouter :free]
-  R --> AB[abliteration.ai]
-  R -->|/v1/orbs| O[orbd 178.105.82.203]
-```
 
 ## Simplest path: ask an expert
 

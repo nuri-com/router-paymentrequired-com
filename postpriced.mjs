@@ -54,36 +54,45 @@ const INVOICE_TOKEN = /^[0-9a-f]{48}$/;
 // drift apart. `built_at`/`built_by` come from the deploy env (see Dockerfile/run).
 const APP_VERSION = (() => { try { return JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version || 'unknown'; } catch { return 'unknown'; } })();
 // Context windows per model id, surfaced on /v1/models so OpenAI-compatible clients
-// (Hermes) stop probing-down to a fallback that is too small for long conversations.
-// Confirmed by the authenticated Kimi Coding /v1/models catalog.
-const KIMI_CONTEXT = { 'k3.1-pro': 1048576, 'k3.1-pro-highspeed': 1048576, 'kimi-for-coding': 1048576, 'kimi-for-coding-highspeed': 262144 };
+// (Hermes, Goose, Cline, OpenCode) use full context instead of small fallbacks.
+// Confirmed by the authenticated Kimi Coding /v1/models catalog and CPA upstream metadata.
+const KIMI_CONTEXT = { 'k3.1-pro': 1048576, 'k3.1-pro-highspeed': 1048576, 'k3': 1048576, 'k3-256k': 262144, 'kimi-for-coding': 1048576, 'kimi-for-coding-highspeed': 262144 };
 const ABLITERATED_CONTEXT = { 'abliterated-model-large-v2': 1000000, 'abliterated-model-large': 1000000, 'abliterated-model': 1000000 };
 const MODEL_CONTEXT = {
   ...KIMI_CONTEXT,
   ...ABLITERATED_CONTEXT,
-  // No Claude entries: the four Claude IDs are retired from the catalog (see the
-  // "Retired upstreams" note in README). Their 1M context entries would otherwise be
-  // dead configuration for models nobody can select any more.
-  'gemini-3.5-flash-lite': 1048576, 'gemini-3.8-flash-high': 1048576, 'gemini-4-argon-high': 1048576,
-  'gemini-4-neon-xhigh': 1048576,
+  // Antigravity subscription pool (Google Gemini + Antigravity-hosted Vertex/OSS models).
+  'gemini-3-flash': 1048576, 'gemini-3.1-flash-lite': 1048576, 'gemini-3.1-flash-image': 65536,
+  'gemini-3.5-flash-lite': 1048576, 'gemini-3.8-flash-high': 1048576, 'gemini-3.8-flash-tiered': 1048576,
+  'gemini-4-argon-high': 1048576, 'gemini-4-hydrogen-xhigh': 1048576, 'gemini-4-neon-xhigh': 1048576,
+  'claude-opus-5-5-high': 1048576, 'claude-sonnet-5-5-high': 1048576, 'gpt-oss-120b-medium': 131072,
   'muse-wonder-1.0': 1048576, 'muse-wonder-1.0-contributor': 1048576,
-  // allmodels.io via CPA, pinned to the hopper/experiential providers (cliproxyapi payload override).
+  // allmodels.io via CPA, pinned to explicit providers (cliproxyapi payload override).
   'deepseek-v4.1-flash-abliterated': 1048576,
-  // allmodels.io abliterated models, also via CPA with an explicit provider order
-  // (cliproxyapi payload override): glm-5.3-abliterated abliteration>experiential>refuseless,
-  // glm-5.3-flash-abliterated experiential>refuseless, qwen3.8-27b-abliterated audn only.
-  // Context windows are the provider-reported values from the live probe.
   'glm-5.3-abliterated': 1048576, 'glm-5.3-flash-abliterated': 1048576, 'qwen3.8-27b-abliterated': 262144,
   'abliterated-model-large-v2': 1000000,
 };
+const MODEL_MAX_OUTPUT = {
+  'gemini-3.1-flash-image': 8192,
+  'gpt-oss-120b-medium': 32768,
+  'qwen3.8-27b-abliterated': 32768,
+  'claude-opus-5-5-high': 64000,
+  'claude-sonnet-5-5-high': 64000,
+};
+const maxOutputForModel = id => MODEL_MAX_OUTPUT[id] ?? 65536;
+const formatPerToken = atomicPerMillion => {
+  const s = BigInt(atomicPerMillion).toString().padStart(13, '0');
+  const whole = s.slice(0, -12), frac = s.slice(-12).replace(/0+$/, '');
+  return frac ? `${whole}.${frac}` : whole;
+};
+const SUPPORTED_PARAMETERS = Object.freeze(['messages', 'stream', 'stream_options', 'max_tokens', 'max_completion_tokens', 'temperature', 'top_p', 'stop', 'tools', 'tool_choice', 'response_format', 'reasoning_effort', 'reasoning', 'thinking']);
 // OpenRouter free models (served through the free internal path, never the paid path).
-// Context windows come from OpenRouter's live /models catalog (read on 2026-09-18).
 const FREE_MODEL_CONTEXT = {
 
 };
 const sameAddress = (a, b) => typeof a === 'string' && b !== undefined && a.toLowerCase() === b.toLowerCase();
 const hash = value => createHash('sha256').update(value).digest('hex');
-const limits = { requestBytes: null, outputTokens: null, messages: null, streaming: 'buffered JSON (paid path), realtime SSE (free path)' };
+const limits = { requestBytes: null, outputTokens: null, messages: null, streaming: 'prepaid realtime SSE (x402/L402/MPP), buffered JSON (post-priced)' };
 
 
 // NOTE: reasoning models (e.g. Atria) stream their internal chain-of-thought in
@@ -152,17 +161,30 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   const answerable = new Set(((answerableModelIds ?? []).length ? normalizeModelIds(answerableModelIds) : []).map(id => id.toLowerCase()));
   const withDefaultThinkingControls = body => {
     if (!body || typeof body !== 'object') return body;
-    if (kimiModels.includes(body.model)) {
+    let prepared = body;
+    // OpenAI / OpenRouter parity: normalize max_completion_tokens and reasoning.effort
+    // so every coding harness controls thinking levels identically across providers.
+    if (prepared.max_tokens == null && Number.isInteger(prepared.max_completion_tokens) && prepared.max_completion_tokens > 0) {
+      const { max_completion_tokens, ...rest } = prepared;
+      prepared = { ...rest, max_tokens: max_completion_tokens };
+    }
+    if (prepared.reasoning_effort == null && typeof prepared.reasoning?.effort === 'string' && prepared.reasoning.effort.length > 0) {
+      const { reasoning, ...rest } = prepared;
+      prepared = { ...rest, reasoning_effort: reasoning.effort };
+    }
+    if (kimiModels.includes(prepared.model)) {
       // Kimi models always spend part of the budget on reasoning (k3.1-pro cannot
-      // disable thinking at all), so a tiny max_tokens is burned on reasoning and
-      // returns empty content. Grant a budget that can still emit an answer.
-      const prepared = Number.isFinite(body.max_tokens) && body.max_tokens > 0 && body.max_tokens < 64 ? { ...body, max_tokens: 64 } : body;
-      if (prepared.reasoning_effort == null && prepared.thinking == null && prepared.output_config == null) return { ...prepared, reasoning_effort: 'low' };
+      // disable thinking at all). Only guard tiny max_tokens (<=64, e.g. probes) so
+      // real coding calls retain full native thinking depth unless the caller overrides it.
+      if (Number.isFinite(prepared.max_tokens) && prepared.max_tokens > 0 && prepared.max_tokens <= 64) {
+        if (prepared.max_tokens < 64) prepared = { ...prepared, max_tokens: 64 };
+        if (prepared.reasoning_effort == null && prepared.thinking == null && prepared.output_config == null) return { ...prepared, reasoning_effort: 'low' };
+      }
       return prepared;
     }
-    if (!adaptiveThinking.has(String(body.model ?? '').toLowerCase())) return body;
-    if (body.output_config != null || body.thinking != null || body.reasoning_effort != null) return body;
-    return { ...body, output_config: { effort: 'low' } };
+    if (!adaptiveThinking.has(String(prepared.model ?? '').toLowerCase())) return prepared;
+    if (prepared.output_config != null || prepared.thinking != null || prepared.reasoning_effort != null) return prepared;
+    return { ...prepared, output_config: { effort: 'low' } };
   };
   // Some upstreams (Xiaomi MiMo) spend a whole small max_tokens on reasoning and
   // return `finish_reason: length` with EMPTY content, which callers cannot use and
@@ -239,7 +261,9 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   const freeIds = new Set(openrouterFree);
   const PROBE_EVERY_MS = { paidOk: 4 * 60_000, paidFailed: 15 * 60_000, freeOk: 60 * 60_000, freeFailed: 60 * 60_000 };
   const FREE_STALE_MS = 75 * 60_000;
-  const health = createCreditHealthCatalog({ maxConcurrentProbes: 4, staleMsFor: model => freeIds.has(model) ? FREE_STALE_MS : undefined });
+  const creditProbeIntervalMs = Number(process.env.CREDIT_PROBE_INTERVAL_MS || 0);
+  const PAID_STALE_MS = Number.isFinite(creditProbeIntervalMs) && creditProbeIntervalMs > 300_000 ? creditProbeIntervalMs + 120_000 : undefined;
+  const health = createCreditHealthCatalog({ maxConcurrentProbes: 4, staleMsFor: model => freeIds.has(model) ? FREE_STALE_MS : PAID_STALE_MS });
   const probeDue = (model, now = Date.now()) => {
     const entry = health.get(model);
     if (!entry?.observed_at) return true;
@@ -264,14 +288,26 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   const getPaymentRequired = (url = endpoint, model = pricedModels[0]) => ({ ...estimateQuote(model), x402Version: 2, resource: { url, description: 'non-payable estimate; the exact invoice is returned after the answer is generated and metered', mimeType: 'application/json' }, accepts: [] });
   // Builds the /v1/models catalog for the given ids. Used both for the static full
   // list and the credit-filtered "servable" list.
-  const buildCatalog = ids => ({ object: 'list', pricing: { ...TARIFF }, tariffs: modelTariffMap(ids), data: ids.map(id => ({ id, object: 'model', context_length: MODEL_CONTEXT[id] || 128000, payment: {
-    protocol: 'x402-v2', scheme: 'exact', network: BASE_NETWORK, asset: BASE_USDC, assetTransferMethod: 'eip3009',
-    facilitator: facilitatorUrl, payTo: sellerAddress, billing: isBlockrun(id) ? 'upstream_receipt_plus_2_percent_exact_after_answer' : 'actual_tokens_exact_after_answer', unit: isBlockrun(id) ? 'upstream_receipt' : 'actual_tokens_and_request',
-    gatewayDepositRequired: false, restrictedPayer: false, restrictedTestnet: false, priceUSDC: tariffForModel(id).request_fee,
-    responseRecoveryHours: 24, pricing: { ...tariffForModel(id), ...(isBlockrun(id) ? { pricing_model: 'upstream_receipt_plus_margin', margin_percent: '2' } : {}) },
-    ...(l402Options ? { l402: { protocol: 'L402', scheme: 'bolt11', unit: 'sats', settleMode: l402Options.issuer.settleMode, inRollout: true, minSats: l402Options.minSats ?? 1, challenge: 'WWW-Authenticate: L402 macaroon="<token>", invoice="<bolt11>"', authorization: 'Authorization: L402 <token>:<preimage>' } } : {}),
-    prepaid_streaming: { enabled: !isBlockrun(id), realtime_sse: !isBlockrun(id), package_usdc: '1', rails: ['x402', ...(l402Options ? ['l402'] : [])], purchase_endpoint: new URL('../credits', endpoint).href, balance_endpoint: new URL('../credits', endpoint).href, credential: 'Authorization: Bearer <credit_key> or cached L402 credential', billing: 'actual_reported_usage_debited_from_reusable_remainder' },
-  }, limits })) });
+  const buildCatalog = ids => ({ object: 'list', pricing: { ...TARIFF }, tariffs: modelTariffMap(ids), data: ids.map(id => {
+    const contextLength = MODEL_CONTEXT[id] || 128000;
+    const maxCompletionTokens = maxOutputForModel(id);
+    const tariff = tariffForModel(id);
+    const rates = ratesForModel(id);
+    return {
+      id, object: 'model', context_length: contextLength, max_completion_tokens: maxCompletionTokens,
+      top_provider: { context_length: contextLength, max_completion_tokens: maxCompletionTokens, is_moderated: false },
+      pricing: { prompt: formatPerToken(rates.inputAtomicPerMillion), completion: formatPerToken(rates.outputAtomicPerMillion), request: tariff.request_fee },
+      supported_parameters: SUPPORTED_PARAMETERS,
+      payment: {
+        protocol: 'x402-v2', scheme: 'exact', network: BASE_NETWORK, asset: BASE_USDC, assetTransferMethod: 'eip3009',
+        facilitator: facilitatorUrl, payTo: sellerAddress, billing: isBlockrun(id) ? 'upstream_receipt_plus_2_percent_exact_after_answer' : 'actual_tokens_exact_after_answer', unit: isBlockrun(id) ? 'upstream_receipt' : 'actual_tokens_and_request',
+        gatewayDepositRequired: false, restrictedPayer: false, restrictedTestnet: false, priceUSDC: tariff.request_fee,
+        responseRecoveryHours: 24, pricing: { ...tariff, ...(isBlockrun(id) ? { pricing_model: 'upstream_receipt_plus_margin', margin_percent: '2' } : {}) },
+        ...(l402Options ? { l402: { protocol: 'L402', scheme: 'bolt11', unit: 'sats', settleMode: l402Options.issuer.settleMode, inRollout: true, minSats: l402Options.minSats ?? 1, challenge: 'WWW-Authenticate: L402 macaroon="<token>", invoice="<bolt11>"', authorization: 'Authorization: L402 <token>:<preimage>' } } : {}),
+        prepaid_streaming: { enabled: !isBlockrun(id), realtime_sse: !isBlockrun(id), package_usdc: '1', rails: ['x402', ...(l402Options ? ['l402'] : [])], purchase_endpoint: new URL('../credits', endpoint).href, balance_endpoint: new URL('../credits', endpoint).href, credential: 'Authorization: Bearer <credit_key> or cached L402 credential', billing: 'actual_reported_usage_debited_from_reusable_remainder' },
+      }, limits,
+    };
+  }) });
   // Full catalog (all configured models) plus the credit-filtered view (only models
   // that still have credit — what OpenRouter-style clients should actually see).
   // Free routes can also fail or exhaust quota; use the same availability filter.
@@ -376,7 +412,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
           completion = result.completion;
           blockrunCharge = result.chargeAtomic;
         } else {
-        const response = await fetch(route.upstreamUrl, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${route.upstreamKey}` }, body: JSON.stringify(withAnswerableBody({ ...body, stream: false })), redirect: 'error', signal: AbortSignal.timeout((body.model||"").startsWith("devin-") ? 900000 : 180000) });
+        const response = await fetch(route.upstreamUrl, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${route.upstreamKey}` }, body: JSON.stringify(withAnswerableBody({ ...body, stream: false })), redirect: 'error', signal: AbortSignal.timeout((body.model||"").startsWith("devin-") ? 900000 : 600000) });
         if (!response.ok) { const errText = await response.text().catch(() => ''); noteUpstream(body.model, response.status, errText); notedFailure = true; throw new Error('Upstream rejected'); }
         completion = JSON.parse(await response.text());
         }
@@ -618,7 +654,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${targetKey}` },
           body: JSON.stringify(routed),
           redirect: 'error',
-          signal: AbortSignal.timeout((routed.model||"").startsWith("devin-") ? 900000 : 180000),
+          signal: AbortSignal.timeout((routed.model||"").startsWith("devin-") ? 900000 : 600000),
         });
         // Live quota feedback fires on BOTH paths: a real non-2xx from the upstream
         // reclassifies the model immediately so it leaves /v1/models. Error bodies are
@@ -634,8 +670,9 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
           // Real streaming: pass the upstream SSE through unmodified (reasoning stays
           // in `delta.reasoning_content`, the answer stays in `delta.content`).
           res.status(response.status);
-          res.set('Content-Type', response.headers.get('content-type') || 'text/event-stream');
-          res.set('Cache-Control', 'no-store');
+          res.set('Content-Type', response.headers.get('content-type') || 'text/event-stream; charset=utf-8');
+          res.set('Cache-Control', 'no-cache, no-store');
+          res.set('X-Accel-Buffering', 'no');
           res.flushHeaders();
           const source = Readable.fromWeb(response.body);
           const observer = observeSseHealth({
@@ -668,7 +705,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   app.get('/v1/models', (_req, res) => res.json(servableModels()));
   const prepaidEndpoints = [endpoint, ...endpointAliases];
   for (const candidate of prepaidEndpoints) { const url = new URL(candidate); if (url.protocol !== 'https:' || url.pathname !== PATH || url.search || url.hash) throw new Error('Invalid prepaid public endpoint'); }
-  mountPrepaidStreaming({ app, db, facilitator, sellerAddress, endpoint, endpoints: prepaidEndpoints, modelIds: pricedModels.filter(id => !isBlockrun(id)), routeForModel, shapeBody: withAnswerableBody, noteUpstream, health, l402: l402Options });
+  mountPrepaidStreaming({ app, db, facilitator, sellerAddress, endpoint, endpoints: prepaidEndpoints, modelIds: pricedModels.filter(id => !isBlockrun(id)), routeForModel, shapeBody: withAnswerableBody, maxOutputFor: maxOutputForModel, noteUpstream, health, l402: l402Options });
   app.post(PATH, async (req, res) => {
     const result = await executePaid({ body: req.body, paymentHeader: req.get('PAYMENT-SIGNATURE'), authorization: /^(?:L402|Payment)(?:\s|$)/i.test(req.get('Authorization') || '') ? req.get('Authorization') : undefined, idempotencyKey: req.get('Idempotency-Key') });
     res.status(result.status).set(result.headers).send(result.body);
@@ -681,7 +718,6 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   // Background credit prober: keeps the catalog warm so /v1/models only ever lists
   // models that still have credit. Opt-in via CREDIT_PROBE_INTERVAL_MS (production);
   // off by default so tests and bare deployments never fire background upstream calls.
-  const creditProbeIntervalMs = Number(process.env.CREDIT_PROBE_INTERVAL_MS || 0);
   if (internalBearer != null && Number.isFinite(creditProbeIntervalMs) && creditProbeIntervalMs > 0) {
     const probeCtx = { routeForModel, timeoutMs: probeTimeoutMs, background: true, adaptiveThinking, thinkingConsuming, answerable };
     let warming = false;

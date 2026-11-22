@@ -18,7 +18,7 @@ const secretFor = (scheme, token, preimage = '') => sha256(`${scheme}:${token}:$
 const balance = row => ({ credit_id: row.id, balance_atomic: row.balance_atomic, balance_usdc: formatAtomic(row.balance_atomic) });
 
 /** Mount prepaid inference before the legacy post-priced route. */
-export function mountPrepaidStreaming({ app, db, facilitator, sellerAddress, endpoint, endpoints = [endpoint], modelIds, routeForModel, shapeBody, noteUpstream, health, l402 }) {
+export function mountPrepaidStreaming({ app, db, facilitator, sellerAddress, endpoint, endpoints = [endpoint], modelIds, routeForModel, shapeBody, maxOutputFor = () => 65536, noteUpstream, health, l402 }) {
   if (!isAddress(sellerAddress)) throw new Error('Valid seller required');
   const scheme = new ExactEvmScheme();
   const requirementsFor = async () => ({ scheme: 'exact', network: NETWORK, ...(await scheme.parsePrice('$1', NETWORK)), payTo: sellerAddress, maxTimeoutSeconds: 600, extra: { name: 'USD Coin', version: '2', assetTransferMethod: 'eip3009' } });
@@ -116,22 +116,30 @@ export function mountPrepaidStreaming({ app, db, facilitator, sellerAddress, end
     } catch (error) { db.exec('ROLLBACK'); db.prepare("UPDATE prepaid_x402 SET state='settlement_unknown' WHERE nonce=?").run(nonce); return failure(503, 'Payment settled; credit reconciliation required; do not pay again'); }
     return { ...failure(201, undefined, { ...balance({ id, balance_atomic: CREDIT_ATOMIC.toString() }), credit_key: secret, authorization: `Bearer ${secret}`, receipt }, { 'PAYMENT-RESPONSE': encodePaymentResponseHeader(receipt) }), account: { id, balance_atomic: CREDIT_ATOMIC.toString(), state: 'ready' } };
   }
-  async function stream(req, res, account) {
-    if (account.state !== 'ready') return res.status(409).json({ error: 'Another stream is using this credit; retry after it finishes' });
+  async function runPrepaid(req, res, account) {
+    if (account.state !== 'ready') return res.status(409).json({ error: 'Another request is using this credit; retry after it finishes' });
     const body = req.body;
-    if (!body.stream) return res.status(400).json({ error: 'Prepaid inference requires stream:true' });
-    const model = modelIds.find(id => id === body.model);
+    const wantStream = !!body?.stream;
+    const model = modelIds.find(id => id.toLowerCase() === String(body?.model ?? '').toLowerCase());
     if (!model || health?.servable && !health.servable([model]).length) return res.status(404).json({ error: 'Model unavailable' });
+    if (!Array.isArray(body?.messages) || body.messages.length < 1) return res.status(400).json({ error: 'Supply at least one message' });
+    const rawMax = body.max_completion_tokens ?? body.max_tokens;
+    if (rawMax !== undefined && (!Number.isInteger(rawMax) || rawMax < 1)) return res.status(400).json({ error: 'max_tokens must be a positive integer' });
     if (BigInt(account.balance_atomic) <= ratesForModel(model).feeAtomic) return res.status(402).json({ error: 'insufficient_credit', ...balance(account) });
-    // A credit serializes streams and reserves its full remainder. This prevents
-    // concurrent overdrafts. Cap output using a conservative UTF-8 input estimate.
+    // A credit serializes requests and reserves its full remainder. This prevents
+    // concurrent overdrafts. Cap output using a conservative UTF-8 input estimate
+    // and the model's own max completion token limit so upstreams never reject huge caps.
     const rates = ratesForModel(model);
     const estimatedInput = BigInt(Buffer.byteLength(JSON.stringify(body.messages)) + 256);
     const available = BigInt(account.balance_atomic) - rates.feeAtomic - estimatedInput * rates.inputAtomicPerMillion / 1000000n;
     if (available <= 0n) return res.status(402).json({ error: 'insufficient_credit', ...balance(account) });
     const maxOutput = available * 1000000n / rates.outputAtomicPerMillion;
-    const requested = body.max_tokens === undefined ? maxOutput : BigInt(body.max_tokens);
-    if (requested < 1n || maxOutput < 1n) return res.status(402).json({ error: 'insufficient_credit', ...balance(account) });
+    const modelCap = BigInt(maxOutputFor(model) ?? 65536);
+    const cap = maxOutput < modelCap ? maxOutput : modelCap;
+    const requested = rawMax === undefined ? cap : BigInt(rawMax);
+    if (requested < 1n || cap < 1n) return res.status(402).json({ error: 'insufficient_credit', ...balance(account) });
+    const effectiveMax = Number(requested < cap ? requested : cap);
+    const { max_completion_tokens: _dropMaxCompletion, ...forwardBody } = body;
     const requestId = randomUUID();
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -156,15 +164,32 @@ export function mountPrepaidStreaming({ app, db, facilitator, sellerAddress, end
       } catch { db.exec('ROLLBACK'); }
       return { charged, remainder, state };
     };
+    const payload = wantStream
+      ? shapeBody({ ...forwardBody, model, stream: true, stream_options: { ...(forwardBody.stream_options || {}), include_usage: true }, max_tokens: effectiveMax })
+      : shapeBody({ ...forwardBody, model, stream: false, max_tokens: effectiveMax });
     try {
       const route = routeForModel(model);
-      upstream = await fetch(route.upstreamUrl, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${route.upstreamKey}` }, body: JSON.stringify(shapeBody({ ...body, model, stream: true, stream_options: { ...(body.stream_options || {}), include_usage: true }, max_tokens: Number(requested < maxOutput ? requested : maxOutput) })), redirect: 'error', signal: AbortSignal.timeout(180000) });
-      if (!upstream.ok || !upstream.body) { const text = await upstream.text(); noteUpstream?.(model, upstream.status, text); finish(null, 'upstream_error'); return res.status(502).json({ error: 'Upstream failed; no usage debited', requestId }); }
+      upstream = await fetch(route.upstreamUrl, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${route.upstreamKey}` }, body: JSON.stringify(payload), redirect: 'error', signal: AbortSignal.timeout(600000) });
+      if (!upstream.ok || (wantStream && !upstream.body)) { const text = await upstream.text(); noteUpstream?.(model, upstream.status, text); finish(null, 'upstream_error'); return res.status(502).json({ error: 'Upstream failed; no usage debited', requestId }); }
     } catch { finish(null, 'upstream_error'); return res.status(502).json({ error: 'Upstream failed; no usage debited', requestId }); }
+    if (!wantStream) {
+      let text, parsed;
+      try { text = await upstream.text(); parsed = JSON.parse(text); } catch { noteUpstream?.(model, 502, ''); finish(null, 'upstream_error'); return res.status(502).json({ error: 'Upstream returned invalid JSON; no usage debited', requestId }); }
+      let usage = null;
+      try { if (parsed?.usage) usage = readUsage(parsed); } catch {}
+      noteUpstream?.(model, upstream.status, text);
+      const result = finish(usage, usage ? 'completed' : 'incomplete');
+      res.status(200).set({ 'X-Request-ID': requestId, 'X-Credit-Charged-USDC': formatAtomic(result.charged), 'X-Credit-Balance-USDC': formatAtomic(result.remainder) }).type('application/json').send(text);
+      return;
+    }
     res.status(200).set({ 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-store', 'X-Accel-Buffering': 'no', 'X-Request-ID': requestId }).flushHeaders();
     source = Readable.fromWeb(upstream.body);
-    let buffer = '', done = false;
+    let buffer = '', done = false, gotData = false;
+    const keepAlive = setInterval(() => { if (!gotData && !res.destroyed && !res.writableEnded) res.write(': keep-alive\n\n'); }, 15000);
+    keepAlive.unref?.();
+    const stopKeepAlive = () => clearInterval(keepAlive);
     source.on('data', chunk => {
+      if (!gotData) { gotData = true; stopKeepAlive(); }
       buffer += chunk.toString('utf8');
       const events = buffer.split(/\r?\n\r?\n/); buffer = events.pop();
       for (const event of events) for (const line of event.split(/\r?\n/)) if (line.startsWith('data:')) {
@@ -173,12 +198,13 @@ export function mountPrepaidStreaming({ app, db, facilitator, sellerAddress, end
         else try { const parsed = JSON.parse(data); if (parsed.usage) finalUsage = readUsage(parsed); } catch {}
       }
     });
-    source.on('error', () => { finish(finalUsage, finalUsage ? 'interrupted' : 'stream_error'); if (!res.destroyed) res.destroy(); });
+    source.on('error', () => { stopKeepAlive(); finish(finalUsage, finalUsage ? 'interrupted' : 'stream_error'); if (!res.destroyed) res.destroy(); });
     source.on('end', () => {
+      stopKeepAlive();
       const result = finish(finalUsage, done && finalUsage ? 'completed' : 'incomplete');
       if (!res.destroyed && !res.writableEnded) { res.write(`event: credit\ndata: ${JSON.stringify({ request_id: requestId, charged_atomic: result.charged.toString(), charged_usdc: formatAtomic(result.charged), balance_atomic: result.remainder.toString(), balance_usdc: formatAtomic(result.remainder), status: result.state })}\n\n`); res.end(); }
     });
-    res.on('close', () => { if (!source.readableEnded) { source.destroy(); finish(finalUsage, finalUsage ? 'client_disconnected' : 'client_disconnected_no_usage'); } });
+    res.on('close', () => { stopKeepAlive(); if (!source.readableEnded) { source.destroy(); finish(finalUsage, finalUsage ? 'client_disconnected' : 'client_disconnected_no_usage'); } });
     source.pipe(res);
   }
   app.get('/v1/credits', (req, res) => {
@@ -187,14 +213,14 @@ export function mountPrepaidStreaming({ app, db, facilitator, sellerAddress, end
     res.json(balance(account));
   });
   const purchaseHandler = async (req, res, next) => {
-    try { const credential = auth(req); if (credential && accountFor(credential)) return next(); const result = await purchase(req, credential); if (result.account && req.path === PATH && req.body?.stream) return stream(req, res, result.account); res.status(result.status).set(result.httpHeaders).json(result.error ? { error: result.error, ...result.body } : result.body); }
+    try { const credential = auth(req); if (credential && accountFor(credential)) return next(); const result = await purchase(req, credential); if (result.account && req.path === PATH && req.body?.stream) return runPrepaid(req, res, result.account); res.status(result.status).set(result.httpHeaders).json(result.error ? { error: result.error, ...result.body } : result.body); }
     catch { res.status(503).json({ error: 'Credit purchase temporarily unavailable; do not pay again' }); }
   };
   app.post('/v1/credits', purchaseHandler);
   app.post(PATH, async (req, res, next) => {
-    if (!req.body?.stream) return next(); // Existing post-priced non-stream flow remains compatible.
     const credential = auth(req), account = credential && accountFor(credential);
-    if (account) return stream(req, res, account);
+    if (account) return runPrepaid(req, res, account);
+    if (!req.body?.stream) return next(); // Existing post-priced non-stream flow remains compatible.
     if (credential?.scheme === 'bearer') return res.status(402).json({ error: 'invalid_credit_credential' });
     return purchaseHandler(req, res, next);
   });

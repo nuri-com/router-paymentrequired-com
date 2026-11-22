@@ -9,29 +9,34 @@
     "https://router.nuri.com/v1/chat/completions"
   ],
   "modelIds": [
+    "claude-opus-5-5-high",
+    "claude-sonnet-5-5-high",
     "deepseek-v4.1-flash-abliterated",
+    "gemini-3-flash",
+    "gemini-3.1-flash-image",
+    "gemini-3.1-flash-lite",
     "gemini-3.5-flash-lite",
     "gemini-3.8-flash-high",
+    "gemini-3.8-flash-tiered",
     "gemini-4-argon-high",
+    "gemini-4-hydrogen-xhigh",
+    "gemini-4-neon-xhigh",
     "glm-5.3-abliterated",
     "glm-5.3-flash-abliterated",
+    "gpt-oss-120b-medium",
+    "k3",
+    "k3-256k",
     "k3.1-pro",
     "k3.1-pro-highspeed",
     "kimi-for-coding",
     "kimi-for-coding-highspeed",
-    "gemini-4-neon-xhigh"
+    "qwen3.8-27b-abliterated"
   ],
   "expertModelIds": [
     "k3.1-pro"
   ],
   "adaptiveThinkingModelIds": [],
-  "openrouterFreeModelIds": [
-    "cohere/north-mini-code:free",
-    "dots-studio/dots-3-note-preview:free",
-    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
-    "nvidia/nemotron-3-ultra-550b-a55b:free",
-    "nvidia/nemotron-3.5-lightning:free"
-  ],
+  "openrouterFreeModelIds": [],
   "orbs": {
     "priceUSDC": "0.05",
     "models": [
@@ -43,7 +48,16 @@
   },
   "task": "https://github.com/nuri-com/router-paymentrequired-com/issues/5",
   "upstreamUrl": "http://127.0.0.1:8317/v1/chat/completions",
-  "thinkingConsumingModelIds": [],
+  "thinkingConsumingModelIds": [
+    "claude-opus-5-5-high",
+    "claude-sonnet-5-5-high",
+    "k3",
+    "k3-256k",
+    "k3.1-pro",
+    "k3.1-pro-highspeed",
+    "kimi-for-coding",
+    "kimi-for-coding-highspeed"
+  ],
   "answerableModelIds": [],
   "abliteratedModelIds": [],
   "l402IssuerModule": "./l402-issuer-nuri.mjs",
