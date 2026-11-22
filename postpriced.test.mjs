@@ -11,6 +11,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
 import { once } from 'node:events';
+import { request as httpRequest } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { ExactEvmScheme as ExactEvmClient } from '@x402/evm/exact/client';
@@ -78,7 +79,7 @@ async function harness(t, opts = {}) {
       return { success: true, payer: payment.payload.authorization.from, network: NETWORK_BASE, transaction: TRANSACTION, amount: requirements.amount };
     },
   };
-  const core = await createApp({ paymentMode: 'exact-after-answer', network: NETWORK_BASE, sellerAddress: seller, endpoint: ENDPOINT, upstreamKey: 'unit-fixture-key', upstreamUrl: `${upstreamHost.url}/v1/chat/completions`, dbPath: ':memory:', modelIds: opts.modelIds ?? MODEL_IDS, facilitator, internalBearer: opts.internalBearer, adaptiveThinkingModelIds: opts.adaptiveThinkingModelIds, thinkingConsumingModelIds: opts.thinkingConsumingModelIds, answerableModelIds: opts.answerableModelIds, abliteratedModelIds: opts.abliteratedModelIds });
+  const core = await createApp({ paymentMode: 'exact-after-answer', network: NETWORK_BASE, sellerAddress: seller, endpoint: ENDPOINT, endpointAliases: opts.endpointAliases, upstreamKey: 'unit-fixture-key', upstreamUrl: `${upstreamHost.url}/v1/chat/completions`, dbPath: ':memory:', modelIds: opts.modelIds ?? MODEL_IDS, facilitator, internalBearer: opts.internalBearer, adaptiveThinkingModelIds: opts.adaptiveThinkingModelIds, thinkingConsumingModelIds: opts.thinkingConsumingModelIds, answerableModelIds: opts.answerableModelIds, abliteratedModelIds: opts.abliteratedModelIds });
   const gate = await listen(core.app);
   t.after(async () => {
     await new Promise(r => gate.server.close(r));
@@ -639,4 +640,32 @@ test('the internal free path injects the adaptive-thinking default and preserves
   assert.deepEqual(h.state.lastUpstreamBody.output_config, { effort: 'high' }, 'explicit caller effort passes through unchanged');
   await call({ model: MODEL_IDS[0], messages, max_tokens: 1500, reasoning_effort: 'low', stream: false });
   assert.equal(h.state.lastUpstreamBody.output_config, undefined, 'an alternate thinking control suppresses the default');
+});
+
+test('OpenRouter parity: GET /v1/models/:id, CORS preflight, and alias host-bound non-stream invoices', async t => {
+  const h = await harness(t, { endpointAliases: ['https://router.nuri.com/v1/chat/completions'] });
+  h.core.health.record({ model: MODEL_IDS[0], status: 'healthy', severity: 'ok', detail: 'fixture' });
+  const preflight = await fetch(`${h.url}/v1/chat/completions`, { method: 'OPTIONS' });
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get('access-control-allow-origin'), '*');
+  assert.match(preflight.headers.get('access-control-expose-headers'), /PAYMENT-REQUIRED/);
+
+  const single = await fetch(`${h.url}/v1/models/${encodeURIComponent(MODEL_IDS[0])}`);
+  assert.equal(single.status, 200);
+  const meta = await single.json();
+  assert.equal(meta.id, MODEL_IDS[0]);
+  assert.ok(meta.top_provider?.max_completion_tokens > 0);
+  assert.ok(meta.pricing?.prompt && meta.pricing?.completion);
+  assert.equal((await fetch(`${h.url}/v1/models/does-not-exist`)).status, 404);
+
+  const aliasQuote = await new Promise((resolve, reject) => {
+    const req = httpRequest(`${h.url}/v1/chat/completions`, { method: 'POST', headers: { Host: 'router.nuri.com', 'Content-Type': 'application/json' } }, res => {
+      res.resume();
+      resolve({ status: res.statusCode, header: res.headers['payment-required'] });
+    });
+    req.on('error', reject);
+    req.end(JSON.stringify(body(MODEL_IDS[0])));
+  });
+  assert.equal(aliasQuote.status, 402);
+  assert.match(decodePaymentRequiredHeader(aliasQuote.header).resource.url, /^https:\/\/router\.nuri\.com\/v1\/chat\/completions\?invoice=[0-9a-f]{48}$/);
 });

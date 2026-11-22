@@ -342,13 +342,13 @@ To start the actual router, supply `UPSTREAM_KEY` through your runtime secret st
 CONFIG_FILE=./deployment-direct.json node server.mjs
 ```
 
-Additional environment names: `DB_PATH`, `BUILD_SHA`, `BUILT_AT`, `BUILT_BY`, `INTERNAL_BEARER`, `EXPERT_BEARER`, `PROBE_TIMEOUT_MS`, `CREDIT_PROBE_INTERVAL_MS`, `OPENROUTER_KEY`. Background probing is opt-in and uses provider compute. Without fresh health evidence the public catalog starts empty.
+Additional environment names: `DB_PATH`, `BUILD_SHA`, `BUILT_AT`, `BUILT_BY`, `INTERNAL_BEARER`, `EXPERT_BEARER`, `PROBE_TIMEOUT_MS`, `CREDIT_PROBE_INTERVAL_MS`, `KIMI_API_KEY`, `UPSTREAM_KEY`, `ORBD_URL`. Background probing is opt-in and uses provider compute. Without fresh health evidence the public catalog starts empty.
 
 The owner can set a separate `EXPERT_BEARER` for expert-only token access. If omitted, the existing internal bearer is accepted for trusted operator clients. Do not distribute the broader internal bearer to untrusted clients. Configure one or two `expertModelIds` in the deployment JSON. The additive `expert_requests` table pins model selection and stores free-answer recovery; existing payment hashes/tables remain unchanged.
 
 ## Deployment boundary
 
-The observed router host is **`ubuntu-4gb-nbg1-1` / `46.225.27.102`**, container `llm-x402-direct`, loopback port `8404`, upstream loopback `8317`. The root `paymentrequired.com` service is a different machine. Never replace its services as part of a router release.
+The live router host is **`paymentrequired-tools` / `46.225.135.119`** (serving both `router.nuri.com` and `router.paymentrequired.com` via nginx TLS), container `llm-x402-direct-prepaid` sharing a network namespace with `cliproxyapi` (`127.0.0.1:8317`), publishing only loopback `127.0.0.1:8404`. Auth management: `ssh root@paymentrequired router-auth google|kimi|kimi-key|status`.
 
 Before deployment: confirm DNS and the current image, back up the SQLite journal, check in-flight/uncertain payments, retain a rollback image, and obtain explicit approval. Preserve runtime secret injection, configured model IDs and shaping lists, private internal routes, and the state volume. Do not run historical deployment commands blindly. The earlier `opus55-37` snapshot was not a Git SHA; read the current `/healthz` revision and container image before every release.
 

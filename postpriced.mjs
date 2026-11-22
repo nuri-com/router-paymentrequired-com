@@ -112,6 +112,9 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   if (internalBearer != null && !INTERNAL_BEARER_PATTERN.test(internalBearer)) throw new Error('Internal bearer must be 16–256 letters, digits, dots, underscores or hyphens');
   const publicUrl = new URL(endpoint);
   if (publicUrl.protocol !== 'https:' || publicUrl.pathname !== PATH || publicUrl.search || publicUrl.hash || publicUrl.username || publicUrl.password) throw new Error('Canonical HTTPS inference endpoint required');
+  const paidEndpoints = [endpoint, ...endpointAliases];
+  for (const candidate of paidEndpoints) { const url = new URL(candidate); if (url.protocol !== 'https:' || url.pathname !== PATH || url.search || url.hash) throw new Error('Invalid prepaid public endpoint'); }
+  const endpointForHost = req => paidEndpoints.find(candidate => new URL(candidate).host === req.get('host')) ?? endpoint;
   const upstream = new URL(upstreamUrl);
   if (upstream.protocol !== 'http:' || upstream.hostname !== '127.0.0.1' || upstream.pathname !== PATH) throw new Error('Upstream must be loopback inference endpoint');
   const pricedModels = normalizeModelIds(modelIds);
@@ -451,7 +454,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
       payment = decodePaymentSignatureHeader(paymentHeader);
       if (payment.x402Version !== 2) throw new Error('Invalid payment envelope');
       const paid = new URL(payment.resource?.url);
-      if (![endpoint, mcpEndpoint].some(candidate => paid.href.startsWith(`${candidate}?`)) || paid.searchParams.size !== 1 || !paid.searchParams.has('invoice')) throw new Error('Unknown paid resource');
+      if (![...paidEndpoints, mcpEndpoint].some(candidate => paid.href.startsWith(`${candidate}?`)) || paid.searchParams.size !== 1 || !paid.searchParams.has('invoice')) throw new Error('Unknown paid resource');
       token = paid.searchParams.get('invoice');
       if (!INVOICE_TOKEN.test(token)) throw new Error('Malformed invoice token');
     } catch { return failure(402, 'invalid_invoice'); }
@@ -544,7 +547,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
       // Only the internal GPU service supplies this callback. HTTP/MCP input cannot select it.
       if (generate && (typeof generate !== 'function' || input?.model !== ABL_MODEL)) throw new Error('Invalid GPU billing route');
       body = validateBody(input, generate ? [ABL_MODEL] : pricedModels);
-      if (![endpoint, mcpEndpoint].includes(resourceUrl)) throw new Error('Unknown paid resource');
+      if (![...paidEndpoints, mcpEndpoint].includes(resourceUrl)) throw new Error('Unknown paid resource');
       if (idempotencyKey !== undefined && (typeof idempotencyKey !== 'string' || !IDEMPOTENCY_KEY.test(idempotencyKey))) throw new Error('Idempotency-Key must be 8–128 letters, digits, dots, underscores or hyphens');
     } catch (error) { return failure(400, error.message); }
     const requestHash = hash(JSON.stringify(body));
@@ -589,7 +592,17 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   app.disable('x-powered-by');
   app.set('case sensitive routing', true);
   app.set('strict routing', true);
-  app.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
+  app.use((req, res, next) => {
+    res.set({
+      'Cache-Control': 'no-store',
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+      'Access-Control-Allow-Headers': 'Authorization, Content-Type, Idempotency-Key, PAYMENT-SIGNATURE, HTTP-Referer, X-Title',
+      'Access-Control-Expose-Headers': 'PAYMENT-REQUIRED, PAYMENT-RESPONSE, WWW-Authenticate, X-Request-ID, X-Charged-USDC, X-Idempotent-Replay, X-Invoice, X-Usage-Input-Tokens, X-Usage-Output-Tokens, X-Credit-Charged-USDC, X-Credit-Balance-USDC',
+    });
+    if (req.method === 'OPTIONS') return res.status(204).end();
+    next();
+  });
   // Paid orbs (fixed-price Circle Gateway rail) and the owner's free orb routes.
   // Mounted before the /v1/internal router and the app-wide JSON parser because they
   // bring their own body limits, and only when the deployment supplies ORBD_URL +
@@ -703,11 +716,15 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   app.use(express.json({ limit: '100mb', strict: true }));
   app.get('/healthz', (_req, res) => res.json({ status: 'ok', version: APP_VERSION, built_at: process.env.BUILT_AT || null, built_by: process.env.BUILT_BY || null, revision, network: BASE_NETWORK, mode: POSTPRICED_MODE, streaming: 'prepaid-realtime-sse', rails: ['x402', ...(l402 ? ['l402'] : [])], ...(orbsContract ? { orbs: true } : {}) }));
   app.get('/v1/models', (_req, res) => res.json(servableModels()));
-  const prepaidEndpoints = [endpoint, ...endpointAliases];
-  for (const candidate of prepaidEndpoints) { const url = new URL(candidate); if (url.protocol !== 'https:' || url.pathname !== PATH || url.search || url.hash) throw new Error('Invalid prepaid public endpoint'); }
-  mountPrepaidStreaming({ app, db, facilitator, sellerAddress, endpoint, endpoints: prepaidEndpoints, modelIds: pricedModels.filter(id => !isBlockrun(id)), routeForModel, shapeBody: withAnswerableBody, maxOutputFor: maxOutputForModel, noteUpstream, health, l402: l402Options });
+  app.get(/^\/v1\/models\/(.+)$/, (req, res) => {
+    const requested = decodeURIComponent(req.params[0] || '').toLowerCase();
+    const found = servableModels().data.find(model => model.id.toLowerCase() === requested);
+    if (!found) return res.status(404).json({ error: 'Model unavailable' });
+    res.json(found);
+  });
+  mountPrepaidStreaming({ app, db, facilitator, sellerAddress, endpoint, endpoints: paidEndpoints, modelIds: pricedModels.filter(id => !isBlockrun(id)), routeForModel, shapeBody: withAnswerableBody, maxOutputFor: maxOutputForModel, noteUpstream, health, l402: l402Options });
   app.post(PATH, async (req, res) => {
-    const result = await executePaid({ body: req.body, paymentHeader: req.get('PAYMENT-SIGNATURE'), authorization: /^(?:L402|Payment)(?:\s|$)/i.test(req.get('Authorization') || '') ? req.get('Authorization') : undefined, idempotencyKey: req.get('Idempotency-Key') });
+    const result = await executePaid({ body: req.body, paymentHeader: req.get('PAYMENT-SIGNATURE'), authorization: /^(?:L402|Payment)(?:\s|$)/i.test(req.get('Authorization') || '') ? req.get('Authorization') : undefined, resourceUrl: endpointForHost(req), idempotencyKey: req.get('Idempotency-Key') });
     res.status(result.status).set(result.headers).send(result.body);
   });
   const core = { probeDue, app, db, l402, version: APP_VERSION, executePaid, askExpert, authorizeExpert, askAbliterated, gpuStatus, authorizeGpuOwner, gpuStart: abliterated?.arm, gpuStop: abliterated?.stop, getPaymentRequired, estimateQuote, models, availableModels: () => buildCatalog([...health.servable(pricedModels.filter(id => !isBlockrun(id))), ...servableBlockrun()]), mcpEndpoint, modelIds: pricedModels, pricing: { ...TARIFF }, tariffs: modelTariffMap(pricedModels), health, limits, paymentMode: POSTPRICED_MODE, network: BASE_NETWORK, asset: BASE_USDC, facilitatorUrl, orbs: orbsContract };

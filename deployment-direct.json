@@ -40,7 +40,12 @@
   "orbs": {
     "priceUSDC": "0.05",
     "models": [
-      "deepseek-v4.1-flash-abliterated"
+      "deepseek-v4.1-flash-abliterated",
+      "k3.1-pro",
+      "kimi-for-coding",
+      "gemini-4-neon-xhigh",
+      "gemini-3.5-flash-lite",
+      "claude-sonnet-5-5-high"
     ],
     "maxTtlS": 600,
     "maxCalls": 100,
