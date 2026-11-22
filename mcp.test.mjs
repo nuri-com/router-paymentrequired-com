@@ -118,9 +118,9 @@ test('free surfaces: initialize, tools/list, list_models and quote settle nothin
   const chat = tools.find(tool => tool.name === 'chat');
   assert.equal(chat.inputSchema.additionalProperties, false, 'chat arguments must be strict');
   assert.deepEqual(chat.inputSchema.required, ['messages']);
-  assert.deepEqual(chat.inputSchema.properties.max_tokens, { type: 'integer', minimum: 1, maximum: 512 });
+  assert.deepEqual(chat.inputSchema.properties.max_tokens, { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
   assert.equal(chat.inputSchema.properties.request_id.pattern, '^[A-Za-z0-9._-]{8,128}$');
-  assert.equal(chat.inputSchema.properties.messages.maxItems, 16);
+  assert.equal(chat.inputSchema.properties.messages.maxItems, undefined, 'no message cap (1:1 OpenRouter)');
   assert.equal(chat.inputSchema.properties.messages.items.additionalProperties, false);
   assert.ok(chat.outputSchema, 'the paid tool must declare outputSchema for structuredContent');
   const quoteTool = tools.find(tool => tool.name === 'quote');
@@ -195,12 +195,10 @@ test('invalid arguments are rejected before any settlement, even with a valid pa
     { messages: [...messages], stream: true },                                        // no streaming, ever
     { messages: [...messages], model: 'unpriced/model' },                              // only priced models
     { messages: [...messages], request_id: 'short' },                                  // Idempotency-Key shape
-    { messages: [] },                                                                  // bounded 1..16
-    { messages: Array.from({ length: 17 }, () => messages[0]) },
+    { messages: [] },                                                                  // at least one message
     { messages: [{ role: 'tool', content: 'x' }] },                                    // bounded roles
     { messages: [{ role: 'user', content: '' }] },                                      // non-empty content
-    { messages: [...messages], max_tokens: 513 },                                       // bounded output
-    { messages: [...messages], max_tokens: 1.5 },
+    { messages: [...messages], max_tokens: 1.5 },                                       // integer output
   ];
   for (const args of rejected) {
     const result = await h.chat(client, args, payment);
@@ -210,12 +208,6 @@ test('invalid arguments are rejected before any settlement, even with a valid pa
     assert.equal(result._meta, undefined);
   }
   assert.deepEqual(h.counters, { settlement: 0, verification: 0, inference: 0 }, 'no rejected call may reach the core');
-
-  const overlong = await h.chat(client, { messages: [{ role: 'user', content: 'x'.repeat(9000) }, { role: 'user', content: 'x'.repeat(9000) }] }, payment);
-  assert.equal(overlong.isError, true);
-  assert.match(overlong.content[0].text, /the priced limit is 16384 bytes/);
-  assert.equal(overlong.structuredContent, undefined);
-  assert.equal(h.counters.settlement, 0, 'an oversized bounded request must not settle');
 });
 
 test('restricted payer and upstream failure are informative isError results with no new payment', async t => {

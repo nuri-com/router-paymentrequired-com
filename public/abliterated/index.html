@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex"><meta name="referrer" content="no-referrer">
+<title>Abliterated GPU-Steuerung</title>
+<style>
+body{font:18px/1.6 system-ui,sans-serif;max-width:720px;margin:40px auto;padding:0 20px;background:#fdf6e3;color:#073642}h1{line-height:1.2}button,input{font:inherit;padding:12px;margin:6px 0}button{cursor:pointer}button:disabled{cursor:wait;opacity:.5}input{box-sizing:border-box;width:100%}:focus-visible{outline:3px solid #268bd2;outline-offset:3px}pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:16px;background:#eee8d5}small{display:block}#error{color:#a3261a}nav{margin-bottom:20px}
+</style>
+</head>
+<body>
+<nav><a href="/">Zum Router</a> · <a href="https://abliterated.cloud/">ABLITERATED.cloud</a></nav>
+<h1>GPU starten. Vollständig ausschalten.</h1>
+<p><strong>Aus löscht GPU-Worker samt Modellkopie und Worker-Speicher.</strong> Pi und automatische Prüfungen können manuelles Aus nicht aufheben. Der bestehende Router-Server kostet separat weiter.</p>
+<form id="login"><label for="key">Privater Router-Schlüssel</label><input id="key" type="password" autocomplete="off" required><button>Entsperren</button><small>Der Schlüssel bleibt nur im Speicher dieses Browser-Tabs. Keine Speicherung im Browser.</small></form>
+<section id="controls" hidden aria-label="GPU-Steuerung">
+<pre id="status" role="status" aria-live="polite">Status wird gelesen …</pre>
+<button id="start" type="button">Start / Automatik erlauben</button>
+<button id="stop" type="button">Aus: GPU und Worker-Speicher löschen</button>
+<button id="refresh" type="button">Status aktualisieren</button>
+<p>Im Automatikbetrieb darf eine autorisierte Modellanfrage starten. Nach 21 Minuten ohne aktive Anfrage wird der Endpoint entfernt; die nächste Anfrage lädt das Modell neu. Das kann mehrere Minuten dauern.</p>
+<p>Start und Modellladen kosten Geld. „Aus bestätigt“ erscheint erst nach bestätigter Entfernung. Bei Fehlern versucht der Router die Bereinigung erneut.</p>
+<code>Modell: abliterated/qwen3.8-27b</code>
+</section>
+<p id="error" role="alert"></p>
+<script>
+let token='';
+const $=id=>document.getElementById(id);
+async function request(action){
+ const response=await fetch('/internal/abliterated'+(action?'/'+action:''),{method:action?'POST':'GET',headers:{Authorization:'Bearer '+token},cache:'no-store'});
+ const data=await response.json();
+ if(!response.ok)throw Error(typeof data.error==='string'?data.error:'Zugriff oder Aktion fehlgeschlagen');
+ return data;
+}
+function show(data){
+ const names={off:'Aus bestätigt',armed:'Automatik bereit, keine GPU',starting:'Start läuft',on_demand:'Endpoint eingerichtet; Modellstart bei Anfrage',ready:'Modell antwortet',cleanup_pending:'Bereinigung läuft – Kostenfreiheit noch nicht bestätigt',error:'Fehler – Kostenfreiheit nicht bestätigt'};
+ $('status').textContent=(names[data.state]||data.state)+'\nAutomatischer Start: '+(data.enabled?'erlaubt':'gesperrt')+'\nAktive Anfragen: '+data.active_requests+'\nKeine Endpoint-Ressourcen bestätigt: '+(data.zero_resources_verified?'ja':'nein');
+ if(data.error)$('error').textContent=data.error;
+}
+async function refresh(){try{$('error').textContent='';show(await request(''));}catch(error){$('error').textContent=error.message;}}
+$('login').addEventListener('submit',async event=>{event.preventDefault();token=$('key').value;try{show(await request(''));$('key').value='';$('login').hidden=true;$('controls').hidden=false;$('error').textContent='';}catch(error){token='';$('error').textContent=error.message;}});
+for(const action of ['start','stop'])$(action).onclick=async()=>{
+ if(!confirm(action==='start'?'Kostenpflichtigen Modellbetrieb erlauben?':'Aktive Anfragen abbrechen und alle temporären GPU-Worker samt Speicher löschen?'))return;
+ $('start').disabled=$('stop').disabled=true;
+ try{$('error').textContent='';show(await request(action));}catch(error){$('error').textContent=error.message;}finally{$('start').disabled=$('stop').disabled=false;}
+};
+$('refresh').onclick=refresh;
+setInterval(()=>{if(token&&!document.hidden)refresh();},30000);
+</script>
+</body></html>

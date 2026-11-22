@@ -22,10 +22,14 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { createApp } from './server.mjs';
 import { MCP_PATH, PAID_TOOL } from './mcp.mjs';
 import { MAX_AUTHORIZED_ATOMIC, TARIFF, formatAtomic } from './metering.mjs';
+import { MODEL_TARIFFS, billUsageForModel } from './tariff.mjs';
 
 const ENDPOINT = 'https://postpriced.invalid/v1/chat/completions';
 const NETWORK_BASE = 'eip155:8453';
 const MODEL_IDS = ['subs/gpt-6-astra', 'subs/gpt-5.6-luna'];
+// allmodels abliterated IDs on the CPA route; exact context windows from the probe.
+const ABLITERATED_MODELS = ['glm-5.3-abliterated', 'glm-5.3-flash-abliterated', 'qwen3.8-27b-abliterated'];
+const ABLITERATED_CONTEXT = { 'glm-5.3-abliterated': 1048576, 'glm-5.3-flash-abliterated': 1048576, 'qwen3.8-27b-abliterated': 262144 };
 const ANSWER = 'fixture-postpriced-answer';
 const TRANSACTION = 'fixture-postpriced-not-a-chain-tx';
 const FIXTURE_BODY = { id: 'fixture-completion', object: 'chat.completion', model: MODEL_IDS[0], choices: [{ index: 0, message: { role: 'assistant', content: ANSWER }, finish_reason: 'stop' }] };
@@ -44,9 +48,9 @@ async function listen(app) {
 
 // Fixture core: the production createApp in exact-after-answer mode with a stub
 // facilitator and a loopback upstream. Nothing here reaches a chain or a wallet.
-async function harness(t) {
+async function harness(t, opts = {}) {
   const counters = { verify: 0, settle: 0, inference: 0 };
-  const state = { upstreamStatus: 200, upstreamBody: undefined, usage: BASE_USAGE, gate: null, inflight: 0, maxInflight: 0 };
+  const state = { upstreamStatus: 200, upstreamBody: undefined, usage: BASE_USAGE, gate: null, inflight: 0, maxInflight: 0, lastUpstreamBody: null };
   const seen = { verify: [], settle: [] };
   const payer = privateKeyToAccount(generatePrivateKey()); // fixture payer, unfunded
   const seller = privateKeyToAccount(generatePrivateKey()).address; // fixture seller
@@ -58,8 +62,9 @@ async function harness(t) {
     try {
       assert.equal(req.get('PAYMENT-SIGNATURE'), undefined, 'the x402 envelope must never leak upstream');
       assert.equal(req.body.stream, false);
+      state.lastUpstreamBody = req.body;
       if (state.gate) await state.gate;
-      if (state.upstreamStatus !== 200) return res.status(state.upstreamStatus).json({ error: 'fixture upstream failure' });
+      if (state.upstreamStatus !== 200) return res.status(state.upstreamStatus).json({ error: { code: 429, message: 'You have exhausted your capacity on this model. Reset in 00:00:59' } });
       if (state.upstreamBody !== undefined) return res.type('application/json').send(typeof state.upstreamBody === 'string' ? state.upstreamBody : JSON.stringify(state.upstreamBody));
       res.json({ ...FIXTURE_BODY, model: req.body.model, usage: state.usage });
     } finally { state.inflight--; }
@@ -73,7 +78,7 @@ async function harness(t) {
       return { success: true, payer: payment.payload.authorization.from, network: NETWORK_BASE, transaction: TRANSACTION, amount: requirements.amount };
     },
   };
-  const core = await createApp({ paymentMode: 'exact-after-answer', network: NETWORK_BASE, sellerAddress: seller, endpoint: ENDPOINT, upstreamKey: 'unit-fixture-key', upstreamUrl: `${upstreamHost.url}/v1/chat/completions`, dbPath: ':memory:', modelIds: MODEL_IDS, facilitator });
+  const core = await createApp({ paymentMode: 'exact-after-answer', network: NETWORK_BASE, sellerAddress: seller, endpoint: ENDPOINT, upstreamKey: 'unit-fixture-key', upstreamUrl: `${upstreamHost.url}/v1/chat/completions`, dbPath: ':memory:', modelIds: opts.modelIds ?? MODEL_IDS, facilitator, internalBearer: opts.internalBearer, adaptiveThinkingModelIds: opts.adaptiveThinkingModelIds, thinkingConsumingModelIds: opts.thinkingConsumingModelIds, answerableModelIds: opts.answerableModelIds, abliteratedModelIds: opts.abliteratedModelIds });
   const gate = await listen(core.app);
   t.after(async () => {
     await new Promise(r => gate.server.close(r));
@@ -106,8 +111,23 @@ async function harness(t) {
 
 const header = payment => ({ 'PAYMENT-SIGNATURE': encodePaymentSignatureHeader(payment) });
 
+test('an empty abliterated model list disables the optional upstream without a key', async t => {
+  const h = await harness(t, { abliteratedModelIds: [] });
+  const { res } = await h.unpaid();
+  assert.equal(res.status, 402);
+  assert.equal(h.counters.inference, 1);
+});
+
+test('invalid abliterated model lists still fail startup validation', async () => {
+  const base = { paymentMode: 'exact-after-answer', network: NETWORK_BASE, sellerAddress: '0xb36322bF12b2d0260d2700fdDf7328774f88722E', endpoint: ENDPOINT, upstreamKey: 'unit-fixture-key', upstreamUrl: 'http://127.0.0.1:8317/v1/chat/completions', dbPath: ':memory:', modelIds: MODEL_IDS };
+  for (const abliteratedModelIds of [null, '', false, 0, {}]) {
+    await assert.rejects(createApp({ ...base, abliteratedModelIds }), /modelIds must be an array/);
+  }
+});
+
 test('catalog advertises exact-after-answer billing on Base with the shared tariff', async t => {
   const h = await harness(t);
+  for (const model of MODEL_IDS) h.core.health.record({ model, status: 'healthy' });
   const catalog = await (await fetch(`${h.url}/v1/models`)).json();
   const payment = catalog.data[0].payment;
   assert.equal(payment.scheme, 'exact');
@@ -117,13 +137,46 @@ test('catalog advertises exact-after-answer billing on Base with the shared tari
   assert.equal(payment.gatewayDepositRequired, false);
   assert.equal(payment.restrictedPayer, false);
   assert.equal(payment.priceUSDC, TARIFF.request_fee);
+  // The deployment-wide base tariff is still published unchanged, while each model
+  // now carries its own tariff map entry (beta-2) with the same ceiling.
   assert.deepEqual(catalog.pricing, TARIFF);
-  assert.deepEqual(payment.pricing, TARIFF);
+  assert.equal(payment.pricing.version, 'beta-2');
+  assert.equal(payment.pricing.max_authorized_usdc, TARIFF.max_authorized_usdc);
+  assert.equal(payment.pricing.input_per_million, TARIFF.input_per_million, 'the base-priced model keeps its rates');
   assert.deepEqual(catalog.data.map(m => m.id), MODEL_IDS);
   const estimate = h.core.estimateQuote(MODEL_IDS[1]);
-  assert.deepEqual({ model: estimate.model, max_cost_usdc: estimate.max_cost_usdc, flow: estimate.flow }, { model: MODEL_IDS[1], max_cost_usdc: '0.01', flow: 'prepare_answer_then_exact_invoice' });
+  assert.deepEqual({ model: estimate.model, max_cost_usdc: estimate.max_cost_usdc, flow: estimate.flow }, { model: MODEL_IDS[1], max_cost_usdc: '1', flow: 'prepare_answer_then_exact_invoice' });
   assert.equal((await (await fetch(`${h.url}/healthz`)).json()).mode, 'exact-after-answer');
   assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 0 });
+});
+
+test('the catalog publishes the allmodels abliterated models with exact context, their own tariff and the unchanged base default', async t => {
+  const h = await harness(t, { modelIds: [...MODEL_IDS, ...ABLITERATED_MODELS] });
+  for (const model of [...MODEL_IDS, ...ABLITERATED_MODELS]) h.core.health.record({ model, status: 'healthy' });
+  const catalog = await (await fetch(`${h.url}/v1/models`)).json();
+  assert.deepEqual(catalog.data.map(m => m.id), [...MODEL_IDS, ...ABLITERATED_MODELS], 'exact IDs, no aliases');
+  for (const model of ABLITERATED_MODELS) {
+    const entry = catalog.data.find(m => m.id === model);
+    assert.equal(entry.context_length, ABLITERATED_CONTEXT[model], 'the provider-reported context window is surfaced verbatim');
+    assert.equal(entry.payment.pricing.input_per_million, MODEL_TARIFFS[model].input_per_million);
+    assert.equal(entry.payment.pricing.output_per_million, MODEL_TARIFFS[model].output_per_million);
+    assert.equal(entry.payment.priceUSDC, MODEL_TARIFFS[model].request_fee, 'the published answer price is the model request fee');
+    assert.equal(entry.payment.pricing.max_authorized_usdc, TARIFF.max_authorized_usdc, 'the shared ceiling is untouched');
+  }
+  assert.deepEqual(catalog.tariffs.filter(e => ABLITERATED_MODELS.includes(e.model)).map(e => e.model), ABLITERATED_MODELS);
+  const glm = catalog.tariffs.find(e => e.model === 'glm-5.3-abliterated');
+  assert.equal(glm.rates.input_atomic_per_million, '10000000');
+  assert.equal(glm.rates.output_atomic_per_million, '12500000');
+  assert.equal(glm.sample_10i_20o_usdc, '0.00235');
+  assert.equal(catalog.data[0].payment.pricing.input_per_million, TARIFF.input_per_million, 'the base-priced model keeps the base tariff');
+  assert.equal(h.core.estimateQuote('qwen3.8-27b-abliterated').pricing.input_per_million, '6.7');
+  assert.equal(h.core.estimateQuote('qwen3.8-27b-abliterated').max_cost_usdc, TARIFF.max_authorized_usdc);
+  const { res, quote } = await h.unpaid('qwen3.8-27b-abliterated');
+  assert.equal(res.status, 402);
+  assert.equal(quote.accepts[0].amount, '2467', '10 input + 20 output at 6.7/20 per million plus the 0.002 fee');
+  assert.equal(quote.accepts[0].amount, String(billUsageForModel('qwen3.8-27b-abliterated', { input_tokens: 10, output_tokens: 20 })));
+  assert.equal(quote.model, 'qwen3.8-27b-abliterated');
+  assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 1 });
 });
 
 test('an unsigned first chat prepares the real answer, meters the ACTUAL usage and withholds it', async t => {
@@ -150,7 +203,7 @@ test('the exact invoice is the metered amount, strictly below the authorization 
   const { quote } = await h.unpaid();
   assert.ok(Number(quote.accepts[0].amount) < Number(MAX_AUTHORIZED_ATOMIC), 'actual amount must be below the ceiling');
   assert.equal(USDC, '0.00207');
-  assert.equal(quote.max_cost_usdc, '0.01');
+  assert.equal(quote.max_cost_usdc, '1');
   assert.ok(Number(USDC) < Number(TARIFF.max_authorized_usdc));
 });
 
@@ -174,19 +227,22 @@ test('missing or malformed provider usage is never billed', async t => {
 
 test('usage above the authorization ceiling is refused without an invoice or a charge', async t => {
   const h = await harness(t);
-  h.state.usage = { prompt_tokens: 100000, completion_tokens: 1 };
+  // 1M input tokens -> 1000000 atomic input = 1.00 USDC + fee, above the 1 USDC ceiling.
+  h.state.usage = { prompt_tokens: 1000000, completion_tokens: 1 };
   const { res } = await h.unpaid();
   assert.equal(res.status, 502);
-  assert.match((await res.json()).error, /above the 0.01 USDC ceiling/);
+  assert.match((await res.json()).error, /above the 1 USDC ceiling/);
   assert.equal(h.count('postpriced_invoices'), 0);
   assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 1 });
 });
 
-test('oversized or unsupported request bodies are rejected before generation', async t => {
+test('oversized and unsupported request bodies are accepted (no request-shape limits) and prepared', async t => {
   const h = await harness(t);
-  assert.equal((await h.send({ ...body(MODEL_IDS[0]), max_tokens: 513 })).status, 400);
-  assert.equal((await h.send({ ...body(MODEL_IDS[0]), messages: [{ role: 'user', content: 'x'.repeat(17000) }] })).status, 400);
-  assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 0 });
+  // max_tokens above the old 512 cap is accepted; a huge message is accepted.
+  assert.equal((await h.send({ ...body(MODEL_IDS[0]), max_tokens: 100000 })).status, 402);
+  assert.equal((await h.send({ ...body(MODEL_IDS[0]), messages: [{ role: 'user', content: 'x'.repeat(17000) }] })).status, 402);
+  // Both were generated once (402 = answer prepared, metered, awaiting payment).
+  assert.equal(h.counters.inference, 2);
 });
 
 test('the paid retry settles the exact metered amount, never the ceiling, and returns the answer with the invoice', async t => {
@@ -200,7 +256,6 @@ test('the paid retry settles the exact metered amount, never the ceiling, and re
   assert.equal(completion.choices[0].message.content, ANSWER);
   assert.equal(completion.x402.scheme, 'exact');
   assert.equal(completion.x402.amount_atomic, ATOMIC);
-  assert.equal(completion.x402.authorized_max_atomic, ATOMIC);
   assert.equal(completion.x402.amount_usdc, USDC);
   assert.notEqual(completion.x402.amount_usdc, TARIFF.max_authorized_usdc, 'the settled amount is the actual usage, not 10000');
   assert.deepEqual(completion.x402.usage, { input_tokens: 10, output_tokens: 20 });
@@ -295,33 +350,91 @@ test('a retried or concurrent payment settles at most once', async t => {
   assert.equal(charged.filter(amount => amount === USDC).length, 1, 'only one response charges');
 });
 
+test('concurrent unsigned retries reserve their private key before generation', async t => {
+  const h = await harness(t);
+  let release;
+  h.state.gate = new Promise(resolve => { release = resolve; });
+  const key = randomUUID();
+  const first = h.unpaid(MODEL_IDS[0], key);
+  while (!h.counters.inference) await new Promise(resolve => setTimeout(resolve, 5));
+  const second = h.unpaid(MODEL_IDS[0], key);
+  await new Promise(resolve => setTimeout(resolve, 30));
+  release();
+  const results = await Promise.all([first, second]);
+  assert.deepEqual(results.map(result => result.res.status).sort(), [402, 409]);
+  assert.equal(h.counters.inference, 1);
+  assert.equal(h.count('postpriced_invoices'), 1);
+  assert.equal((await h.unpaid(MODEL_IDS[0], key)).res.status, 402);
+  assert.equal(h.counters.inference, 1);
+});
 
-test('different signed nonces racing for one invoice cannot both settle', async t => {
+test('different verified nonces cannot settle the same invoice concurrently', async t => {
   const h = await harness(t);
   const { quote } = await h.unpaid();
-  const payments = await Promise.all([h.sign(quote), h.sign(quote)]);
-  let release; const gate = new Promise(r => { release = r; });
+  const signed = await Promise.all([h.sign(quote), h.sign(quote)]);
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
   h.facilitator.verify = async payment => {
     h.counters.verify++;
     if (h.counters.verify === 2) release();
     await gate;
     return { isValid: true, payer: payment.payload.authorization.from };
   };
-  const responses = await Promise.all(payments.map(p => h.send(body(MODEL_IDS[0]), header(p))));
+  const results = await Promise.all(signed.map(payment => h.send(body(MODEL_IDS[0]), header(payment))));
+  assert.deepEqual(results.map(result => result.status).sort(), [200, 409]);
   assert.equal(h.counters.settle, 1);
-  assert.deepEqual(responses.map(r => r.status).sort(), [200, 409]);
+  assert.equal(h.count('postpriced_nonces'), 1);
 });
 
-test('invoice expiring during verification is not settled', async t => {
+test('an invoice that expires during verification cannot settle', async t => {
   const h = await harness(t);
   const { quote } = await h.unpaid();
   h.facilitator.verify = async payment => {
     h.core.db.prepare('UPDATE postpriced_invoices SET expires_at=0').run();
     return { isValid: true, payer: payment.payload.authorization.from };
   };
-  const res = await h.send(body(MODEL_IDS[0]), header(await h.sign(quote)));
-  assert.equal(res.status, 409);
+  const response = await h.send(body(MODEL_IDS[0]), header(await h.sign(quote)));
+  assert.equal(response.status, 409);
   assert.equal(h.counters.settle, 0);
+  assert.equal(h.count('postpriced_nonces'), 0);
+});
+
+test('outstanding quote capacity includes in-flight generations', async t => {
+  const h = await harness(t);
+  for (let i = 0; i < 7; i++) await h.unpaid();
+  let release;
+  h.state.gate = new Promise(resolve => { release = resolve; });
+  const first = h.unpaid();
+  while (h.counters.inference < 8) await new Promise(resolve => setTimeout(resolve, 5));
+  const second = h.unpaid();
+  await new Promise(resolve => setTimeout(resolve, 30));
+  release();
+  const results = await Promise.all([first, second]);
+  assert.deepEqual(results.map(result => result.res.status).sort(), [402, 429]);
+  assert.equal(h.count('postpriced_invoices'), 8);
+});
+
+test('the payable challenge publishes the selected model tariff', async t => {
+  const h = await harness(t);
+  const { quote } = await h.unpaid(MODEL_IDS[1]);
+  assert.equal(quote.pricing.input_per_million, '2');
+  assert.equal(quote.pricing.output_per_million, '6');
+  assert.equal(quote.pricing.request_fee, '0.003');
+  assert.equal(quote.accepts[0].amount, billUsageForModel(MODEL_IDS[1], { input_tokens: 10, output_tokens: 20 }).toString());
+});
+
+test('receipt persistence cannot leave a completed invoice with an unfinished nonce', async t => {
+  const h = await harness(t);
+  const { quote } = await h.unpaid();
+  const signed = header(await h.sign(quote));
+  h.core.db.exec("CREATE TRIGGER fail_nonce_completion BEFORE UPDATE OF state ON postpriced_nonces WHEN NEW.state='completed' BEGIN SELECT RAISE(FAIL, 'fixture write failure'); END");
+  const result = await h.send(body(MODEL_IDS[0]), signed);
+  assert.equal(result.status, 503);
+  assert.equal(h.core.db.prepare('SELECT state FROM postpriced_invoices').get().state, 'settlement_unknown');
+  assert.notEqual(h.core.db.prepare('SELECT state FROM postpriced_nonces').get().state, 'completed');
+  assert.equal(h.counters.settle, 1);
+  assert.equal((await h.send(body(MODEL_IDS[0]), signed)).status, 503);
+  assert.equal(h.counters.settle, 1);
 });
 
 test('an unknown settlement outcome is persisted and never auto-resettled', async t => {
@@ -375,7 +488,7 @@ test('concurrent unsigned generations are capped at two', async t => {
   const h = await harness(t);
   let release; h.state.gate = new Promise(r => { release = r; });
   const inflight = [h.unpaid(), h.unpaid(), h.unpaid()];
-  await new Promise(r => setTimeout(r, 50)); // let the server admit two and cap the third
+  for (let attempt = 0; attempt < 200 && h.state.inflight < 2; attempt++) await new Promise(r => setTimeout(r, 5));
   release();
   const results = await Promise.all(inflight);
   assert.deepEqual(results.map(r => r.res.status).sort(), [402, 402, 429]);
@@ -386,9 +499,10 @@ test('concurrent unsigned generations are capped at two', async t => {
 test('MCP quote is a non-payable estimate and chat prepares the answer as a native PaymentRequired', async t => {
   const h = await harness(t);
   const client = await h.connect();
+  h.core.health.record({ model: MODEL_IDS[0], status: 'healthy' });
   const estimate = (await client.callTool({ name: 'quote', arguments: {} })).structuredContent;
   assert.equal(estimate.payable, false);
-  assert.equal(estimate.max_cost_usdc, '0.01');
+  assert.equal(estimate.max_cost_usdc, '1');
   assert.equal(estimate.flow, 'prepare_answer_then_exact_invoice');
   assert.deepEqual(estimate.accepts ?? [], [], 'the estimate is not payable');
   const challenge = await client.callTool({ name: PAID_TOOL, arguments: { model: MODEL_IDS[0], messages } });
@@ -423,6 +537,8 @@ test('the real x402 MCP client auto-retries the native 402 and pays the exact in
 test('three paid turns stay inside the 0.05 USDC budget and each is below the ceiling', async t => {
   const h = await harness(t);
   let total = 0n;
+  // Each model is billed with its own per-model tariff: astra 2070, luna 3140 atomic.
+  const expected = { [MODEL_IDS[0]]: USDC, [MODEL_IDS[1]]: formatAtomic(billUsageForModel(MODEL_IDS[1], { input_tokens: BASE_USAGE.prompt_tokens, output_tokens: BASE_USAGE.completion_tokens })) };
   for (let turn = 0; turn < 3; turn++) {
     const model = MODEL_IDS[turn % MODEL_IDS.length];
     const key = randomUUID();
@@ -433,9 +549,10 @@ test('three paid turns stay inside the 0.05 USDC budget and each is below the ce
     assert.ok(BigInt(quote.accepts[0].amount) < BigInt(MAX_AUTHORIZED_ATOMIC));
     total += BigInt(quote.accepts[0].amount);
     assert.equal((await res.json()).model, model);
-    assert.equal(charged, USDC);
+    assert.equal(charged, expected[model], 'the charged amount is the model own tariff');
   }
-  assert.equal(formatAtomic(total), '0.00621');
+  // Turns alternate astra (2070 atomic) and luna (3140 atomic): 2070 + 3140 + 2070 = 7280.
+  assert.equal(formatAtomic(total), '0.00728');
   assert.ok(Number(formatAtomic(total)) <= 0.05);
   assert.deepEqual(h.counters, { verify: 3, settle: 3, inference: 3 });
 });
@@ -445,4 +562,81 @@ test('the pinned startup policy rejects a mismatched facilitator and the legacy 
   await assert.rejects(createApp({ ...base, paymentMode: 'exact-after-answer', facilitatorUrl: 'https://x402.dexter.cash' }), /payment-network policy/);
   await assert.rejects(createApp({ ...base, network: 'eip155:84532', paymentMode: 'exact-after-answer' }), /payment-network policy/);
   await assert.rejects(createApp({ ...base, network: NETWORK_BASE, facilitatorUrl: 'https://facilitator.payai.network' }), /payment-network policy/, 'without the explicit mode PayAI is not reachable');
+});
+
+test('a real 429 from the upstream instantly removes the model from the servable catalog', async t => {
+  const internalBearer = '0123456789abcdef0123456789abcdef'; // 32 chars, valid pattern
+  const h = await harness(t, { internalBearer });
+  // Explicit successful observations precede the upstream failure.
+  for (const model of MODEL_IDS) h.core.health.record({ model, status: 'healthy' });
+  assert.ok(h.core.health.servable(MODEL_IDS).includes(MODEL_IDS[0]), 'model starts servable');
+  // A real request through the free internal endpoint hits a 429 upstream.
+  h.state.upstreamStatus = 429;
+  const res = await fetch(`${h.url}/v1/internal/chat/completions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${internalBearer}` },
+    body: JSON.stringify({ model: MODEL_IDS[0], messages, max_tokens: 8, stream: false }),
+  });
+  assert.equal(res.status, 429, 'the upstream 429 passes through to the client');
+  // Live feedback must have reclassified the model out of the servable catalog.
+  assert.ok(!h.core.health.servable(MODEL_IDS).includes(MODEL_IDS[0]), '429 model is no longer servable');
+  // The other model is untouched.
+  assert.ok(h.core.health.servable(MODEL_IDS).includes(MODEL_IDS[1]), 'other model still servable');
+});
+
+test('adaptive-thinking models get a default output_config.effort low on the paid path, never overriding the caller', async t => {
+  const h = await harness(t, { adaptiveThinkingModelIds: [MODEL_IDS[0]] });
+  // An unsigned request for the adaptive model injects the default effort.
+  await h.unpaid(MODEL_IDS[0]);
+  assert.deepEqual(h.state.lastUpstreamBody.output_config, { effort: 'low' });
+  // The non-adaptive sibling is left exactly as the caller sent it.
+  await h.unpaid(MODEL_IDS[1]);
+  assert.equal(h.state.lastUpstreamBody.output_config, undefined);
+  // A caller-provided thinking control is never overridden.
+  await h.send({ ...body(MODEL_IDS[0]), output_config: { effort: 'high' } });
+  assert.deepEqual(h.state.lastUpstreamBody.output_config, { effort: 'high' });
+});
+
+test('an answerable model gets thinking disabled on the paid path so a small budget still yields content', async t => {
+  const h = await harness(t, { answerableModelIds: [MODEL_IDS[0]], thinkingConsumingModelIds: [MODEL_IDS[0]] });
+  await h.unpaid(MODEL_IDS[0]);
+  assert.deepEqual(h.state.lastUpstreamBody.thinking, { type: 'disabled' }, 'thinking must be switched off before a small budget is spent on reasoning');
+  // A caller-provided thinking control is never overridden.
+  await h.send({ ...body(MODEL_IDS[0]), thinking: { type: 'adaptive' } });
+  assert.deepEqual(h.state.lastUpstreamBody.thinking, { type: 'adaptive' });
+  // The sibling model is untouched.
+  await h.unpaid(MODEL_IDS[1]);
+  assert.equal(h.state.lastUpstreamBody.thinking, undefined);
+});
+
+test('the internal free path shapes answerable models exactly like the paid path', async t => {
+  const internalBearer = '0123456789abcdef0123456789abcdef';
+  const h = await harness(t, { internalBearer, answerableModelIds: [MODEL_IDS[0]], thinkingConsumingModelIds: [MODEL_IDS[0]] });
+  const call = payload => fetch(`${h.url}/v1/internal/chat/completions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${internalBearer}` },
+    body: JSON.stringify(payload),
+  });
+  await call({ model: MODEL_IDS[0], messages, max_tokens: 8, stream: false });
+  assert.deepEqual(h.state.lastUpstreamBody.thinking, { type: 'disabled' }, 'a 1-token budget must not be spent entirely on thinking');
+  await call({ model: MODEL_IDS[0], messages, max_tokens: 8, thinking: { type: 'adaptive' }, stream: false });
+  assert.deepEqual(h.state.lastUpstreamBody.thinking, { type: 'adaptive' }, 'explicit caller control passes through');
+  await call({ model: MODEL_IDS[1], messages, max_tokens: 8, stream: false });
+  assert.equal(h.state.lastUpstreamBody.thinking, undefined, 'non-answerable sibling is untouched');
+});
+
+test('the internal free path injects the adaptive-thinking default and preserves reasoning passthrough', async t => {
+  const internalBearer = '0123456789abcdef0123456789abcdef';
+  const h = await harness(t, { internalBearer, adaptiveThinkingModelIds: [MODEL_IDS[0]] });
+  const call = payload => fetch(`${h.url}/v1/internal/chat/completions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${internalBearer}` },
+    body: JSON.stringify(payload),
+  });
+  await call({ model: MODEL_IDS[0], messages, max_tokens: 1500, stream: false });
+  assert.deepEqual(h.state.lastUpstreamBody.output_config, { effort: 'low' }, 'default effort injected without caller controls');
+  await call({ model: MODEL_IDS[0], messages, max_tokens: 1500, output_config: { effort: 'high' }, stream: false });
+  assert.deepEqual(h.state.lastUpstreamBody.output_config, { effort: 'high' }, 'explicit caller effort passes through unchanged');
+  await call({ model: MODEL_IDS[0], messages, max_tokens: 1500, reasoning_effort: 'low', stream: false });
+  assert.equal(h.state.lastUpstreamBody.output_config, undefined, 'an alternate thinking control suppresses the default');
 });

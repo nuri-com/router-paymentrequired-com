@@ -137,7 +137,7 @@ const mppCredential = (params, preimage, requestOverride) => {
 
 test('the catalog and health endpoint advertise the L402 rail as in rollout', async t => {
   const h = await harness(t);
-  const catalog = await (await fetch(`${h.url}/v1/models`)).json();
+  const catalog = h.core.models;
   const payment = catalog.data[0].payment;
   assert.equal(payment.l402.protocol, 'L402');
   assert.equal(payment.l402.scheme, 'bolt11');
@@ -384,8 +384,8 @@ test('the 402 carries an MPP Payment challenge next to L402, bound to the same i
   assert.ok(params.expires, 'expires is present');
   const request = JSON.parse(b64urlDecode(params.request));
   assert.equal(request.methodDetails.invoice, challenge.invoice, 'the MPP request carries the same BOLT11');
-  assert.equal(request.currency, 'sat');
-  assert.equal(request.amount, SATS);
+  assert.equal(request.currency, 'BTC');
+  assert.equal(request.amount, String(SATS));
 });
 
 test('an MPP Payment client pays the challenge and replays for free (cash pay interop)', async t => {
@@ -396,9 +396,18 @@ test('an MPP Payment client pays the challenge and replays for free (cash pay in
   const paid = await h.send(body(MODEL_IDS[0]), { Authorization: mppCredential(params, preimage) });
   assert.equal(paid.status, 200);
   assert.equal(paid.headers.get('X-Charged-Sats'), String(SATS));
+  assert.equal(paid.headers.get('Cache-Control'), 'private');
+  const receipt = JSON.parse(b64urlDecode(paid.headers.get('Payment-Receipt')));
+  assert.equal(receipt.method, 'lightning');
+  assert.equal(receipt.challengeId, challenge.macaroon);
+  assert.equal(receipt.reference, h.core.db.prepare('SELECT payment_hash FROM l402_invoices').get().payment_hash);
+  assert.equal(receipt.status, 'success');
+  assert.ok(!Number.isNaN(Date.parse(receipt.timestamp)));
+  assert.equal(JSON.stringify(receipt).includes(preimage), false, 'the receipt never exposes the bearer preimage');
   const replay = await h.send(body(MODEL_IDS[0]), { Authorization: mppCredential(params, preimage) });
   assert.equal(replay.status, 200);
   assert.equal(replay.headers.get('X-Charged-Sats'), '0', 'same credential replays at zero charge');
+  assert.equal(replay.headers.get('Payment-Receipt'), paid.headers.get('Payment-Receipt'), 'a replay retains the original settlement receipt');
   assert.equal(h.count('l402_invoices', 'completed'), 1);
   assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 1 });
 });
@@ -408,7 +417,7 @@ test('an MPP credential echoing a foreign invoice is refused, and malformed MPP 
   const { challenge, www } = await h.unpaid();
   const params = mppParams(mppSegment(www));
   const { preimage } = h.payL402(challenge);
-  const foreign = b64urlEncode(JSON.stringify({ amount: SATS, currency: 'sat', methodDetails: { invoice: 'lnbcrt9n1pstubforeignxxxxxxxxxxxxxxxxxxxxxxxxx' } }));
+  const foreign = b64urlEncode(JSON.stringify({ amount: String(SATS), currency: 'BTC', methodDetails: { invoice: 'lnbcrt9n1pstubforeignxxxxxxxxxxxxxxxxxxxxxxxxx' } }));
   const res = await h.send(body(MODEL_IDS[0]), { Authorization: mppCredential(params, preimage, foreign) });
   assert.equal(res.status, 402);
   assert.equal((await res.json()).error, 'invalid_l402', 'the echoed invoice must equal the row BOLT11');
@@ -417,6 +426,22 @@ test('an MPP credential echoing a foreign invoice is refused, and malformed MPP 
   assert.equal((await malformed.json()).error, 'invalid_l402');
   assert.equal(h.count('l402_invoices', 'completed'), 0);
   assert.equal(h.count('l402_preimages'), 0, 'nothing is reserved by refused proofs');
+});
+
+test('an MPP credential must echo every issued challenge field exactly', async t => {
+  const h = await harness(t);
+  const { challenge, www } = await h.unpaid();
+  const params = mppParams(mppSegment(www));
+  const { preimage } = h.payL402(challenge);
+  for (const [field, value] of [['realm', 'foreign.invalid'], ['method', 'other'], ['intent', 'session'], ['expires', new Date(Date.now() + 60000).toISOString()]]) {
+    const altered = { ...params, [field]: value };
+    const res = await h.send(body(MODEL_IDS[0]), { Authorization: mppCredential(altered, preimage) });
+    assert.equal(res.status, 402, field);
+    assert.equal((await res.json()).error, 'invalid_l402');
+  }
+  assert.equal(h.count('l402_preimages'), 0, 'altered challenges never reserve the preimage');
+  const paid = await h.send(body(MODEL_IDS[0]), { Authorization: mppCredential(params, preimage) });
+  assert.equal(paid.status, 200);
 });
 
 test('a private Idempotency-Key re-issues the SAME invoice while unpaid and recovers the paid answer for free', async t => {
@@ -453,7 +478,7 @@ test('cross-rail: the Idempotency-Key recovers an L402-paid answer at zero charg
   // the answer for free — the twin row is 'rejected' with the delivered marker.
   const recovered = await h.send(body(MODEL_IDS[0]), { 'Idempotency-Key': key });
   assert.equal(recovered.status, 200, 'the paid answer is recoverable by its private key');
-  assert.equal(recovered.headers.get('X-Charged-USDC'), '0');
+  assert.equal(recovered.headers.get('X-Charged-Sats'), '0');
   assert.equal((await recovered.json()).choices[0].message.content, ANSWER);
   assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 1 });
 });
@@ -465,8 +490,8 @@ test('one answer is sold once: paying in sats retires the x402 twin, and vice ve
   assert.equal((await lightning.send(body(MODEL_IDS[0]), { Authorization: authorization(first.challenge, preimage) })).status, 200);
   // The same answer can no longer be bought with x402: the twin is retired.
   const x402After = await lightning.send(body(MODEL_IDS[0]), { 'PAYMENT-SIGNATURE': encodePaymentSignatureHeader(await lightning.sign(first.quote)) });
-  assert.equal(x402After.status, 402);
-  assert.equal((await x402After.json()).error, 'answer_already_delivered_via_l402');
+  assert.equal(x402After.status, 409);
+  assert.match((await x402After.json()).error, /already delivered over Lightning/);
   assert.deepEqual(lightning.counters, { verify: 0, settle: 0, inference: 1 }, 'the x402 rail never even verified');
 
   const wallet = await harness(t);
@@ -532,10 +557,9 @@ test('a deployment with no issuer at all serves exactly the x402 rail it served 
   assert.equal(www, null);
   assert.ok(res.headers.get('PAYMENT-REQUIRED'));
   assert.deepEqual((await (await fetch(`${h.url}/healthz`)).json()).rails, ['x402']);
-  const catalog = await (await fetch(`${h.url}/v1/models`)).json();
-  assert.equal(catalog.data[0].payment.l402, undefined);
+  assert.equal(h.core.models.data[0].payment.l402, undefined);
   const attempted = await h.send(body(MODEL_IDS[0]), { Authorization: `L402 ${'a'.repeat(48)}:${'b'.repeat(64)}` });
-  assert.equal(attempted.status, 400);
+  assert.equal(attempted.status, 402);
   assert.match((await attempted.json()).error, /not enabled/);
   const paid = await h.send(body(MODEL_IDS[0]), { 'PAYMENT-SIGNATURE': encodePaymentSignatureHeader(await h.sign(quote)) });
   assert.equal(paid.status, 200);
@@ -547,7 +571,7 @@ test('an issuer declaring settleMode "direct" is carried through the challenge a
   const h = await harness(t, { issuer: createStubIssuer({ seed: 'l402-direct', settleMode: 'direct' }) });
   const { challenge, l402 } = await h.unpaid();
   assert.equal(l402.settle_mode, 'direct');
-  assert.equal((await (await fetch(`${h.url}/v1/models`)).json()).data[0].payment.l402.settleMode, 'direct');
+  assert.equal(h.core.models.data[0].payment.l402.settleMode, 'direct');
   const { preimage } = h.payL402(challenge);
   const paid = await h.send(body(MODEL_IDS[0]), { Authorization: authorization(challenge, preimage) });
   assert.equal(paid.status, 200);

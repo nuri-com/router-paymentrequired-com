@@ -21,15 +21,22 @@ import { ExactEvmScheme } from '@x402/evm/exact/server';
 import { decodePaymentSignatureHeader, encodePaymentRequiredHeader, encodePaymentResponseHeader } from '@x402/core/http';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { Readable } from 'node:stream';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getAddress, isAddress } from 'viem';
 import { MAX_AUTHORIZED_ATOMIC, RATES, TARIFF, billUsage, formatAtomic, readUsage, withInvoice } from './metering.mjs';
-import { createL402Rail } from './l402.mjs';
+import { billUsageForModel, modelTariffMap, ratesForModel, tariffForModel } from './tariff.mjs';
+import { INTERNAL_BEARER_PATTERN, bearerTokenMatches, classifyProbe, createCreditHealthCatalog, mountCreditHealth, readBearerToken } from './credit-health.mjs';
 import { mountMcp } from './mcp.mjs';
-import { mountGatewayChat } from './gateway-chat.mjs';
+import { observeSseHealth } from './stream-health.mjs';
+import { mountPublicModelTests } from './public-model-tests.mjs';
+import { ABL_MODEL, mountAbliterated } from './abliterated.mjs';
+import { createExpert } from './expert.mjs';
 import { mountOrbs } from './orbs-gate.mjs';
+import { createL402Rail } from './l402.mjs';
+import { mountPrepaidStreaming } from './prepaid-streaming.mjs';
 
 export const POSTPRICED_MODE = 'exact-after-answer';
 export const PAYAI_FACILITATOR = 'https://facilitator.payai.network';
@@ -42,26 +49,135 @@ const PATH = '/v1/chat/completions';
 const CEILING = BigInt(MAX_AUTHORIZED_ATOMIC);
 const IDEMPOTENCY_KEY = /^[A-Za-z0-9._-]{8,128}$/;
 const INVOICE_TOKEN = /^[0-9a-f]{48}$/;
+// App version, read from package.json so the health endpoint and the README never
+// drift apart. `built_at`/`built_by` come from the deploy env (see Dockerfile/run).
+const APP_VERSION = (() => { try { return JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version || 'unknown'; } catch { return 'unknown'; } })();
+// Context windows per model id, surfaced on /v1/models so OpenAI-compatible clients
+// (Hermes) stop probing-down to a fallback that is too small for long conversations.
+// Confirmed by the authenticated Kimi Coding /v1/models catalog.
+const KIMI_CONTEXT = { 'k3.1-pro': 1048576, 'k3.1-pro-highspeed': 1048576, 'kimi-for-coding': 1048576, 'kimi-for-coding-highspeed': 262144 };
+const ABLITERATED_CONTEXT = { 'abliterated-model-large-v2': 1000000, 'abliterated-model-large': 1000000, 'abliterated-model': 1000000 };
+const MODEL_CONTEXT = {
+  ...KIMI_CONTEXT,
+  ...ABLITERATED_CONTEXT,
+  // No Claude entries: the four Claude IDs are retired from the catalog (see the
+  // "Retired upstreams" note in README). Their 1M context entries would otherwise be
+  // dead configuration for models nobody can select any more.
+  'gemini-3.5-flash-lite': 1048576, 'gemini-3.8-flash-high': 1048576, 'gemini-4-argon-high': 1048576,
+  'muse-wonder-1.0': 1048576, 'muse-wonder-1.0-contributor': 1048576,
+  // allmodels.io via CPA, pinned to the hopper/experiential providers (cliproxyapi payload override).
+  'deepseek-v4.1-flash-abliterated': 1048576,
+  // allmodels.io abliterated models, also via CPA with an explicit provider order
+  // (cliproxyapi payload override): glm-5.3-abliterated abliteration>experiential>refuseless,
+  // glm-5.3-flash-abliterated experiential>refuseless, qwen3.8-27b-abliterated audn only.
+  // Context windows are the provider-reported values from the live probe.
+  'glm-5.3-abliterated': 1048576, 'glm-5.3-flash-abliterated': 1048576, 'qwen3.8-27b-abliterated': 262144,
+  'abliterated-model-large-v2': 1000000,
+};
+// OpenRouter free models (served through the free internal path, never the paid path).
+// Context windows come from OpenRouter's live /models catalog (read on 2026-09-18).
+const FREE_MODEL_CONTEXT = {
+
+};
 const sameAddress = (a, b) => typeof a === 'string' && b !== undefined && a.toLowerCase() === b.toLowerCase();
 const hash = value => createHash('sha256').update(value).digest('hex');
-const limits = { requestBytes: 16384, outputTokens: 512, messages: 16, streaming: 'not supported (buffered JSON)' };
+const limits = { requestBytes: null, outputTokens: null, messages: null, streaming: 'buffered JSON (paid path), realtime SSE (free path)' };
+
+
+// NOTE: reasoning models (e.g. Atria) stream their internal chain-of-thought in
+// `delta.reasoning_content` and the actual answer in `delta.content`. Do NOT merge
+// reasoning into content — that surfaces the model's thinking as if it were the
+// answer (bug seen in production: "each word separately" gibberish). Pass both
+// fields through verbatim; OpenAI-compatible clients show/hide reasoning on their
+// own. The paid path's "no valid answer" check requires a non-empty `content` only.
 
 /**
  * Builds the exact-after-answer core. `validateBody`/`normalizeModelIds` are the
  * shared server.mjs validators passed in by createApp (no import cycle).
- *
- * `l402` (optional) = `{ issuer, priceProvider, minSats?, invoiceTtlMs? }` turns on
- * the Lightning rail in addition to x402. Omitted, everything below behaves exactly
- * as before.
  */
-export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath = '.state/postpriced.sqlite', modelIds, network, facilitatorUrl = PAYAI_FACILITATOR, facilitator, revision = 'development', l402, orbs, validateBody, normalizeModelIds }) {
+export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath = '.state/postpriced.sqlite', modelIds, network, facilitatorUrl = PAYAI_FACILITATOR, facilitator, revision = 'development', orbs, validateBody, normalizeModelIds, internalBearer, expertBearer, expertModelIds, probeTimeoutMs, openrouterKey, kimiKey, openrouterFreeModelIds, abliteratedKey, abliteratedModelIds, adaptiveThinkingModelIds, thinkingConsumingModelIds, answerableModelIds, l402: l402Options, endpointAliases = [] }) {
   if (facilitatorUrl !== PAYAI_FACILITATOR || (network !== undefined && network !== BASE_NETWORK)) throw new Error('Unsupported or mismatched payment-network policy');
   if (!isAddress(sellerAddress) || !upstreamKey || typeof validateBody !== 'function' || typeof normalizeModelIds !== 'function') throw new Error('Seller, private upstream key and shared validators required');
+  if (internalBearer != null && !INTERNAL_BEARER_PATTERN.test(internalBearer)) throw new Error('Internal bearer must be 16–256 letters, digits, dots, underscores or hyphens');
   const publicUrl = new URL(endpoint);
   if (publicUrl.protocol !== 'https:' || publicUrl.pathname !== PATH || publicUrl.search || publicUrl.hash || publicUrl.username || publicUrl.password) throw new Error('Canonical HTTPS inference endpoint required');
   const upstream = new URL(upstreamUrl);
   if (upstream.protocol !== 'http:' || upstream.hostname !== '127.0.0.1' || upstream.pathname !== PATH) throw new Error('Upstream must be loopback inference endpoint');
   const pricedModels = normalizeModelIds(modelIds);
+  const kimiModels = pricedModels.filter(id => Object.hasOwn(KIMI_CONTEXT, id));
+  if (kimiModels.length && (typeof kimiKey !== 'string' || !/^[A-Za-z0-9._-]{16,512}$/.test(kimiKey))) throw new Error('Configured Kimi Coding models require a valid KIMI_API_KEY');
+  // Optional second upstream: Abliteration.ai (uncensored) models, routed on their
+  // own key like the Kimi/OpenRouter special-cases above.
+  const abliteratedIds = abliteratedModelIds === undefined ? Object.keys(ABLITERATED_CONTEXT) : abliteratedModelIds;
+  const abliteratedModels = (Array.isArray(abliteratedIds) && abliteratedIds.length === 0 ? [] : normalizeModelIds(abliteratedIds)).filter(id => pricedModels.includes(id));
+  if (abliteratedModels.length && (typeof abliteratedKey !== 'string' || !/^ak_[A-Za-z0-9_.-]{8,512}$/.test(abliteratedKey))) throw new Error('Configured Abliteration models require a valid ABLITERATED_API_KEY (ak_*)');
+  if (expertBearer != null && !INTERNAL_BEARER_PATTERN.test(expertBearer)) throw new Error('Expert bearer must be 16–256 letters, digits, dots, underscores or hyphens');
+  // Expert order: k3.1-pro first, then (optionally) one fallback. Claude is retired
+  // (upstream 503 `auth_unavailable` for the whole organization), so the default is
+  // the Kimi route instead. An explicit, deploy-supplied list still wins and is
+  // validated strictly: it must be non-empty, because normalizeModelIds rejects `[]`
+  // (unlike abliteratedModelIds, which is special-cased above). Only the DEFAULT path
+  // may come out empty — the filter drops k3.1-pro when it is not priced — and that
+  // is legal: createExpert takes zero model ids and ask_expert answers 503 until an
+  // expert is configured.
+  const expertModels = expertModelIds === undefined
+    ? ['k3.1-pro'].filter(id => pricedModels.includes(id))
+    : normalizeModelIds(expertModelIds);
+  if (expertModels.length > 2 || expertModels.some(id => !pricedModels.includes(id))) throw new Error('Configure one or two priced expert model IDs');
+  // Optional second upstream: OpenRouter free models, served ONLY through the free
+  // internal path (never billed). A model id in `openrouterFreeModelIds` routes to
+  // OpenRouter instead of the loopback CPA. Present only when a key is configured.
+  const openrouterFree = (openrouterFreeModelIds ?? []).length ? normalizeModelIds(openrouterFreeModelIds) : [];
+  // Adaptive-thinking models (e.g. claude-fable-5-1) cannot have thinking disabled:
+  // the upstream ignores `thinking.type.disabled` and rejects `reasoning_effort`. Left
+  // unconstrained they autonomously allocate a thinking budget that scales with
+  // max_tokens and can consume the whole budget, returning empty `content` (and no
+  // `reasoning_content` to show for it). Inject a sane default
+  // (`output_config.effort: "low"`) for these models unless the caller already sent a
+  // thinking control, so the answer always survives the thinking phase. Deepseek-style
+  // reasoning models are unaffected: they already emit `reasoning_content`, which the
+  // internal path passes through verbatim.
+  const adaptiveThinking = new Set(((adaptiveThinkingModelIds ?? []).length ? normalizeModelIds(adaptiveThinkingModelIds) : []).map(id => id.toLowerCase()));
+  // Probe/inference shaping sets: models whose answer only survives when thinking is
+  // switched off (`answerable`), and models that spend a small budget on thinking
+  // (`thinkingConsuming`). Both are declared before first use so they thread into
+  // mountCreditHealth, the background prober and the paid path.
+  const thinkingConsuming = new Set(((thinkingConsumingModelIds ?? []).length ? normalizeModelIds(thinkingConsumingModelIds) : []).map(id => id.toLowerCase()));
+  const answerable = new Set(((answerableModelIds ?? []).length ? normalizeModelIds(answerableModelIds) : []).map(id => id.toLowerCase()));
+  const withDefaultThinkingControls = body => {
+    if (!body || typeof body !== 'object') return body;
+    if (kimiModels.includes(body.model) && body.reasoning_effort == null && body.thinking == null && body.output_config == null) return { ...body, reasoning_effort: 'low' };
+    if (!adaptiveThinking.has(String(body.model ?? '').toLowerCase())) return body;
+    if (body.output_config != null || body.thinking != null || body.reasoning_effort != null) return body;
+    return { ...body, output_config: { effort: 'low' } };
+  };
+  // Some upstreams (Xiaomi MiMo) spend a whole small max_tokens on reasoning and
+  // return `finish_reason: length` with EMPTY content, which callers cannot use and
+  // the metered paid path rejects as "no valid upstream answer" (the paid route then
+  // answers upstream-502 although the inference itself succeeded). These models answer
+  // reliably when thinking is switched off with the upstream's own switch, so inject
+  // `thinking.type: disabled` for them before a small budget is spent on thinking.
+
+  const withAnswerableBody = body => {
+    if (!body || typeof body !== 'object') return body;
+    const prepared = withDefaultThinkingControls(body);
+    if (!answerable.has(String(prepared.model ?? '').toLowerCase())) return prepared;
+    if (prepared.thinking != null || prepared.output_config != null) return prepared;
+    return { ...prepared, thinking: { type: 'disabled' } };
+  };
+  const openrouterEndpoint = openrouterKey != null
+    ? (() => { const u = new URL('https://openrouter.ai/api/v1/chat/completions'); if (!/^sk-or-v1-/.test(openrouterKey)) throw new Error('OpenRouter key must be sk-or-v1-*'); return u; })()
+    : null;
+  if (openrouterFree.length && !openrouterEndpoint) throw new Error('OpenRouter free models require an upstream key');
+  if (openrouterFree.some(id => !id.endsWith(':free') || pricedModels.some(p => p.toLowerCase() === id.toLowerCase()))) throw new Error('Free model ids must be :free and separate from priced models');
+  const allModels = [...pricedModels, ...openrouterFree];
+  const routeForModel = model => abliteratedModels.includes(model)
+    ? { upstreamUrl: 'https://api.abliteration.ai/v1/chat/completions', upstreamKey: abliteratedKey }
+    : kimiModels.includes(model)
+    ? { upstreamUrl: 'https://api.kimi.com/coding/v1/chat/completions', upstreamKey: kimiKey }
+    : openrouterFree.includes(model)
+      ? { upstreamUrl: openrouterEndpoint, upstreamKey: openrouterKey }
+      : { upstreamUrl, upstreamKey };
   const mcpEndpoint = new URL('/mcp', publicUrl).href;
   const scheme = new ExactEvmScheme();
   const baseline = await scheme.parsePrice('$0.001', BASE_NETWORK);
@@ -81,29 +197,73 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     return { scheme: 'exact', network: BASE_NETWORK, amount: priced.amount, asset: priced.asset, payTo: sellerAddress, maxTimeoutSeconds: 600, extra: { ...priced.extra, assetTransferMethod: 'eip3009' } };
   };
   const invoiceUrl = (base, token) => `${base}?invoice=${token}`;
-  // One 402, both challenges. `l402Challenge` is the Lightning rail's challenge for
-  // the SAME withheld answer and is only present when that rail is enabled; the x402
-  // challenge is byte-for-byte what it was before.
-  const challenge = async (base, model, atomic, token, error = 'payment_required', l402Challenge = null) => {
+  const challenge = async (base, model, atomic, token, error = 'payment_required') => {
+    const pricing = tariffForModel(model);
     const paymentRequired = {
       x402Version: 2,
-      resource: { url: invoiceUrl(base, token), description: `mainnet Base LLM; exact ${formatAtomic(atomic)} USDC invoice for the answer already generated and metered from the provider's reported usage (${TARIFF.input_per_million}/M input + ${TARIFF.output_per_million}/M output + ${TARIFF.request_fee} request fee); direct USDC via x402 exact (EIP-3009); no Gateway deposit; keep this private invoice URL for the paid retry`, mimeType: 'application/json' },
+      resource: { url: invoiceUrl(base, token), description: `mainnet Base LLM; exact ${formatAtomic(atomic)} USDC invoice for the answer already generated and metered from the provider's reported usage (${pricing.input_per_million}/M input + ${pricing.output_per_million}/M output + ${pricing.request_fee} request fee); direct USDC via x402 exact (EIP-3009); no Gateway deposit; keep this private invoice URL for the paid retry`, mimeType: 'application/json' },
       accepts: [await requirementsFor(atomic)],
-      model, pricing: { ...TARIFF }, max_cost_usdc: TARIFF.max_authorized_usdc, flow: 'prepare_answer_then_exact_invoice',
+      model, pricing, max_cost_usdc: pricing.max_authorized_usdc, flow: 'prepare_answer_then_exact_invoice',
     };
-    return { status: 402, headers: {
-      'PAYMENT-REQUIRED': encodePaymentRequiredHeader(paymentRequired),
-      ...(l402Challenge ? { 'WWW-Authenticate': l402Challenge.header } : {}),
-    }, body: { error, ...(model ? { model } : {}), ...(l402Challenge ? { l402: l402Challenge.body } : {}) } };
+    return { status: 402, headers: { 'PAYMENT-REQUIRED': encodePaymentRequiredHeader(paymentRequired) }, body: { error, ...(model ? { model } : {}) } };
   };
   // Non-payable metadata: the exact invoice can only be minted after an answer exists.
   const estimateQuote = (model = pricedModels[0]) => ({
-    model, network: BASE_NETWORK, asset: BASE_USDC, pay_to: sellerAddress, pricing: { ...TARIFF },
+    model, network: BASE_NETWORK, asset: BASE_USDC, pay_to: sellerAddress, pricing: tariffForModel(model),
     max_cost_usdc: TARIFF.max_authorized_usdc, flow: 'prepare_answer_then_exact_invoice', payable: false,
     resource: { url: endpoint },
     note: 'Non-payable estimate: the exact amount is the metered usage of the answer generated for this request; the payable 402/invoice is returned only after the answer exists.',
   });
+  // The internal credit health catalog: one probe per model, never on the payment path.
+  // Probe budget. A sweep tick only probes models whose last observation is due, so the
+  // prober never burns the quota it is meant to measure: OpenRouter free tier is 1000
+  // requests/day for ALL free ids together (20 ids x 1440 ticks would exhaust it in
+  // ~50 minutes), and subscription pools count every max_tokens:1 probe as a request.
+  const freeIds = new Set(openrouterFree);
+  const PROBE_EVERY_MS = { paidOk: 4 * 60_000, paidFailed: 15 * 60_000, freeOk: 60 * 60_000, freeFailed: 60 * 60_000 };
+  const FREE_STALE_MS = 75 * 60_000;
+  const health = createCreditHealthCatalog({ maxConcurrentProbes: 4, staleMsFor: model => freeIds.has(model) ? FREE_STALE_MS : undefined });
+  const probeDue = (model, now = Date.now()) => {
+    const entry = health.get(model);
+    if (!entry?.observed_at) return true;
+    const free = freeIds.has(model);
+    const every = entry.severity === 'ok' ? (free ? PROBE_EVERY_MS.freeOk : PROBE_EVERY_MS.paidOk) : (free ? PROBE_EVERY_MS.freeFailed : PROBE_EVERY_MS.paidFailed);
+    return now - entry.observed_at >= every;
+  };
+  // Live quota feedback: when a REAL request gets a 429/402/403/5xx from the upstream,
+  // reclassify that model in the health catalog immediately (not on the next 5-min probe)
+  // so it leaves the /v1/models catalog at once. A `warn`/`down` classification hides the
+  // model; a healthy one keeps it. Never throws — feedback is best-effort.
+  const noteUpstream = (model, httpStatus, text, previousSeq) => {
+    if (model === ABL_MODEL) return; // GPU lifecycle is never a background health-probe target.
+    try {
+      let payload = null;
+      try { payload = text?.length ? JSON.parse(text) : null; } catch { payload = null; }
+      const classified = classifyProbe({ httpStatus, payload });
+      if (classified.severity === 'ok' && health.get(model)?.probe_seq !== previousSeq) return;
+      health.record({ model, http_status: httpStatus, ...classified });
+    } catch { /* best-effort */ }
+  };
   const getPaymentRequired = (url = endpoint, model = pricedModels[0]) => ({ ...estimateQuote(model), x402Version: 2, resource: { url, description: 'non-payable estimate; the exact invoice is returned after the answer is generated and metered', mimeType: 'application/json' }, accepts: [] });
+  // Builds the /v1/models catalog for the given ids. Used both for the static full
+  // list and the credit-filtered "servable" list.
+  const buildCatalog = ids => ({ object: 'list', pricing: { ...TARIFF }, tariffs: modelTariffMap(ids), data: ids.map(id => ({ id, object: 'model', context_length: MODEL_CONTEXT[id] || 128000, payment: {
+    protocol: 'x402-v2', scheme: 'exact', network: BASE_NETWORK, asset: BASE_USDC, assetTransferMethod: 'eip3009',
+    facilitator: facilitatorUrl, payTo: sellerAddress, billing: 'actual_tokens_exact_after_answer', unit: 'actual_tokens_and_request',
+    gatewayDepositRequired: false, restrictedPayer: false, restrictedTestnet: false, priceUSDC: tariffForModel(id).request_fee,
+    responseRecoveryHours: 24, pricing: tariffForModel(id),
+    ...(l402Options ? { l402: { protocol: 'L402', scheme: 'bolt11', unit: 'sats', settleMode: l402Options.issuer.settleMode, inRollout: true, minSats: l402Options.minSats ?? 1, challenge: 'WWW-Authenticate: L402 macaroon="<token>", invoice="<bolt11>"', authorization: 'Authorization: L402 <token>:<preimage>' } } : {}),
+    prepaid_streaming: { enabled: true, realtime_sse: true, package_usdc: '1', rails: ['x402', ...(l402Options ? ['l402'] : [])], purchase_endpoint: new URL('../credits', endpoint).href, balance_endpoint: new URL('../credits', endpoint).href, credential: 'Authorization: Bearer <credit_key> or cached L402 credential', billing: 'actual_reported_usage_debited_from_reusable_remainder' },
+  }, limits })) });
+  // Full catalog (all configured models) plus the credit-filtered view (only models
+  // that still have credit — what OpenRouter-style clients should actually see).
+  // Free routes can also fail or exhaust quota; use the same availability filter.
+  const models = buildCatalog(pricedModels);
+  const buildFreeCatalog = ids => ({ object: 'list', data: ids.map(id => ({ id, object: 'model', context_length: FREE_MODEL_CONTEXT[id] || 128000, free: true })) });
+  const servableModels = () => {
+    const priced = buildCatalog(health.servable(pricedModels));
+    return { ...priced, data: [...priced.data, ...buildFreeCatalog(health.servable(openrouterFree)).data] };
+  };
   if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(dbPath);
   db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
@@ -111,6 +271,8 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     CREATE TABLE IF NOT EXISTS postpriced_nonces (nonce TEXT PRIMARY KEY, invoice_hash TEXT NOT NULL, request_id TEXT NOT NULL, state TEXT NOT NULL, receipt TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
     CREATE UNIQUE INDEX IF NOT EXISTS postpriced_key ON postpriced_invoices(key_hash, request_hash) WHERE key_hash IS NOT NULL;
     CREATE INDEX IF NOT EXISTS postpriced_expiry ON postpriced_invoices(state, expires_at)`);
+  const l402 = l402Options ? createL402Rail({ db, ...l402Options, invoiceTtlMs: QUOTE_TTL_MS, endpoint, mcpEndpoint, modelIds: pricedModels, revision }) : null;
+  const l402AnswerState = l402 ? db.prepare('SELECT state FROM l402_invoices WHERE answer_token_hash=?') : null;
   const byToken = db.prepare('SELECT * FROM postpriced_invoices WHERE token_hash=?');
   const byKey = db.prepare('SELECT * FROM postpriced_invoices WHERE key_hash=? AND request_hash=?');
   const byNonce = db.prepare('SELECT * FROM postpriced_nonces WHERE nonce=?');
@@ -121,40 +283,16 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   const setNonce = db.prepare('UPDATE postpriced_nonces SET state=?, receipt=? WHERE nonce=?');
   const prune = () => db.prepare("DELETE FROM postpriced_invoices WHERE state='quoted' AND expires_at<?").run(Date.now());
   let generating = 0;
-
-  // Third rail, in rollout: L402 over Lightning. It shares this journal database
-  // and the SAME withheld answer, and it is only built when an issuer is injected,
-  // so a deployment without one keeps serving exactly the x402 response it did
-  // before. The rail never touches the x402 settlement path below.
-  const rail = l402 ? createL402Rail({
-    db, issuer: l402.issuer, priceProvider: l402.priceProvider,
-    minSats: l402.minSats, invoiceTtlMs: l402.invoiceTtlMs ?? QUOTE_TTL_MS, issuerTimeoutMs: l402.issuerTimeoutMs,
-    endpoint, mcpEndpoint, modelIds: pricedModels, revision,
-  }) : null;
-
-  const models = { object: 'list', pricing: { ...TARIFF }, data: pricedModels.map(id => ({ id, object: 'model', payment: {
-    protocol: 'x402-v2', scheme: 'exact', network: BASE_NETWORK, asset: BASE_USDC, assetTransferMethod: 'eip3009',
-    facilitator: facilitatorUrl, payTo: sellerAddress, billing: 'actual_tokens_exact_after_answer', unit: 'actual_tokens_and_request',
-    gatewayDepositRequired: false, restrictedPayer: false, restrictedTestnet: false, priceUSDC: TARIFF.request_fee,
-    responseRecoveryHours: 24, pricing: { ...TARIFF },
-    // Third rail, in rollout: the same withheld answer can also be paid in sats.
-    ...(rail ? { l402: {
-      protocol: 'L402', scheme: 'bolt11', unit: 'sats', settleMode: rail.settleMode, minSats: rail.minSats,
-      billing: 'actual_tokens_exact_after_answer', inRollout: true, pricing: rail.pricing,
-      challenge: 'WWW-Authenticate: L402 macaroon="<token>", invoice="<bolt11>"',
-      authorization: 'Authorization: L402 <token>:<preimage>',
-      note: 'The preimage of the issued BOLT11 is the payment proof; no node RPC and no router account are involved.',
-    } } : {}),
-  }, limits })) };
+  // ponytail: one process owns this journal; use durable generation claims before adding workers.
+  const pendingKeys = new Set();
 
   const failure = (status, error, requestId, headers = {}) => ({ status, headers, body: { error, ...(requestId ? { requestId } : {}) } });
   const invoiceOf = (row, replay) => ({
-    scheme: 'exact', network: BASE_NETWORK, currency: TARIFF.currency, tariff_version: TARIFF.version,
+    scheme: 'exact', network: BASE_NETWORK, currency: TARIFF.currency, tariff_version: tariffForModel(row.model).version,
     usage: JSON.parse(row.usage),
-    rates: { input_atomic_per_token: RATES.inputAtomicPerToken.toString(), output_atomic_per_token: RATES.outputAtomicPerToken.toString(), request_fee_atomic: RATES.feeAtomic.toString() },
+    rates: { input_atomic_per_million: ratesForModel(row.model).inputAtomicPerMillion.toString(), output_atomic_per_million: ratesForModel(row.model).outputAtomicPerMillion.toString(), request_fee_atomic: ratesForModel(row.model).feeAtomic.toString() },
     amount_atomic: row.atomic, amount_usdc: formatAtomic(row.atomic),
-    authorized_max_atomic: row.atomic, authorized_max_usdc: formatAtomic(row.atomic),
-    client_budget_max_usdc: TARIFF.max_authorized_usdc,
+    authorized_max_atomic: MAX_AUTHORIZED_ATOMIC, authorized_max_usdc: TARIFF.max_authorized_usdc,
     charged_usdc: replay ? '0' : formatAtomic(row.atomic), replayed: !!replay,
     asset: BASE_USDC, pay_to: sellerAddress,
     receipt: row.receipt ? { ...JSON.parse(row.receipt), network: BASE_NETWORK } : null,
@@ -173,50 +311,70 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     return auth && isAddress(auth.from) && typeof auth.nonce === 'string' ? `${BASE_NETWORK}:${auth.from.toLowerCase()}:${auth.nonce.toLowerCase()}` : null;
   };
 
+  const withL402Challenge = (result, x402Token) => {
+    const lightning = l402?.challengeFor(x402Token);
+    return lightning ? { ...result, headers: { ...result.headers, 'WWW-Authenticate': lightning.header }, body: { ...result.body, l402: lightning.body } } : result;
+  };
+
   // Unpaid: generate the real answer, meter the ACTUAL reported usage, persist it
   // durably and hand back an exact invoice. The answer itself is never returned.
-  async function prepareUnpaid(body, requestHash, base, keyHash) {
+  async function prepareUnpaid(body, requestHash, base, keyHash, generate, allowGeneration) {
     prune();
     if (keyHash) {
       const existing = byKey.get(keyHash, requestHash);
       if (existing) {
+        const lightningRecovery = l402?.recoverFor(existing.token, keyHash);
+        if (lightningRecovery) return lightningRecovery;
         if (existing.state === 'completed' && existing.receipt) return success(existing, true);
-        if (existing.state === 'quoted' && existing.expires_at > Date.now()) return challenge(base, existing.model, existing.atomic, existing.token, 'payment_required', rail?.challengeFor(existing.token) ?? null);
+        if (existing.state === 'quoted' && existing.expires_at > Date.now()) return withL402Challenge(await challenge(base, existing.model, existing.atomic, existing.token), existing.token);
         if (existing.state === 'settlement_unknown') return failure(503, 'Settlement outcome unknown for this Idempotency-Key; do not pay again', existing.request_id);
-        // The L402 twin retired this row AFTER paying and delivering the answer:
-        // the private key holder recovers that paid answer here at zero charge.
-        if (existing.state === 'rejected' && existing.receipt) {
-          try {
-            if (JSON.parse(existing.receipt).errorReason === 'answer_already_delivered_via_l402') return success(existing, true);
-          } catch { /* malformed receipt falls through to the 409 */ }
-        }
         return failure(409, 'This Idempotency-Key already produced an answer; reuse its private invoice URL or wait for it to expire', existing.request_id);
       }
     }
+    if (!allowGeneration) return failure(409, 'Cached invoice is unavailable or expired; this request will not generate another answer');
+    const pendingKey = keyHash ? `${keyHash}:${requestHash}` : null;
+    if (pendingKey && pendingKeys.has(pendingKey)) return failure(409, 'This request is already generating; retry with the same Idempotency-Key; nothing was charged');
     const outstanding = db.prepare("SELECT COUNT(*) AS n FROM postpriced_invoices WHERE state='quoted' AND expires_at>?").get(Date.now()).n;
     if (outstanding + generating >= MAX_OUTSTANDING_QUOTES) return failure(429, `Too many unpaid quotes outstanding (${MAX_OUTSTANDING_QUOTES}); nothing was charged`);
     if (generating >= MAX_CONCURRENT_GENERATIONS) return failure(429, 'Generation capacity reached; nothing was charged');
     generating++;
+    if (pendingKey) pendingKeys.add(pendingKey);
     const requestId = randomUUID();
+    const previousSeq = health.get(body.model)?.probe_seq;
     try {
       let completion;
+      let notedFailure = false;
       try {
-        const response = await fetch(upstream, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${upstreamKey}` }, body: JSON.stringify({ ...body, stream: false }), redirect: 'error', signal: AbortSignal.timeout(180000) });
-        if (!response.ok) { await response.body?.cancel(); throw new Error('Upstream rejected'); }
+        if (generate) completion = await generate(body);
+        else {
+        const route = routeForModel(body.model);
+        const response = await fetch(route.upstreamUrl, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${route.upstreamKey}` }, body: JSON.stringify(withAnswerableBody({ ...body, stream: false })), redirect: 'error', signal: AbortSignal.timeout((body.model||"").startsWith("devin-") ? 900000 : 180000) });
+        if (!response.ok) { const errText = await response.text().catch(() => ''); noteUpstream(body.model, response.status, errText); notedFailure = true; throw new Error('Upstream rejected'); }
         completion = JSON.parse(await response.text());
-        if (completion.error || completion.choices?.length !== 1 || typeof completion.choices[0]?.message?.content !== 'string' || !completion.choices[0].message.content.length) throw new Error('No valid upstream answer');
-      } catch { return failure(502, 'Upstream failed or returned an incomplete answer; nothing was charged', requestId); }
+        }
+        const message = completion.choices?.[0]?.message;
+        const hasContent = typeof message?.content === 'string' && message.content.length > 0;
+        const hasToolCalls = Array.isArray(message?.tool_calls) && message.tool_calls.some(call =>
+          call?.type === 'function' && typeof call.function?.name === 'string' && call.function.name.length > 0
+          && (typeof call.function?.arguments === 'string'
+            || (call.function?.arguments && typeof call.function.arguments === 'object' && !Array.isArray(call.function.arguments))));
+        if (completion.error || completion.choices?.length !== 1 || (!hasContent && !hasToolCalls)) throw new Error('No valid upstream answer');
+      } catch {
+        if (!notedFailure) noteUpstream(body.model, 502, '');
+        return failure(502, 'Upstream failed or returned an incomplete answer; nothing was charged', requestId);
+      }
       let usage, atomic;
-      try { usage = readUsage(completion); atomic = billUsage(usage); } catch (error) { return failure(502, `${error.message}; nothing was charged`, requestId); }
+      try { usage = readUsage(completion); atomic = billUsageForModel(body.model, usage); } catch (error) { noteUpstream(body.model, 502, ''); return failure(502, `${error.message}; nothing was charged`, requestId); }
       if (atomic > CEILING) return failure(502, `Reported usage bills ${formatAtomic(atomic)} USDC, above the ${TARIFF.max_authorized_usdc} USDC ceiling; nothing was charged`, requestId);
+      noteUpstream(body.model, 200, JSON.stringify(completion), previousSeq);
       const token = randomBytes(24).toString('hex');
       insertInvoice.run(token, hash(token), requestId, requestHash, keyHash, body.model, JSON.stringify(completion), JSON.stringify(usage), atomic.toString(), 'quoted', Date.now() + QUOTE_TTL_MS);
-      // Same answer, second rail: issue the L402 invoice for the bytes we just
-      // metered. A rail that cannot issue (no issuer, no price, issuer down) simply
-      // leaves the x402 challenge in place instead of failing the prepared answer.
-      const l402Challenge = rail ? await rail.issueFor({ base, model: body.model, atomic: atomic.toString(), usage, completion, requestId, requestHash, keyHash, x402Token: token }) : null;
-      return challenge(base, body.model, atomic.toString(), token, 'payment_required', l402Challenge);
-    } finally { generating--; }
+      if (l402) await l402.issueFor({ base, model: body.model, atomic: atomic.toString(), usage, completion, requestId, requestHash, keyHash, x402Token: token });
+      return withL402Challenge(await challenge(base, body.model, atomic.toString(), token), token);
+    } finally {
+      generating--;
+      if (pendingKey) pendingKeys.delete(pendingKey);
+    }
   }
 
   // Paid retry: the private invoice URL selects the withheld answer; the exact
@@ -235,6 +393,9 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     const tokenHash = hash(token);
     const row = byToken.get(tokenHash);
     if (!row || row.request_hash !== requestHash) return failure(402, 'invalid_invoice');
+    const lightningTwin = l402AnswerState?.get(tokenHash)?.state;
+    if (lightningTwin === 'completed') return failure(409, 'This answer was already delivered over Lightning; do not pay again', row.request_id);
+    if (lightningTwin === 'settlement_unknown') return failure(503, 'The Lightning settlement for this answer is uncertain; do not pay again', row.request_id);
     const knownNonce = nonceOf(payment) ? byNonce.get(nonceOf(payment)) : undefined;
     if (row.state === 'completed' && row.receipt) {
       if ((keyHash && row.key_hash === keyHash) || (knownNonce?.state === 'completed' && knownNonce.invoice_hash === tokenHash)) return success(row, true);
@@ -260,19 +421,22 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     if (verification?.isValid !== true) return failure(402, verification?.invalidReason || 'invalid_payment');
     const payer = verification.payer ?? auth.from;
     if (!sameAddress(payer, auth.from)) return failure(402, 'unexpected_verified_payer');
-    // Reserve the nonce ONLY after a valid verify. INSERT OR IGNORE is atomic, so a
-    // concurrent or replayed identical authorization can never settle twice.
+    // Verification awaits a remote service. Atomically recheck the invoice AND
+    // claim the nonce afterwards, including when two different nonces race.
     db.exec('BEGIN IMMEDIATE');
     try {
-      // Both a nonce AND its invoice are single-use, even with different signatures
-      // racing across the awaited verification. Recheck expiry at this boundary.
+      const racedLightning = l402AnswerState?.get(tokenHash)?.state;
+      if (racedLightning && racedLightning !== 'quoted') {
+        db.exec('ROLLBACK');
+        return failure(racedLightning === 'settlement_unknown' ? 503 : 409, 'This answer is already settling or was delivered over Lightning; do not pay again', row.request_id);
+      }
       if (!claimInvoice.run(token, Date.now()).changes || !reserveNonce.run(nonce, tokenHash, row.request_id).changes) {
         db.exec('ROLLBACK');
         const raced = byNonce.get(nonce);
         if (raced?.state === 'completed' && raced.invoice_hash === tokenHash) return success(byToken.get(tokenHash), true);
         return failure(409, 'Invoice expired or payment already pending; do not pay again', row.request_id);
       }
-      // Persist the uncertain marker BEFORE the external settlement side effect.
+      // The uncertain state is durable before any external settlement side effect.
       db.exec('COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
     let settlement;
@@ -295,58 +459,204 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
       return failure(502, 'Unexpected payment receipt; retained for reconciliation; do not pay again', row.request_id);
     }
     const receipt = JSON.stringify(settlement);
-    setInvoice.run('completed', receipt, token); // receipt saved BEFORE the answer is released
-    setNonce.run('completed', receipt, nonce);
+    let writingReceipt = false;
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      writingReceipt = true;
+      setInvoice.run('completed', receipt, token);
+      setNonce.run('completed', receipt, nonce);
+      db.exec('COMMIT');
+    } catch {
+      if (writingReceipt) db.exec('ROLLBACK');
+      return failure(503, 'Payment settled but its receipt could not be persisted; retained for reconciliation; do not pay again', row.request_id);
+    }
     return success(byToken.get(tokenHash), false);
   }
 
-  async function executePaid({ body: input, paymentHeader, l402Header, resourceUrl = endpoint, idempotencyKey }) {
+  async function executePaid({ body: input, paymentHeader, authorization, resourceUrl = endpoint, idempotencyKey, generate, allowGeneration = true }) {
     let body;
     try {
-      body = validateBody(input, pricedModels);
+      // Only the internal GPU service supplies this callback. HTTP/MCP input cannot select it.
+      if (generate && (typeof generate !== 'function' || input?.model !== ABL_MODEL)) throw new Error('Invalid GPU billing route');
+      body = validateBody(input, generate ? [ABL_MODEL] : pricedModels);
       if (![endpoint, mcpEndpoint].includes(resourceUrl)) throw new Error('Unknown paid resource');
       if (idempotencyKey !== undefined && (typeof idempotencyKey !== 'string' || !IDEMPOTENCY_KEY.test(idempotencyKey))) throw new Error('Idempotency-Key must be 8–128 letters, digits, dots, underscores or hyphens');
     } catch (error) { return failure(400, error.message); }
     const requestHash = hash(JSON.stringify(body));
     const keyHash = idempotencyKey ? hash(idempotencyKey) : null;
-    // Rail negotiation is by header presence and nothing else. An `Authorization`
-    // that merely claims L402 or MPP `Payment` is answered by the L402 rail
-    // (including its rejections); any other Authorization is ignored, so a stray
-    // Bearer token still gets the ordinary challenge instead of a rejected payment.
-    if (typeof l402Header === 'string' && /^(?:L402|Payment)(?:\s|$)/i.test(l402Header.trim())) {
-      if (!rail) return failure(400, 'The L402 rail is not enabled on this deployment');
-      if (l402Header.length > 8192) return failure(402, 'invalid_l402');
-      return rail.settlePaid(l402Header, requestHash, keyHash);
+    if (authorization !== undefined) {
+      if (!l402) return failure(402, 'Lightning payments are not enabled');
+      return l402.settlePaid(authorization, requestHash, keyHash);
     }
-    return paymentHeader ? settlePaid(paymentHeader, requestHash, keyHash) : prepareUnpaid(body, requestHash, resourceUrl, keyHash);
+    return paymentHeader ? settlePaid(paymentHeader, requestHash, keyHash) : prepareUnpaid(body, requestHash, resourceUrl, keyHash, generate, allowGeneration);
   }
+
+  const executeFreeExpert = async body => {
+    const previousSeq = health.get(body.model)?.probe_seq;
+    try {
+      const route = routeForModel(body.model);
+      const response = await fetch(route.upstreamUrl, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${route.upstreamKey}` },
+        body: JSON.stringify(withAnswerableBody(body)), redirect: 'error', signal: AbortSignal.timeout(180000),
+      });
+      const text = await response.text();
+      noteUpstream(body.model, response.status, text, previousSeq);
+      const completion = JSON.parse(text);
+      if (!response.ok || completion.error || typeof completion.choices?.[0]?.message?.content !== 'string' || !completion.choices[0].message.content.trim()) return failure(502, 'Expert unavailable or returned no text. No customer payment was made.');
+      return { status: 200, headers: {}, body: completion };
+    } catch {
+      noteUpstream(body.model, 502, '');
+      return failure(502, 'Expert request failed. No customer payment was made.');
+    }
+  };
+  const askExpert = createExpert({ db, modelIds: expertModels, health, executePaid, executeFree: executeFreeExpert, mcpEndpoint, endpoint });
+  const authorizeExpert = token => bearerTokenMatches(token, expertBearer ?? internalBearer);
 
   const app = express();
   app.disable('x-powered-by');
   app.set('case sensitive routing', true);
   app.set('strict routing', true);
   app.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
-  // Paid orbs (fixed-price Gateway rail) and the owner's free orb routes. Mounted
-  // before the app-wide 20kb parser because they bring their own body limits, and
-  // only when the deployment supplies ORBD_URL + INTERNAL_BEARER (env, never git).
+  // Paid orbs (fixed-price Circle Gateway rail) and the owner's free orb routes.
+  // Mounted before the /v1/internal router and the app-wide JSON parser because they
+  // bring their own body limits, and only when the deployment supplies ORBD_URL +
+  // INTERNAL_BEARER (env, never git).
   const orbsContract = orbs ? mountOrbs(app, { db, sellerAddress, ...orbs }) : null;
-  app.use(express.json({ limit: '20kb', strict: true }));
-  app.get('/healthz', (_req, res) => res.json({ status: 'ok', revision, network: BASE_NETWORK, mode: POSTPRICED_MODE, rails: rail ? ['x402', 'l402'] : ['x402'], ...(orbsContract ? { orbs: true } : {}) }));
-  app.get('/v1/models', (_req, res) => res.json(models));
-  app.use((_req, res, next) => {
-    res.set('Link', '<https://router.paymentrequired.com/openapi.json>; rel="service-desc"; type="application/vnd.oai.openapi+json", <https://router.paymentrequired.com/docs>; rel="service-doc"');
-    next();
-  });
-  const publicRoot = fileURLToPath(new URL('./public/', import.meta.url));
-  app.get(['/openapi.json', '/.well-known/openapi.json'], (_req, res) => res.sendFile('openapi.json', { root: publicRoot }));
-  app.get(['/docs', '/docs/'], (_req, res) => res.sendFile('docs.html', { root: publicRoot }));
-  mountGatewayChat(app, { db, sellerAddress, upstreamKey, upstreamUrl: upstream.href, modelIds: pricedModels, validateBody });
+
+  // GPU requests use the bounded MCP tool or owner-only HTTP path, never public
+  // model tests, the ordinary paid catalog, or background credit probes.
+  const abliterated = mountAbliterated(app, { db, internalBearer });
+  const authorizeGpuOwner = token => !!abliterated && bearerTokenMatches(token, internalBearer);
+  const askAbliterated = abliterated ? createExpert({
+    db, modelIds: [ABL_MODEL], background: true, maxRequestsPerDay: 16, mcpEndpoint, endpoint,
+    health: { servable: () => abliterated.status().enabled ? [ABL_MODEL] : [] },
+    executePaid: args => executePaid({ ...args, generate: body => abliterated.generate(body) }),
+    executeFree: async body => {
+      try { return { status: 200, headers: {}, body: await abliterated.generate(body) }; }
+      catch { return failure(503, 'GPU inference failed. Inspect gpu_status; no automatic retry or customer payment.'); }
+    },
+  }) : undefined;
+  const gpuStatus = abliterated ? async (ownerAccess = false) => {
+    const status = await abliterated.progress();
+    return { model: ABL_MODEL, enabled: status.enabled, state: status.state, progress: status.progress,
+      active_requests: status.active_requests, idle_seconds: status.idle_seconds, idle_remaining_seconds: status.idle_remaining_seconds,
+      zero_resources_verified: status.zero_resources_verified, session_deadline: status.session_deadline,
+      max_session_seconds: status.max_session_seconds, max_sessions_per_24h: status.max_sessions_per_24h,
+      sessions_started_last_24h: status.sessions_started_last_24h, max_requests_per_24h: 16,
+      pricing: tariffForModel(ABL_MODEL), payment_flow: 'prepare_answer_then_exact_invoice',
+      ...(ownerAccess ? { last_failure: status.last_failure, error: status.error } : {}) };
+  } : undefined;
+
+  // Internal zero-payment inference bypass for our own machines. Registered BEFORE the
+  // paid path's 20kb JSON parser so it is never subject to paid-path request limits, and
+  // it streams upstream SSE straight through (real streaming, like OpenRouter). This
+  // route only exists when INTERNAL_BEARER is configured, never journals, never settles
+  // and never issues a 402.
+  if (internalBearer != null) {
+    const internal = express.Router();
+    internal.use(express.json({ limit: '100mb', strict: true }));
+    internal.get('/models', (req, res) => {
+      if (!bearerTokenMatches(readBearerToken(req), internalBearer)) return res.status(401).json({ error: 'Unauthorized' });
+      const catalog = servableModels();
+      if (abliterated?.status().enabled) catalog.data.push({ ...abliterated.catalog, availability: abliterated.status().state });
+      res.json(catalog);
+    });
+    internal.post('/chat/completions', async (req, res) => {
+      if (!bearerTokenMatches(readBearerToken(req), internalBearer)) return res.status(401).json({ error: 'Unauthorized' });
+      const body = req.body ?? {};
+      if (!body || typeof body !== 'object') return res.status(404).json({ error: 'Unknown model' });
+      if (abliterated && body.model === ABL_MODEL) return abliterated.complete(req, res);
+      // Match configured IDs case-insensitively, then use the same provider route
+      // as paid inference, expert calls and health probes.
+      const freeMatch = openrouterFree.find(id => typeof id === 'string' && id.toLowerCase() === String(body.model).toLowerCase());
+      const pricedMatch = pricedModels.find(id => typeof id === 'string' && id.toLowerCase() === String(body.model).toLowerCase());
+      const match = freeMatch ?? pricedMatch;
+      if (!match) return res.status(404).json({ error: 'Unknown model' });
+      const { upstreamUrl: target, upstreamKey: targetKey } = routeForModel(match);
+      const routed = withAnswerableBody({ ...body, model: match });
+      const previousSeq = health.get(match)?.probe_seq;
+      try {
+        const response = await fetch(target, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${targetKey}` },
+          body: JSON.stringify(routed),
+          redirect: 'error',
+          signal: AbortSignal.timeout((routed.model||"").startsWith("devin-") ? 900000 : 180000),
+        });
+        // Live quota feedback fires on BOTH paths: a real non-2xx from the upstream
+        // reclassifies the model immediately so it leaves /v1/models. Error bodies are
+        // JSON (not SSE), so on failure we read the body and reply as JSON even when the
+        // client asked for a stream — the stream path only pipes when the upstream answered.
+        if (!response.ok) {
+          const text = await response.text();
+          noteUpstream(match, response.status, text);
+          res.status(response.status).type('application/json').send(text);
+          return;
+        }
+        if (body.stream) {
+          // Real streaming: pass the upstream SSE through unmodified (reasoning stays
+          // in `delta.reasoning_content`, the answer stays in `delta.content`).
+          res.status(response.status);
+          res.set('Content-Type', response.headers.get('content-type') || 'text/event-stream');
+          res.set('Cache-Control', 'no-store');
+          res.flushHeaders();
+          const source = Readable.fromWeb(response.body);
+          const observer = observeSseHealth({
+            failure: () => noteUpstream(match, 502, ''),
+            success: () => {
+              if (health.get(match)?.probe_seq === previousSeq) health.record({ model: match, status: 'healthy', detail: 'complete upstream stream' });
+            },
+          });
+          source.on('error', error => { noteUpstream(match, 502, ''); observer.destroy(); res.destroy(error); });
+          observer.on('error', error => { noteUpstream(match, 502, ''); source.destroy(); res.destroy(error); });
+          res.on('close', () => { if (!source.readableEnded) source.destroy(); observer.destroy(); });
+          source.pipe(observer).pipe(res);
+          return;
+        }
+        const text = await response.text();
+        noteUpstream(match, response.status, text, previousSeq);
+        res.status(response.status).type(response.headers.get('content-type') || 'application/json').send(text);
+      } catch (error) {
+        noteUpstream(match, 502, '');
+        res.status(502).json({ error: 'Upstream unreachable', detail: error.message });
+      }
+    });
+    app.use('/v1/internal', internal);
+  }
+
+  app.use('/mcp/expert', express.json({ limit: '256kb', strict: true }));
+  mountPublicModelTests(app, { db, models, displayModels: { ...models, data: [...models.data, ...buildFreeCatalog(openrouterFree).data] }, health, routeForModel, adaptiveThinking, answerable, origin: publicUrl.origin });
+  app.use(express.json({ limit: '100mb', strict: true }));
+  app.get('/healthz', (_req, res) => res.json({ status: 'ok', version: APP_VERSION, built_at: process.env.BUILT_AT || null, built_by: process.env.BUILT_BY || null, revision, network: BASE_NETWORK, mode: POSTPRICED_MODE, streaming: 'prepaid-realtime-sse', rails: ['x402', ...(l402 ? ['l402'] : [])], ...(orbsContract ? { orbs: true } : {}) }));
+  app.get('/v1/models', (_req, res) => res.json(servableModels()));
+  const prepaidEndpoints = [endpoint, ...endpointAliases];
+  for (const candidate of prepaidEndpoints) { const url = new URL(candidate); if (url.protocol !== 'https:' || url.pathname !== PATH || url.search || url.hash) throw new Error('Invalid prepaid public endpoint'); }
+  mountPrepaidStreaming({ app, db, facilitator, sellerAddress, endpoint, endpoints: prepaidEndpoints, modelIds: pricedModels, routeForModel, shapeBody: withAnswerableBody, noteUpstream, health, l402: l402Options });
   app.post(PATH, async (req, res) => {
-    const result = await executePaid({ body: req.body, paymentHeader: req.get('PAYMENT-SIGNATURE'), l402Header: req.get('Authorization'), idempotencyKey: req.get('Idempotency-Key') });
+    const result = await executePaid({ body: req.body, paymentHeader: req.get('PAYMENT-SIGNATURE'), authorization: /^(?:L402|Payment)(?:\s|$)/i.test(req.get('Authorization') || '') ? req.get('Authorization') : undefined, idempotencyKey: req.get('Idempotency-Key') });
     res.status(result.status).set(result.headers).send(result.body);
   });
-  const core = { app, db, executePaid, getPaymentRequired, estimateQuote, models, mcpEndpoint, modelIds: pricedModels, pricing: { ...TARIFF }, limits, paymentMode: POSTPRICED_MODE, network: BASE_NETWORK, asset: BASE_USDC, facilitatorUrl, l402: rail, orbs: orbsContract };
+  const core = { probeDue, app, db, l402, version: APP_VERSION, executePaid, askExpert, authorizeExpert, askAbliterated, gpuStatus, authorizeGpuOwner, gpuStart: abliterated?.arm, gpuStop: abliterated?.stop, getPaymentRequired, estimateQuote, models, availableModels: () => buildCatalog(health.servable(pricedModels)), mcpEndpoint, modelIds: pricedModels, pricing: { ...TARIFF }, tariffs: modelTariffMap(pricedModels), health, limits, paymentMode: POSTPRICED_MODE, network: BASE_NETWORK, asset: BASE_USDC, facilitatorUrl, orbs: orbsContract };
   mountMcp(app, core);
+  // The internal credit-health endpoint is only mounted with a bearer, and never on
+  // the payment path: it answers no 402, journals nothing and settles nothing.
+  if (internalBearer != null) mountCreditHealth(app, { catalog: health, modelIds: allModels, internalBearer, upstreamUrl, upstreamKey, probeTimeoutMs, routeForModel, adaptiveThinking, thinkingConsuming, answerable });
+  // Background credit prober: keeps the catalog warm so /v1/models only ever lists
+  // models that still have credit. Opt-in via CREDIT_PROBE_INTERVAL_MS (production);
+  // off by default so tests and bare deployments never fire background upstream calls.
+  const creditProbeIntervalMs = Number(process.env.CREDIT_PROBE_INTERVAL_MS || 0);
+  if (internalBearer != null && Number.isFinite(creditProbeIntervalMs) && creditProbeIntervalMs > 0) {
+    const probeCtx = { routeForModel, timeoutMs: probeTimeoutMs, background: true, adaptiveThinking, thinkingConsuming, answerable };
+    let warming = false;
+    const warmCredits = async () => {
+      if (warming) return;
+      warming = true;
+      try { await health.probeAll(allModels.filter(model => probeDue(model)), probeCtx); } catch {} finally { warming = false; }
+    };
+    warmCredits();
+    const creditTimer = setInterval(warmCredits, creditProbeIntervalMs);
+    creditTimer.unref?.();
+  }
   app.use(express.static(fileURLToPath(new URL('./public', import.meta.url)), { dotfiles: 'deny', index: 'index.html', maxAge: 0 }));
   app.use((_req, res) => res.status(404).json({ error: 'Not found' }));
   app.use((error, _req, res, _next) => res.status(Number.isInteger(error.status) && error.status >= 400 && error.status < 500 ? error.status : error instanceof SyntaxError ? 400 : 500).json({ error: 'Request rejected' }));

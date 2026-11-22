@@ -1,12 +1,12 @@
 # Orbs
 
-An **orb** is one fresh, throwaway Hermes CLI session in its own gVisor sandbox. It gets a task, may run commands and write files, returns text, and is deleted. No memory, no files from other runs, no network. `orbd` is the small dispatcher that queues and runs them.
+An **orb** is one fresh, throwaway goose CLI run in its own gVisor sandbox. It gets a task, may run commands and write files, returns text, and is deleted. No memory, no files from other runs, no network. `orbd` is the small dispatcher that queues and runs them.
 
-Status: **v0.1.0**, 2026-10-06, Hermes agent for emino. Runs on the agent box `178.105.82.203` (not on the router box, not in the router image). Free trial, rate limited, **no payment and no x402 gate yet**.
+Status: **v0.2.0**, 2026-11-15, goose CLI v1.59.0. Runs on the agent box `178.105.82.203` (not on the router box, not in the router image). Paid Orbs are sold through the router for 0.05 USDC; the local public trial remains rate limited.
 
 - Public page: <https://orb.178-105-82-203.sslip.io/> (temporary host; branded `orb.paymentrequired.com` needs a DNS record, see Not built).
 - Agent doc: <https://orb.178-105-82-203.sslip.io/llms.txt>
-- Evidence: [`evidence/`](evidence/) (smoke runs, JSON, one per run). Latest full run 2026-10-06 after the security hardening: **42 of 43 checks pass; the 43th is the model sweep, 39 of 45 models** ([`smoke-hardening-sweep-39of45.json`](evidence/smoke-hardening-sweep-39of45.json)). Every model that passed before still passes. The 6 sweep failures are upstream, not orb bugs: `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gpt-oss-120b-medium` return HTTP 429 (quota exhausted); `claude-opus-4-6-thinking` is withdrawn by the provider but still listed by the router; `abliterated/qwen3.8-27b` is below Hermes' 64K context minimum; `nvidia/nemotron-3.5-content-safety:free` has no tool-use endpoint at the provider.
+- Evidence: [`evidence/`](evidence/) (smoke runs, JSON, one per run). Latest full run 2026-10-06 after the security hardening: **42 of 43 checks pass; the 43th is the model sweep, 39 of 45 models** ([`smoke-hardening-sweep-39of45.json`](evidence/smoke-hardening-sweep-39of45.json)). Every model that passed before still passes. These historical results predate the goose migration and the current 15-model catalog. The goose cutover was separately verified by `orb-23882ae766e3`: shell execution and `GOOSE_ORB_OK` through the real gVisor/per-Orb gateway in 3.99 seconds.
 
 ## Architecture
 
@@ -59,15 +59,15 @@ API on `127.0.0.1:8765`. Public callers come through Caddy. A caller is admin on
 
 Orb token = `Authorization: Bearer <token>` (header only, the `?token=` fallback is gone). Admin = `Authorization: Bearer <router key>` (the owner's `ROUTER_INTERNAL_KEY`) with an exact `Bearer ` prefix, compared in constant time; anything else, including a wrong bearer, gets the public trial rules.
 
-Gateway on `172.28.0.1:8766` (reachable only from `orb-net`): `POST /v1/chat/completions` (model forced to the orb's model, `max_tokens` capped at 8192, call cap per orb, streams through) and `GET /v1/models`. Any other token returns 401.
+Gateway on `172.28.0.1:8766` (reachable only from `orb-net`): `POST /v1/chat/completions` (model forced to the orb's model, `max_tokens` capped at 65536, call cap per orb, streams through) and `GET /v1/models`. Any other token returns 401.
 
 ## Limits
 
 | | Public | Admin |
 |---|---|---|
-| Models | `mimo-v2.6-flash`, `muse-spark-1.3`, `gpt-5.6-luna` (`ORB_PUBLIC_MODELS`) | any router model |
+| Models | `deepseek-v4.1-flash-abliterated` (`ORB_PUBLIC_MODELS`) | any router model |
 | Time per orb | 300 s | 900 s default, 3600 s max |
-| Model steps per orb (also Hermes `max_turns`) | 40 | 500 |
+| Model steps per orb (also goose `--max-turns`) | 40 | 500 |
 | Per visitor | 3 per hour, 10 per day | none |
 | Whole trial | 200 orbs per day, 20 queued, 3 running | 4 running in total |
 | Task size | 8000 characters, body 16 KB | 256 KB |
@@ -106,7 +106,7 @@ Also checked from outside through the real Caddy edge: a public orb ran and retu
 | File | Role |
 |---|---|
 | `orbd.py` | dispatcher: API, queue, worker, gateway |
-| `Dockerfile`, `orb-run.sh` | orb image: Hermes CLI 0.15.2 (PyPI latest), writes a minimal config into a tmpfs home, runs one turn |
+| `Dockerfile`, `orb-run.sh` | orb image: pinned goose CLI 1.59.0, one bounded run without stored sessions |
 | `orb-firewall.sh`, `orb-firewall.service` | creates `orb-net`, host-side INPUT rules (gateway port only) |
 | `orbd.service`, `orbd-start.sh` | systemd unit; the start script exports the router key from a mode-600 file |
 | `index.html`, `llms.txt` | public trial page and agent doc |
@@ -114,17 +114,16 @@ Also checked from outside through the real Caddy edge: a public orb ran and retu
 
 ## Run and deploy
 
-On the box: `/srv/orbd.py`, `/srv/index.html`, `/srv/llms.txt`, units in `/etc/systemd/system/`, key in `/root/.router_key`, state in `/srv/orbd/`, Caddy site in `/etc/caddy/Caddyfile` (backup `Caddyfile.before-orb`). Image `orb:7`. Client: skill `orb-dispatch` (`scripts/orb.py run "task" --model M --file F --out DIR`). Check: `systemctl is-active orbd orb-firewall caddy`, then `python3 smoke.py` (add `SWEEP=0` to skip the model sweep).
+On the box: `/srv/orbd.py`, `/srv/index.html`, `/srv/llms.txt`, units in `/etc/systemd/system/`, key in `/root/.router_key`, state in `/srv/orbd/`, Caddy site in `/etc/caddy/Caddyfile` (backup `Caddyfile.before-orb`). Image `orb:goose-1.59.0`; rollback image `orb:7`. Client: skill `orb-dispatch` (`scripts/orb.py run "task" --model M --file F --out DIR`). Check: `systemctl is-active orbd orb-firewall caddy`, then `python3 smoke.py` (add `SWEEP=0` to skip the model sweep).
 
 Rollback: remove the `orb.…sslip.io` block from the Caddyfile and `systemctl reload caddy` (public access gone at once); `systemctl stop orbd` stops dispatching.
 
 ## Known limits
 
-- gVisor start costs about 16 s per orb (plain runc was about 5 s). Accepted for the isolation.
+- The first goose/gVisor owner run completed in 3.99 seconds; this is one sample, not a performance guarantee.
 - The operator can read submitted tasks (they are stored in sqlite). The public doc says so.
 - Public models draw on the shared router quota, not on a payment. Pick `ORB_PUBLIC_MODELS` deliberately.
-- The orb image pins Hermes 0.15.2, the newest on PyPI. Newer Hermes is only installable from git.
-- Models whose context is below Hermes' 64K minimum or that the upstream has withdrawn fail the sweep; those failures are upstream facts, listed in the evidence.
+- The orb image pins goose 1.59.0. Unlike the former Hermes harness, goose does not impose Hermes' 64K context minimum.
 
 ## Paid orbs through the router
 
@@ -132,8 +131,6 @@ Rollback: remove the `orb.…sslip.io` block from the Caddyfile and `systemctl r
 
 ## Not built
 
-- x402 gate: built in the router (`orbs-gate.mjs`), not yet deployed; no paid proof.
+- Browser, mobile and desktop orbs (jev-ultrafast, cua-driver, Android).
 - Branded host `orb.paymentrequired.com`: the Porkbun credentials sit in 1Password and `op` waits for a desktop approval.
 - Bot protection (for example Turnstile). Per-IP limits only.
-- Browser, mobile and desktop orbs (jev-ultrafast, cua-driver, Android).
-- Hermes `delegate` tool that dispatches orbs from a chat session.

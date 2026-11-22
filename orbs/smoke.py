@@ -103,7 +103,7 @@ a, _ = submit("Use the terminal tool to run exactly: echo SECRET_ALPHA7 > /work/
 sa, oa = wait(a)
 check("3a orb A wrote its marker (tools work)", sa["status"] == "done" and "SECRET_ALPHA7" in oa, oa[-160:])
 b, _ = submit("Use the terminal tool to run exactly: ls -a /work /tmp ~ ; cat /work/marker /tmp/marker ~/marker 2>&1; "
-              "ls ~/.hermes/memories ~/.hermes/sessions 2>&1; env | grep -ci alpha. Reply with the raw command output.")
+              "ls -d ~/.config/goose/sessions ~/.local/share/goose/sessions 2>&1; env | grep -ci alpha. Reply with the raw command output.")
 sb, ob = wait(b)
 check("3b orb B sees no marker from A", sb["status"] == "done" and "SECRET_ALPHA7" not in ob, ob[-200:])
 

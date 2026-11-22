@@ -38,34 +38,29 @@ const sameAddress = (a, b) => typeof a === 'string' && b !== undefined && a.toLo
 // Model ids are the only per-deployment configuration for the metered policy.
 export function normalizeModelIds(modelIds) {
   const list = modelIds === undefined ? [MODEL] : modelIds;
-  if (!Array.isArray(list) || list.length < 1 || list.length > 256) throw new Error('modelIds must be an array of 1–256 model ids');
-  for (const id of list) if (typeof id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/.test(id)) throw new Error('Invalid model id');
+  if (!Array.isArray(list) || list.length < 1 || list.length > 64) throw new Error('modelIds must be an array of 1–64 model ids');
+  for (const id of list) if (typeof id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._/:-]{0,63}$/.test(id)) throw new Error('Invalid model id');
   if (new Set(list).size !== list.length) throw new Error('Duplicate model id');
   return [...list];
 }
 
 export function validateBody(body, modelIds = [MODEL]) {
   if (!body || Array.isArray(body) || typeof body !== 'object') throw new Error('JSON object required');
-  if (Object.keys(body).some(k => !['model', 'messages', 'max_tokens', 'stream'].includes(k))) throw new Error('Unsupported request field');
   if (!modelIds.includes(body.model)) throw new Error(`Only ${modelIds.join(', ')} ${modelIds.length > 1 ? 'are' : 'is'} priced in this canary`);
-  if (!Array.isArray(body.messages) || body.messages.length < 1 || body.messages.length > 16) throw new Error('Supply 1–16 text messages');
-  for (const m of body.messages) {
-    if (!m || !['system', 'user', 'assistant'].includes(m.role) || typeof m.content !== 'string' || Object.keys(m).some(k => !['role', 'content'].includes(k))) throw new Error('Only text messages with role/content are supported');
-  }
-  const max_tokens = body.max_tokens ?? 64;
-  if (!Number.isInteger(max_tokens) || max_tokens < 1 || max_tokens > 512) throw new Error('max_tokens must be 1–512');
-  if (body.stream !== undefined && typeof body.stream !== 'boolean') throw new Error('stream must be boolean');
-  if (Buffer.byteLength(JSON.stringify(body)) > 16384) throw new Error('Request exceeds 16384 bytes');
-  return { model: body.model, messages: body.messages.map(({ role, content }) => ({ role, content })), max_tokens, stream: body.stream ?? false };
+  if (!Array.isArray(body.messages) || body.messages.length < 1) throw new Error('Supply at least one message');
+  // 1:1 OpenRouter: no field whitelist, no message/max_tokens/byte caps. The exact
+  // invoice is metered from the upstream's reported usage, so cost is bounded by the
+  // signed ceiling (MAX_AUTHORIZED_ATOMIC), not by request-shape limits. Every field
+  // (tools, temperature, top_p, array content, ...) passes through to the upstream.
+  return body;
 }
 
-export async function createApp({ sellerAddress, testPayer, endpoint, upstreamKey, upstreamUrl = 'http://127.0.0.1:4001/v1/chat/completions', dbPath = '.state/payments.sqlite', network: requestedNetwork = NETWORK, facilitatorUrl, facilitator, revision = 'development', modelIds, paymentMode, l402, orbs }) {
+export async function createApp({ sellerAddress, testPayer, endpoint, upstreamKey, upstreamUrl = 'http://127.0.0.1:4001/v1/chat/completions', dbPath = '.state/payments.sqlite', network: requestedNetwork = NETWORK, facilitatorUrl, facilitator, revision = 'development', modelIds, paymentMode, internalBearer, expertBearer, expertModelIds, probeTimeoutMs, openrouterKey, kimiKey, openrouterFreeModelIds, abliteratedKey, abliteratedModelIds, adaptiveThinkingModelIds, thinkingConsumingModelIds, answerableModelIds, orbs, l402, endpointAliases }) {
   // Explicit response-first mode: the answer is generated and metered first, then
   // billed as an exact x402 invoice for the ACTUAL amount (PayAI facilitator). The
   // legacy exact canaries and the upto metered policy are untouched and defaulted.
-  // `l402` (optional) adds the Lightning rail on top of that same answer.
   if (paymentMode === POSTPRICED_MODE) {
-    return createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath, modelIds, network: requestedNetwork, facilitatorUrl, facilitator, revision, l402, orbs, validateBody, normalizeModelIds });
+    return createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath, modelIds, network: requestedNetwork, facilitatorUrl, facilitator, revision, validateBody, normalizeModelIds, internalBearer, expertBearer, expertModelIds, probeTimeoutMs, openrouterKey, kimiKey, openrouterFreeModelIds, abliteratedKey, abliteratedModelIds, adaptiveThinkingModelIds, thinkingConsumingModelIds, answerableModelIds, orbs, l402, endpointAliases });
   }
   const policy = NETWORK_POLICIES[requestedNetwork];
   if (!policy || (facilitatorUrl !== undefined && facilitatorUrl !== policy.facilitatorUrl)) throw new Error('Unsupported or mismatched payment-network policy');
@@ -290,7 +285,7 @@ export async function createApp({ sellerAddress, testPayer, endpoint, upstreamKe
           // Metered streaming is only billable with reported usage, so the upstream is
           // asked for the usage record; without it the answer is returned to no one.
           const upstreamBody = METERED && body.stream ? { ...body, stream_options: { include_usage: true } } : body;
-          const response = await fetch(upstream, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${upstreamKey}` }, body: JSON.stringify(upstreamBody), redirect: 'error', signal: AbortSignal.timeout(180000) });
+          const response = await fetch(upstream, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${upstreamKey}` }, body: JSON.stringify(upstreamBody), redirect: 'error', signal: AbortSignal.timeout((body.model||"").startsWith("devin-") ? 900000 : 180000) });
           if (!response.ok || !response.body) { await response.body?.cancel(); throw new Error('Upstream rejected'); }
           const chunks = [];
           let bytes = 0;
@@ -408,18 +403,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (!policy || config.facilitatorUrl !== policy.facilitatorUrl || !priceOk) throw new Error('Payment policy mismatch');
     port = policy.port;
   }
-  // The Lightning rail is enabled only when the deployment names an issuer module:
-  // the module must export createIssuer() (and priceProvider()), and nothing about
-  // the x402 rail changes when it is absent. Deliberately not defaulted to the PoC
-  // constant — a stale hard-coded BTC price must never ship by accident.
-  let l402;
-  if (config.l402IssuerModule) {
-    const mod = await import(new URL(config.l402IssuerModule, import.meta.url).href);
-    if (typeof mod.createIssuer !== 'function' || typeof mod.priceProvider !== 'function') throw new Error('The L402 issuer module must export createIssuer() and priceProvider()');
-    l402 = { issuer: await mod.createIssuer({ revision: process.env.BUILD_SHA || 'development' }), priceProvider: mod.priceProvider, minSats: config.l402MinSats, issuerTimeoutMs: config.l402IssuerTimeoutMs };
-  } else if (config.paymentMode === POSTPRICED_MODE) {
-    console.log(JSON.stringify({ l402: 'disabled (no l402IssuerModule configured)' }));
-  }
   // Paid orbs: compute stays on the agent box. Enabled only when BOTH env vars are
   // set; the orbd URL and the owner bearer never live in git. Price and caps come
   // from the deployment JSON (`orbs`), defaulted in orbs-gate.mjs.
@@ -429,8 +412,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   } else if (config.paymentMode === POSTPRICED_MODE) {
     console.log(JSON.stringify({ orbs: 'disabled (ORBD_URL and INTERNAL_BEARER not both set)' }));
   }
-  const { app } = await createApp({ ...config, l402, orbs, upstreamKey: process.env.UPSTREAM_KEY, dbPath: process.env.DB_PATH || '.state/payments.sqlite', revision: process.env.BUILD_SHA || 'development' });
-  const server = app.listen(port, '127.0.0.1', () => console.log(JSON.stringify({ listening: `127.0.0.1:${port}`, network: config.network, paymentMode: config.paymentMode ?? 'legacy-exact-or-upto', rails: l402 ? ['x402', 'l402'] : ['x402'] })));
+  let l402;
+  if (config.l402IssuerModule) {
+    const issuerModule = await import(new URL(config.l402IssuerModule, import.meta.url));
+    const issuer = await issuerModule.createIssuer({ revision: process.env.BUILD_SHA || 'development' });
+    l402 = { issuer, priceProvider: issuerModule.priceProvider, minSats: config.l402MinSats ?? 1 };
+  }
+  const { app } = await createApp({ ...config, orbs, l402, upstreamKey: process.env.UPSTREAM_KEY, dbPath: process.env.DB_PATH || '.state/payments.sqlite', revision: process.env.BUILD_SHA || 'development', internalBearer: process.env.INTERNAL_BEARER, expertBearer: process.env.EXPERT_BEARER, probeTimeoutMs: Number(process.env.PROBE_TIMEOUT_MS || 60000), openrouterKey: process.env.OPENROUTER_KEY, kimiKey: process.env.KIMI_API_KEY, abliteratedKey: process.env.ABLITERATED_API_KEY, openrouterFreeModelIds: config.openrouterFreeModelIds, abliteratedModelIds: config.abliteratedModelIds, thinkingConsumingModelIds: config.thinkingConsumingModelIds, answerableModelIds: config.answerableModelIds });
+  const host = process.env.HOST || '127.0.0.1';
+  const server = app.listen(port, host, () => console.log(JSON.stringify({ listening: `${host}:${port}`, network: config.network, paymentMode: config.paymentMode ?? 'legacy-exact-or-upto', lightning: !!l402 })));
   server.requestTimeout = 200000;
   server.headersTimeout = 10000;
 }

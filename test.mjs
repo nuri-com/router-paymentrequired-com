@@ -410,9 +410,12 @@ test('unknown networks and wrong facilitator environment fail at startup', async
   await assert.rejects(createApp({ ...base, network: 'eip155:137', facilitatorUrl: 'https://gateway-api-testnet.circle.com' }), /payment-network policy/);
 });
 
-test('bounded text request rejects unpriced models and unsupported expensive options', () => {
+test('validateBody rejects only unpriced models and a missing messages array', () => {
   assert.equal(validateBody(body).max_tokens, 8);
-  for (const invalid of [{ ...body, model: 'gpt-image-2' }, { ...body, max_tokens: 513 }, { ...body, max_tokens: -1 }, { ...body, max_tokens: 1.5 }, { ...body, n: 20 }, { ...body, tools: [] }, { ...body, stream: 'true' }, { ...body, messages: [] }, { ...body, messages: [{ role: 'user', content: [{ type: 'image_url' }] }] }, { ...body, messages: [{ role: 'user', content: 'x'.repeat(17000) }] }]) assert.throws(() => validateBody(invalid));
+  // Unpriced model still rejected; a missing/empty messages array still rejected.
+  for (const invalid of [{ ...body, model: 'gpt-image-2' }, { ...body, messages: [] }, { ...body, messages: undefined }]) assert.throws(() => validateBody(invalid));
+  // Request-shape limits are gone (1:1 OpenRouter): these are all accepted now.
+  for (const accepted of [{ ...body, max_tokens: 100000 }, { ...body, n: 20 }, { ...body, tools: [] }, { ...body, temperature: 0.2 }, { ...body, top_p: 0.9 }, { ...body, messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'x' } }] }] }, { ...body, messages: [{ role: 'user', content: 'x'.repeat(17000) }] }]) assert.doesNotThrow(() => validateBody(accepted));
 });
 test('unpaid and bearer-only requests return a canonical x402-v2 challenge without inference', async t => {
   const h = await harness(t);
@@ -427,9 +430,9 @@ test('unpaid and bearer-only requests return a canonical x402-v2 challenge witho
   }
   assert.deepEqual(h.counters, { settles: 0, inference: 0 });
 });
-test('validation occurs before a payment can be submitted', async t => {
+test('validation (unpriced model) still occurs before a payment can be submitted', async t => {
   const h = await harness(t);
-  assert.equal((await h.send({ ...body, max_tokens: 513 }, header(await h.sign()))).status, 400);
+  assert.equal((await h.send({ ...body, model: 'gpt-image-2' }, header(await h.sign()))).status, 400);
   assert.equal((await h.send(body, { 'PAYMENT-SIGNATURE': 'not-json' })).status, 402);
   const payment = await h.sign();
   payment.accepted.network = 'eip155:8453';
@@ -518,9 +521,9 @@ test('payment replay protection survives a new app instance', async t => {
 // ---------------------------------------------------------------------------
 
 test('usage-metered billing is exact integer arithmetic, not a rounded unit price', () => {
-  assert.equal(MAX_AUTHORIZED_ATOMIC, '10000');
+  assert.equal(MAX_AUTHORIZED_ATOMIC, '1000000');
   assert.deepEqual(RATES, { inputAtomicPerToken: 1n, outputAtomicPerToken: 3n, feeAtomic: 2000n });
-  assert.equal(formatAtomic(MAX_AUTHORIZED_ATOMIC), '0.01');
+  assert.equal(formatAtomic(MAX_AUTHORIZED_ATOMIC), '1');
   assert.equal(formatAtomic('0'), '0');
   assert.equal(formatAtomic('2000'), '0.002');
   assert.equal(billUsage({ input_tokens: 0, output_tokens: 0 }).toString(), '2000', 'the request fee alone is charged');
@@ -559,7 +562,7 @@ test('metered Base usage is billed from the reported tokens, below the signed ce
   assert.equal(invoice.amount_atomic, EXPECTED_ATOMIC);
   assert.equal(invoice.amount_usdc, '0.00207');
   assert.equal(invoice.authorized_max_atomic, MAX_AUTHORIZED_ATOMIC);
-  assert.equal(invoice.authorized_max_usdc, '0.01');
+  assert.equal(invoice.authorized_max_usdc, '1');
   assert.equal(invoice.charged_usdc, '0.00207');
   assert.equal(invoice.replayed, false);
   assert.equal(invoice.asset.toLowerCase(), BASE_USDC);
@@ -606,7 +609,7 @@ test('reported usage above the signed request ceiling is refused instead of sett
   const h = await harness(t, { network: 'eip155:8453', upstreamBody: { choices: [{ message: { content: 'unit-test-fixture' } }], usage: { prompt_tokens: 10, completion_tokens: 4000000 } } });
   const res = await h.send(body, header(await h.sign()));
   assert.equal(res.status, 502);
-  assert.match((await res.json()).error, /above the signed 0\.01 USDC request ceiling; no payment submitted/);
+  assert.match((await res.json()).error, /above the signed 1 USDC request ceiling; no payment submitted/);
   assert.equal(res.headers.get('PAYMENT-RESPONSE'), null);
   assert.equal(h.db.prepare('SELECT state FROM payments').get().state, 'unpaid_error');
   assert.deepEqual(h.counters, { settles: 0, inference: 1 });
@@ -785,10 +788,10 @@ test('upto startup binds the published facilitator address, signer list, ceiling
   const supported = extra => ({ getSupported: async () => ({ kinds: [{ x402Version: 2, scheme: 'upto', network: 'eip155:8453', extra }], signers: { 'eip155:*': [FACILITATOR_ADDRESS] } }) });
   await assert.rejects(createApp({ ...base, facilitator: supported({ facilitatorAddress: seller, minPaymentAmountAtomic: BASE_MIN_ATOMIC }) }), /not a facilitator signer/);
   await assert.rejects(createApp({ ...base, facilitator: { getSupported: async () => ({ kinds: [{ x402Version: 2, scheme: 'exact', network: 'eip155:8453' }] }) } }), /payment kind unavailable/);
-  await assert.rejects(createApp({ ...base, facilitator: supported({ facilitatorAddress: FACILITATOR_ADDRESS, minPaymentAmountAtomic: '100000' }) }), /minimum exceeds the signed request ceiling/);
+  await assert.rejects(createApp({ ...base, facilitator: supported({ facilitatorAddress: FACILITATOR_ADDRESS, minPaymentAmountAtomic: '2000000' }) }), /minimum exceeds the signed request ceiling/);
   await assert.rejects(createApp({ ...base, facilitator: supported({ facilitatorAddress: FACILITATOR_ADDRESS, minPaymentAmountAtomic: 'not-a-number' }) }), /Malformed facilitator minimum/);
   await assert.rejects(createApp({ ...base, facilitatorUrl: 'https://facilitator.payai.network' }), /payment-network policy/);
-  await assert.rejects(createApp({ ...base, facilitator: supported({ facilitatorAddress: FACILITATOR_ADDRESS }), modelIds: [] }), /1–256 model ids/);
+  await assert.rejects(createApp({ ...base, facilitator: supported({ facilitatorAddress: FACILITATOR_ADDRESS }), modelIds: [] }), /1–64 model ids/);
   await assert.rejects(createApp({ ...base, facilitator: supported({ facilitatorAddress: FACILITATOR_ADDRESS }), modelIds: [MODEL, MODEL] }), /Duplicate model id/);
   await assert.rejects(createApp({ ...base, facilitator: supported({ facilitatorAddress: FACILITATOR_ADDRESS }), modelIds: ['not a model'] }), /Invalid model id/);
 });

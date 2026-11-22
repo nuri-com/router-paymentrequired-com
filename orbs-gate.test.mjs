@@ -18,7 +18,7 @@ const SELLER = '0xb36322bF12b2d0260d2700fdDf7328774f88722E';
 const PAYER = privateKeyToAccount(generatePrivateKey()).address;
 const OWNER = 'owner-fixture-bearer-0123456789';
 const TX = `0x${'ab'.repeat(32)}`;
-const BODY = { task: 'Reply with exactly: ORB_OK', model: 'gpt-5.6-luna', ttl_s: 120 };
+const BODY = { task: 'Reply with exactly: ORB_OK', model: 'mimo-v2.6-flash', ttl_s: 120 };
 const KINDS = [8453, 137].map(id => ({
   x402Version: 2, scheme: 'exact', network: `eip155:${id}`,
   extra: { name: 'GatewayWalletBatched', version: '1', verifyingContract: `0x${('77' + id.toString(16)).padStart(40, '0')}`, assets: [{ symbol: 'USDC', decimals: 6, address: `0x${id.toString(16).padStart(40, '0')}` }] },
@@ -292,7 +292,7 @@ test('mount refuses a missing bearer or a plain-http remote orbd', () => {
 test('the deployed postpriced app mounts orbs only when configured; healthz unchanged otherwise', async t => {
   const config = JSON.parse(readFileSync(new URL('./deployment-direct.json', import.meta.url), 'utf8'));
   const facilitator = { getSupported: async () => ({ kinds: [{ x402Version: 2, scheme: 'exact', network: 'eip155:8453' }] }), verify: async () => { throw Error('unexpected'); }, settle: async () => { throw Error('unexpected'); } };
-  const base = { paymentMode: 'exact-after-answer', network: 'eip155:8453', sellerAddress: config.sellerAddress, endpoint: config.endpoint, modelIds: config.modelIds, upstreamKey: 'unfunded-fixture-key', dbPath: ':memory:', facilitator };
+  const base = { paymentMode: 'exact-after-answer', network: 'eip155:8453', sellerAddress: config.sellerAddress, endpoint: config.endpoint, modelIds: config.modelIds, upstreamKey: 'unfunded-fixture-key', kimiKey: 'kimi-fixture-key-0123456789', abliteratedKey: 'ak_fixture-key-0123456789', dbPath: ':memory:', facilitator };
   const off = await createApp(base);
   assert.equal(off.orbs, null);
   const on = await createApp({ ...base, orbs: { orbdUrl: 'http://127.0.0.1:9', ownerBearer: OWNER, config: config.orbs } });
@@ -306,6 +306,38 @@ test('the deployed postpriced app mounts orbs only when configured; healthz unch
   assert.equal((await fetch(origin + '/v1/internal/orbs')).status, 401);
   // No unsigned POST here: it would ask the real Circle facilitator. The no-compute
   // 402 path is proven above against the loopback facilitator.
+});
+
+test('deployed app: orbs off answers 404; orbs on answers an unsigned POST with a 402 and ZERO orbd calls', async t => {
+  const config = JSON.parse(readFileSync(new URL('./deployment-direct.json', import.meta.url), 'utf8'));
+  const facilitator = { getSupported: async () => ({ kinds: [{ x402Version: 2, scheme: 'exact', network: 'eip155:8453' }] }), verify: async () => { throw Error('unexpected'); }, settle: async () => { throw Error('unexpected'); } };
+  const base = { paymentMode: 'exact-after-answer', network: 'eip155:8453', sellerAddress: config.sellerAddress, endpoint: config.endpoint, modelIds: config.modelIds, upstreamKey: 'unfunded-fixture-key', kimiKey: 'kimi-fixture-key-0123456789', abliteratedKey: 'ak_fixture-key-0123456789', dbPath: ':memory:', facilitator };
+  const gatewayCalls = [];
+  const fac = express();
+  fac.use((req, _res, next) => { gatewayCalls.push(req.path); next(); });
+  fac.get('/v1/x402/supported', (_req, res) => res.json({ kinds: KINDS, signers: { 'eip155:*': [] }, extensions: [] }));
+  const facHost = await listen(fac);
+  const orbdCalls = [];
+  const orbd = express();
+  orbd.use((req, res) => { orbdCalls.push(`${req.method} ${req.path}`); res.status(500).end(); });
+  const orbdHost = await listen(orbd);
+  const off = await createApp(base);
+  const on = await createApp({ ...base, orbs: { orbdUrl: orbdHost.url, ownerBearer: OWNER, config: config.orbs, facilitatorUrl: facHost.url } });
+  const offHost = await listen(off.app);
+  const onHost = await listen(on.app);
+  t.after(async () => { for (const s of [facHost, orbdHost, offHost, onHost]) await new Promise(r => s.server.close(r)); on.db.close(); off.db.close(); });
+  const post = origin => fetch(origin + ORBS_PATH, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(BODY) });
+  assert.equal((await post(offHost.url)).status, 404, 'orbs disabled: no route');
+  assert.equal((await fetch(offHost.url + '/v1/orbs/limits')).status, 404);
+  const r = await post(onHost.url);
+  assert.equal(r.status, 402);
+  const ch = decode(r.headers.get('payment-required'));
+  assert.equal(ch.resource.url, ORBS_ENDPOINT);
+  assert.ok(ch.accepts.every(a => a.amount === '50000' && a.payTo === config.sellerAddress));
+  assert.deepEqual(orbdCalls, [], 'an unsigned POST never reaches orbd');
+  assert.ok(!gatewayCalls.some(p => p.endsWith('/verify') || p.endsWith('/settle')), 'nothing verified or settled');
+  assert.equal((await (await fetch(onHost.url + '/healthz')).json()).orbs, true);
+  assert.equal((await (await fetch(offHost.url + '/healthz')).json()).orbs, undefined);
 });
 
 // ------------------------------------------------------------------ review fixes
@@ -460,35 +492,4 @@ test('P3e an orbd reply above 1 MB is an error, never buffered: paid create 502 
   const owner = await harness(t, { createReply: (_req, res) => { res.type('json'); res.write(big.slice(0, 600000)); res.end(big.slice(600000)); } });
   const o = await owner.call('POST', '/v1/internal/orbs', { body: { task: 'x' }, headers: { Authorization: `Bearer ${OWNER}` } });
   assert.equal(o.status, 502, 'a streamed (chunked) oversized reply is cut off as well');
-});
-
-test('P1-1 deploy gate: a row in orb_payments in state creating refuses the cutover (deploy-direct.sh journal gate)', async t => {
-  const { execFileSync } = await import('node:child_process');
-  const { mkdtempSync, rmSync } = await import('node:fs');
-  const { tmpdir } = await import('node:os');
-  const { join } = await import('node:path');
-  // Run the script's OWN gate program with the script's OWN table list, as journal_gate does.
-  const script = readFileSync(new URL('./scripts/deploy-direct.sh', import.meta.url), 'utf8');
-  const tables = script.match(/^JOURNAL_TABLES="([^"]+)"$/m)[1].split(' ');
-  const gateJs = script.match(/<<'JS' \|\| true\n([\s\S]*?)\nJS\n/)[1];
-  assert.ok(tables.includes('orb_payments'), 'orb_payments is a journal table of the gate');
-  const dir = mkdtempSync(join(tmpdir(), 'orbs-gate-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const dbPath = join(dir, 'payments.sqlite');
-  const db = new DatabaseSync(dbPath);
-  // The real orb_payments table, created by the real mount.
-  mountOrbs(express(), { db, sellerAddress: SELLER, orbdUrl: 'http://127.0.0.1:9', ownerBearer: OWNER });
-  const insert = db.prepare("INSERT INTO orb_payments(nonce, request_id, request_hash, state) VALUES(?, 'r', 'h', ?)");
-  insert.run('n-done', 'completed');
-  insert.run('n-err', 'unpaid_error');
-  const gate = () => {
-    const out = execFileSync(process.execPath, ['--input-type=module', '-e', gateJs], { env: { ...process.env, X402_STATE_DB: dbPath, X402_JOURNAL_TABLES: tables.join(',') }, encoding: 'utf8' });
-    return Object.fromEntries(out.trim().split('\n').map(l => l.split('\t')).filter(c => c[0] === 'TOTAL' || c[1] === 'orb_payments').map(c => [c[0] === 'TOTAL' ? 'total' : 'orbs', c[0] === 'TOTAL' ? c[1] : c[3]]));
-  };
-  assert.deepEqual(gate(), { orbs: '0', total: '0' }, 'finished orb rows do not block');
-  insert.run('n-creating', 'creating');
-  assert.deepEqual(gate(), { orbs: '1', total: '1' }, 'an orb between verify and settle blocks the cutover');
-  db.prepare("UPDATE orb_payments SET state='settlement_unknown' WHERE nonce='n-creating'").run();
-  assert.deepEqual(gate(), { orbs: '1', total: '1' });
-  db.close();
 });

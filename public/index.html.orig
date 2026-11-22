@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#fdf6e3">
+  <title>Nuri Router — Ask a stronger LLM.</title>
+  <meta name="description" content="Give small models one tool to ask stronger LLMs. Token access or automatic x402 payments, with live model availability and quota reset status.">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="alternate" type="text/plain" href="/llms.txt" title="Agent documentation">
+  <link rel="stylesheet" href="/site.css">
+  <script type="module" src="/site.mjs"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div class="wrap">
+    <header class="site-header">
+      <a class="brand" href="#main"><img src="/favicon.svg" width="32" height="32" alt=""> Nuri <span>Router</span></a>
+      <nav aria-label="Main navigation">
+        <a href="#expert">Ask an expert</a><a href="#models">Model status</a><a href="#setup">Advanced</a>
+      </nav>
+    </header>
+
+    <main id="main">
+      <section class="hero" aria-labelledby="hero-title">
+        <p class="eyebrow">MCP + HTTP · Base USDC</p>
+        <h1 id="hero-title">Small model?<br>Ask a stronger one.</h1>
+        <p class="lead">One question. An available expert LLM. No model selection or payment details in your prompt.</p>
+        <p class="hero-note">Use an access token, or let your wallet client pay via x402.<br>Explicit spending limits. No automatic repayment after uncertainty.</p>
+        <div class="actions"><a class="button primary" href="#expert">Connect your expert <span aria-hidden="true">↗</span></a><a class="button" href="#models">Live model status</a></div>
+        <div class="endpoint copy-area">
+          <span class="label">One-tool MCP endpoint</span>
+          <div class="endpoint-line"><code id="mcp-url" tabindex="0">https://router.paymentrequired.com/mcp/expert</code><button type="button" data-copy="mcp-url" hidden>Copy endpoint</button></div>
+          <p class="copy-status" role="status"></p>
+        </div>
+        <div class="service-status"><p id="health-status" role="status">Service status not checked. <a href="/healthz">View /healthz</a>.</p><button id="health-retry" type="button" hidden>Check again</button></div>
+        <p class="note">Status reports service liveness, not model availability or payment success.</p>
+      </section>
+
+      <section id="expert" aria-labelledby="expert-title">
+        <p class="eyebrow">Start here / One tool</p><h2 id="expert-title">Ask. Get help. Continue.</h2>
+        <div class="copy-area"><p class="label">The only tool call your model needs</p><pre id="expert-call" tabindex="0"><code>ask_expert({"question":"Check my solution. Here are the task, code, and error: …"})</code></pre><button type="button" data-copy="expert-call" hidden>Copy example</button><p class="copy-status" role="status"></p></div>
+        <div class="two-columns">
+          <div><h3>Have an access token?</h3><p>Connect to the endpoint above with your token in the client’s Authorization header. You are not charged; our provider credits are used. Never put a token in your question.</p><div class="copy-area"><pre id="expert-token-command" tabindex="0"><code>codex mcp add nuri-expert --url https://router.paymentrequired.com/mcp/expert --bearer-token-env-var ASK_EXPERT_TOKEN</code></pre><button type="button" data-copy="expert-token-command" hidden>Copy connection command</button><p class="copy-status" role="status"></p></div><p class="note">Set ASK_EXPERT_TOKEN through your host’s secret manager first. Invalid tokens stop the request; they never trigger a payment.</p></div>
+          <div><h3>Prefer x402?</h3><p>Use the <a href="https://github.com/nuri-com/router-paymentrequired-com/blob/feat/expert-status/clients/README.md">included expert bridge</a> with a dedicated wallet and explicit per-call and total spending limits. The bridge handles payment and recovery; your model only sees the question and answer.</p><p class="note">A plain MCP connection cannot pay by itself. The owner configures the wallet once, outside the model’s context. No wallet connects from this website.</p></div>
+        </div>
+        <p class="note">The router selects a configured expert with recent healthy observations. It can try one fallback before issuing an invoice. Unknown payment outcomes never trigger a new charge. No expert available? You receive a clear error, not a payment request.</p>
+      </section>
+
+      <section id="models" aria-labelledby="models-title">
+        <div class="section-heading"><div><p class="eyebrow">01 / Find your model</p><h2 id="models-title">A model for the work.</h2></div><a href="/v1/models">Raw model catalog ↗</a></div>
+        <p class="section-intro">Browse configured models, inspect rates, and test an actual text response. A configured model may be unavailable or out of credits; API discovery only lists models with recent healthy observations.</p>
+        <noscript><p class="notice">JavaScript is off. Open the <a href="/v1/models">model catalog</a> for current IDs and each model’s <code>payment.pricing</code>. Setup and API documentation remain available below.</p></noscript>
+        <div id="model-controls" hidden>
+          <div class="filters">
+            <div><label for="model-search">Search models</label><input id="model-search" type="search" placeholder="Try kimi, gemini, glm…" autocomplete="off" spellcheck="false" aria-controls="model-select model-status-rows"></div>
+            <div><label for="model-filter">Filter by name</label><select id="model-filter" aria-controls="model-select model-status-rows"><option value="all">All models</option><option value="coding">Coding</option></select></div>
+          </div>
+          <div class="catalog-status"><p id="models-status" role="status">Loading the model catalog…</p><button id="models-retry" type="button">Refresh models</button></div>
+          <p id="status-help" class="note">Status metadata refreshes every 30 seconds while this page is visible, without running tests or payments. Reset times are provider estimates; a reset being due does not confirm recovery. Times use your local timezone.</p>
+          <div class="status-table-scroll" role="region" aria-label="Model availability table" tabindex="0">
+          <table id="model-status-table" class="model-status-table" aria-describedby="status-help" hidden>
+            <caption>Configured model status</caption>
+            <thead><tr><th scope="col">Model</th><th scope="col">Status</th><th scope="col">Last checked</th><th scope="col">Reset / remaining time</th></tr></thead>
+            <tbody id="model-status-rows"></tbody>
+          </table>
+          </div>
+          <div class="catalog" id="catalog" hidden>
+            <div class="model-picker"><label for="model-select">Choose a model to see rates</label><select id="model-select" size="9" aria-describedby="picker-help"></select><p id="picker-help" class="note">Use arrow keys to browse. IDs are copied exactly as published.</p></div>
+            <article class="model-detail" aria-labelledby="model-id">
+              <div class="copy-area"><p class="label">Selected model</p><h3 id="model-id" class="model-id" tabindex="0"></h3><button type="button" data-copy="model-id" hidden>Copy model ID</button><p class="copy-status" role="status"></p></div>
+              <p id="model-route" class="note"></p>
+              <button id="model-test" type="button" aria-describedby="test-help">Test selected model</button>
+              <p id="test-result" role="status" aria-live="polite">No text-answer test yet.</p>
+              <p id="test-help" class="note">Free for visitors. Sends only “Reply with exactly OK.”, with a 64-token limit. Uses our provider credits. Maximum 20 new public tests per rolling hour across all visitors; results cached for 60 seconds. Empty responses do not count as a successful answer.</p>
+              <dl id="model-rates" class="rates"></dl>
+              <p id="model-meta" class="note"></p>
+              <a href="#unsigned-example">Use in the unsigned example ↓</a>
+            </article>
+          </div>
+        </div>
+        <p class="note">Rates are USDC per million tokens, plus the model’s request fee. The published authorization ceiling is <strong>1 USDC</strong> per request, not the price. Review the exact invoice before signing.</p>
+      </section>
+
+      <section id="setup" aria-labelledby="setup-title">
+        <p class="eyebrow">02 / Advanced access</p><h2 id="setup-title">Choose a model yourself.</h2>
+        <ol class="steps">
+          <li id="codex-setup"><h3>Connect Codex or your MCP client</h3><p>Add the remote server for free model discovery and quotes.</p>
+            <div class="copy-area"><p class="label">Codex CLI</p><pre tabindex="0" id="codex-command"><code>codex mcp add nuri-router --url https://router.paymentrequired.com/mcp</code></pre><button type="button" data-copy="codex-command" hidden>Copy Codex command</button><p class="copy-status" role="status"></p></div>
+            <details><summary>Other MCP clients: HTTP connection config</summary><p>This SDK-neutral connection example uses a common MCP config shape. Adapt the wrapper to your client.</p><div class="copy-area"><pre tabindex="0" id="mcp-config"><code>{
+  "mcpServers": {
+    "nuri-router": {
+      "type": "http",
+      "url": "https://router.paymentrequired.com/mcp"
+    }
+  }
+}</code></pre><button type="button" data-copy="mcp-config" hidden>Copy MCP config</button><p class="copy-status" role="status"></p></div></details>
+            <p class="notice">Connecting does not enable payment. Paid chat requires an <strong>x402-aware signer</strong> for direct Base USDC, including preservation of the exact invoice resource. A generic MCP client cannot pay on its own.</p>
+          </li>
+          <li><h3>Choose a model and inspect its price</h3><p>Call <code>list_models</code>, then <code>quote</code> with an exact model ID. Both are free. A quote is a <strong>non-payable estimate</strong>; it does not generate an answer.</p>
+            <div class="copy-area"><p class="label">Or discover over HTTP — free, no wallet</p><pre tabindex="0" id="models-command"><code>curl -sS https://router.paymentrequired.com/v1/models</code></pre><button type="button" data-copy="models-command" hidden>Copy discovery command</button><p class="copy-status" role="status"></p></div>
+          </li>
+          <li id="unsigned-example"><h3>Prepare an answer, then review the invoice</h3><p>An unsigned chat request <strong>consumes provider compute</strong> to prepare and meter an answer. It does not charge the buyer or release the answer. Expect HTTP <code>402</code> with an exact invoice in <code>PAYMENT-REQUIRED</code>.</p>
+            <details><summary>Unsigned HTTP example — run only when ready</summary><p>Select a model above, or replace the placeholder with an ID from the current catalog. This Bash/zsh example needs Node.js to create a private UUID. Keep the same key and body for the paid retry and recovery.</p>
+              <div class="copy-area"><pre tabindex="0" id="chat-command"><code># Run once per NEW request. Keep this shell open.
+# Keep the key and returned invoice private.
+router_request_id="$(node -p 'crypto.randomUUID()')"
+curl -sS -i https://router.paymentrequired.com/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -H "Idempotency-Key: $router_request_id" \
+  --data-raw '{"model":"MODEL_ID_FROM_CATALOG","messages":[{"role":"user","content":"Say hello."}],"max_tokens":64,"stream":false}'</code></pre><button type="button" data-copy="chat-command" hidden>Copy unsigned example</button><p class="copy-status" role="status"></p></div>
+              <p class="note">This command has no payment signature. Do not use unsigned chat as a health check. Running the whole snippet again creates a new request key.</p>
+            </details>
+            <p>Have your wallet client verify the invoice’s amount, Base network, USDC asset, recipient and expiry. Approve the exact amount, then retry the identical request with the signed payment and the private invoice resource intact.</p>
+          </li>
+        </ol>
+      </section>
+
+      <section id="payments" aria-labelledby="payments-title">
+        <p class="eyebrow">03 / Payment &amp; recovery</p><h2 id="payments-title">An invoice for actual usage.</h2>
+        <ol class="payment-flow" aria-label="Payment sequence">
+          <li><span>1</span><strong>Prepare</strong><p>The provider generates an answer.</p></li><li><span>2</span><strong>Invoice</strong><p>Actual tokens determine the amount.</p></li><li><span>3</span><strong>Approve</strong><p>Your wallet signs the exact invoice.</p></li><li><span>4</span><strong>Paid retry</strong><p>Settlement releases the answer and receipt.</p></li>
+        </ol>
+        <div class="two-columns"><div><h3>Direct USDC on Base</h3><p>x402 v2 <code>exact</code>, EIP-3009, settled through PayAI. The 1 USDC ceiling limits the invoice; your wallet signs the actual amount. No Gateway deposit. No Lightning route.</p><p>Paid responses are <strong>buffered JSON</strong>, not streamed. The answer is prepared before you approve payment.</p></div><div><h3>Keep your recovery key private</h3><p>Use a fresh UUID for each new request: <code>Idempotency-Key</code> over HTTP, or <code>request_id</code> over MCP. Preserve it with the exact model, request body and private invoice resource.</p><p>A confirmed completed request can be recovered with its original key and body without a new payment. Payment and answer delivery are separate operations.</p></div></div>
+        <aside class="notice"><strong>Unknown settlement? Stop. Do not pay again.</strong><p>A timeout is not proof that payment failed. Retain the request ID, invoice and any receipt for manual reconciliation with the service operator. Do not create a new key or authorization to bypass a pending or unknown result.</p></aside>
+      </section>
+
+      <section id="api" aria-labelledby="api-title">
+        <p class="eyebrow">04 / Reference</p><h2 id="api-title">Small surface. Explicit payment.</h2>
+        <div class="copy-area"><p class="label">HTTP chat endpoint</p><div class="endpoint-line"><code id="http-url" tabindex="0">https://router.paymentrequired.com/v1/chat/completions</code><button type="button" data-copy="http-url" hidden>Copy HTTP endpoint</button></div><p class="copy-status" role="status"></p></div>
+        <div class="api-list">
+          <article><h3><span class="method">POST</span> <code>/mcp/expert</code></h3><p>One tool: <code>ask_expert</code>. Required argument: <code>question</code>. Native clients may supply a private UUIDv4 <code>request_id</code>; the bridge manages it automatically. Token access or the existing x402 payment flow. Answers request at most 2,048 output tokens.</p></article>
+          <article><h3><span class="method">POST</span> <code>/mcp</code></h3><p>Stateless Streamable HTTP transport with JSON responses. <code>list_models</code> returns the catalog; <code>quote</code> returns non-payable pricing; <code>chat</code> prepares an invoice or completes a paid request.</p><p class="note">Chat arguments: exact <code>model</code>, text <code>messages</code> with system, user or assistant roles, optional <code>max_tokens</code> and private <code>request_id</code>. Signed payments travel in <code>params._meta["x402/payment"]</code>. An unpaid invoice is an <code>isError</code> tool result.</p></article>
+          <article><h3><span class="method">GET</span> <a href="/v1/models"><code>/v1/models</code></a></h3><p>Free catalog. Use <code>data[].id</code> and each model’s <code>payment.pricing</code>, payment requirements and limits. Missing pricing means “not published,” not free inference.</p></article>
+          <article><h3><span class="method">POST</span> <code>/v1/chat/completions</code></h3><p>OpenAI-style JSON with an explicit <code>model</code> and <code>messages</code>. Use <code>stream: false</code>; paid output is buffered. Additional options depend on the upstream model.</p><p class="note">Unsigned preparation returns <code>402</code> and a base64-encoded <code>PAYMENT-REQUIRED</code> header. The signed retry uses <code>PAYMENT-SIGNATURE</code> and the same private <code>Idempotency-Key</code>. Preserve the invoice URL in the signed payload’s resource. A successful response includes the answer, usage and <code>PAYMENT-RESPONSE</code> receipt.</p></article>
+          <article><h3><span class="method">GET</span> <a href="/healthz"><code>/healthz</code></a></h3><p>Free service liveness and deployment metadata. It does not prove inference availability or successful settlement.</p></article>
+          <article><h3><span class="method">GET</span> <a href="/llms.txt"><code>/llms.txt</code></a></h3><p>A concise contract for agents, including discovery, signing and recovery rules.</p></article>
+        </div>
+      </section>
+    </main>
+    <footer><div><a class="brand" href="#main">Nuri <span>Router</span></a><p>Discover freely. Approve deliberately.</p></div><nav aria-label="Footer"><a href="/llms.txt">Agent docs</a><a href="/v1/models">Model JSON</a><a href="/healthz">Service status</a><a href="#setup">Connect Codex</a></nav><p class="note footer-note">Page load only reads model metadata and service status. Only the Test button sends a fixed mini-request using our provider credits. No wallet connection or customer payment.</p></footer>
+  </div>
+</body>
+</html>

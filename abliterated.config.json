@@ -1,0 +1,14 @@
+{
+  "endpointName": "abliterated-qwen38-router",
+  "servedModel": "OBLITERATUS/Qwen3.8-27B-OBLITERATED",
+  "contextLength": 32768,
+  "idleSeconds": 1260,
+  "maxSessionSeconds": 2700,
+  "maxSessionsPerDay": 2,
+  "workergroup": {
+    "template_hash": "24fc7a44ec9f2324944e1c8a54b5646f",
+    "gpu_ram": 80,
+    "search_params": "verified=True rentable=True rented=False num_gpus=1 gpu_ram>=79 compute_cap>=800 cuda_max_good>=13.0 inet_down>=500 direct_port_count>=2 disk_space>=200 dph_total<=2.5 inet_down_cost<=0.005 inet_up_cost<=0.05",
+    "launch_args": "--disk 200"
+  }
+}

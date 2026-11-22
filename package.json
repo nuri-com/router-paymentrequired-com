@@ -1,24 +1,28 @@
 {
-  "name": "router-paymentrequired-com",
+  "name": "llm-x402-router",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.3.0",
   "type": "module",
   "engines": {
     "node": ">=22.6.0"
   },
   "scripts": {
     "start": "node server.mjs",
-    "test": "node --test test.mjs mcp.test.mjs circle-signer.test.mjs postpriced.test.mjs l402.test.mjs l402-issuer-spark.test.mjs gateway-chat.test.mjs discovery.test.mjs orbs-gate.test.mjs scripts/llmgateway-provider-key.test.mjs"
+    "test": "node --test prepaid-streaming.test.mjs l402-issuer-spark.test.mjs test.mjs mcp.test.mjs circle-signer.test.mjs postpriced.test.mjs credit-health.test.mjs l402.test.mjs l402-issuer-nuri.test.mjs health-availability.test.mjs deployment.test.mjs website.test.mjs public-model-tests.test.mjs expert.test.mjs orbs-gate.test.mjs clients/ask-expert.test.mjs clients/abliterated.test.mjs abliterated.test.mjs abliterated-mcp.test.mjs",
+    "test:inspector": "node scripts/check-inspector.mjs",
+    "mcp:expert": "node clients/ask-expert.mjs",
+    "gpu": "node clients/abliterated.mjs",
+    "mcp:gpu": "node clients/abliterated.mjs mcp"
   },
   "dependencies": {
-    "@buildonspark/spark-sdk": "0.12.0",
+    "@buildonspark/spark-sdk": "0.5.5",
     "@circle-fin/x402-batching": "3.4.0",
-    "@modelcontextprotocol/sdk": "1.30.0",
-    "@x402/core": "2.25.0",
-    "@x402/evm": "2.25.0",
-    "@x402/mcp": "2.25.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@x402/core": "2.31.0",
+    "@x402/evm": "2.31.0",
+    "@x402/mcp": "2.31.0",
     "express": "5.2.1",
     "viem": "2.56.3",
-    "zod": "3.25.76"
+    "zod": "4.6.7"
   }
 }

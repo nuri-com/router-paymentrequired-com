@@ -11,9 +11,9 @@
 //   fee    2000 atomic     = 0.002000 USDC per request
 export const RATES = { inputAtomicPerToken: 1n, outputAtomicPerToken: 3n, feeAtomic: 2000n };
 
-// Signed/request authorization ceiling in atomic USDC (0.01 USDC). This is the
+// Signed/request authorization ceiling in atomic USDC (1.00 USDC). This is the
 // amount the payer signs as `permitted.amount`; it is a limit, not the price.
-export const MAX_AUTHORIZED_ATOMIC = '10000';
+export const MAX_AUTHORIZED_ATOMIC = '1000000';
 
 export const ATOMIC_DECIMALS = 6;
 const ATOMIC_UNIT = 10n ** BigInt(ATOMIC_DECIMALS);
@@ -24,7 +24,7 @@ export const TARIFF = {
   input_per_million: '1',
   output_per_million: '3',
   request_fee: '0.002',
-  max_authorized_usdc: '0.01',
+  max_authorized_usdc: '1',
   version: 'beta-1',
 };
 

@@ -1,317 +1,300 @@
-# 402 LLM Router — bring a wallet, get an answer
+# Nuri Router
 
-A paid text LLM router with no signup and no router account. Your money
-stays in your own wallet, and a request is paid once, for the tokens the
-model actually used.
+**One question. A stronger LLM. Token access or an exact x402 invoice.**
 
-- Live service: <https://router.paymentrequired.com/>
-- Repo: `nuri-com/router-paymentrequired-com`
-- Product name: `router-paymentrequired-com`
+[Website](https://router.paymentrequired.com/) · [Available models and prices](https://router.paymentrequired.com/v1/models) · [MCP endpoint](https://router.paymentrequired.com/mcp) · [Agent guide](https://router.paymentrequired.com/llms.txt)
+
+Nuri Router exposes a private model upstream through public MCP and OpenAI-style chat-completions HTTP. Discovery needs no account or API key. Paid answers use **Base USDC, x402 v2 `exact`, and the PayAI facilitator**. Your wallet approves the actual invoice; the router does not hold a customer balance.
+
+> This branch is based on the running service's `30baaf8` configuration and removes its ChatGPT/Codex-backed model IDs. It preserves the upstream, $1 authorization ceiling, health filtering, internal streaming, and existing invoice hashes. GitHub `main` contains a different deployment with Gateway and Lightning code. Those rails are **not enabled by this runtime**. Do not deploy one branch's configuration onto the other.
 
 ## Logs
 
-- [CHANGELOG.md](CHANGELOG.md) — code changes, decisions, releases (SHA + date)
-- [PROMPTLOG.md](PROMPTLOG.md) — who said what, distilled (date + source)
+- [CHANGELOG.md](CHANGELOG.md) — Code-Änderungen, Entscheidungen, Releases (SHA + Datum)
+- [PROMPTLOG.md](PROMPTLOG.md) — wer was gesagt hat, destilliert (Datum + Quelle)
 
-## What it is
+## Status
 
-An agent sends a short text request. A model writes the answer. The
-agent's own wallet pays for that answer in USDC. Nothing is signed up
-for, there is no router API key and no prepaid router balance.
-
-The bigger plan is an MCP + x402 platform under `paymentrequired.com`,
-where every service gets its own subdomain. `router.` is the canonical
-hostname of this x402 + LLM router service. `402.` was the first hostname
-and stays as an alias of the same service. Later services and MCPs get
-their own subdomains.
-
-## Payment rails
-
-Pick one rail per request. They never both charge, and the same service
-origin serves both live rails.
+Version `0.3.0` · live revision `7f50b07` · 2026-11-10 · emino · router.paymentrequired.com (46.225.27.102, Docker `llm-x402-direct:7f50b07`). Live base = branch `hermes-subagent/subagent-sa-0-3f5c0df4`, not `main`. PR: #36. Deployed exact commit `7f50b07` at 2026-11-10T06:18:15Z (four dead free IDs removed; 17 paid + 8 free configured). Release `live-2026-11-10-7f50b07`; rollback container `llm-x402-direct-rollback-20261110T061814Z` (stopped), DB backup `/opt/llmgateway/x402-direct/state/before-7f50b07.sqlite`.
 
 ```mermaid
 flowchart LR
-    A[Agent + wallet] -->|POST model + messages| B[Router :8404]
-    B -->|private completion| C[llmgateway :4001]
-    C -->|subs + DevPass keys| D[Models]
-    B -->|meter actual tokens| E[exact invoice]
-    E -->|402: x402 + L402| A
-    A -->|sign USDC / pay sats| B
-    B -->|answer + receipt| A
+  A[Agent / Wallet] -->|x402 USDC| R[router.paymentrequired.com]
+  H[Own machines] -->|INTERNAL_BEARER /v1/internal| R
+  R --> CPA[CLIProxyAPI :8317<br/>Antigravity, Kimi]
+  R --> OR[OpenRouter :free]
+  R --> AB[abliteration.ai]
+  R -->|/v1/orbs| O[orbd 178.105.82.203]
 ```
 
-**Rail A — direct wallet, actual tokens.**
-Base mainnet USDC (`eip155:8453`, USDC
-`0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`). The answer is prepared
-first, its real token usage is metered, and the wallet signs exactly that
-amount with x402 v2 `exact` / EIP-3009 through the PayAI facilitator.
-No token allowance, no Gateway deposit, no account. Beta-1 selling
-tariff: 1 USDC per million input tokens + 3 per million output tokens +
-0.002 USDC per completed answer, capped at 0.01 USDC per answer (the
-cap is an authorization limit, not a price). Text only, buffered JSON,
-not streaming. Reached over HTTP and over native MCP.
+## Simplest path: ask an expert
 
-**Rail B — Circle Gateway, fixed price.**
-Exactly **0.010000 USDC** per completed answer through Circle Gateway,
-built on the official `@circle-fin/x402-batching` middleware. The caller
-needs a funded Gateway balance on a network that Circle actually
-publishes for Gateway-batched USDC (the live 402 challenge lists them;
-the service hard-codes no network list). Same text limits, requested
-`max_tokens` 1–128, default 64.
+Give a small model just one tool:
 
-**Rail C — L402 over Lightning, live.**
-The same metered answer as rail A, priced in sats. The same `402`
-carries a real BOLT11 invoice next to the x402 requirement
-(`WWW-Authenticate: L402 macaroon="…", invoice="…"`, plus an MPP
-`Payment` challenge for `cash pay`-style clients), issued by our own
-Spark wallet; the invoice's preimage — presented as
-`Authorization: L402 <token>:<preimage>` — is the whole payment proof.
-Live paid proof: 4 sats, answer released, replay free
-([/l402-proof.json](https://router.paymentrequired.com/l402-proof.json)).
-
-Full contract, recovery rules and failure semantics:
-[docs/PAYMENTS.md](docs/PAYMENTS.md).
-
-## Endpoints
-
-Free, no wallet needed:
-
-- `GET /` — the landing page (text only: no images, no web fonts, no
-  tracking; one small inline script progressively loads the live model
-  list and the proof, and every fact is also on the page without it).
-- `GET /v1/models` — priced models, payment requirements, tariff, limits.
-- `GET /healthz` — status, revision, network, payment mode.
-- `GET /openapi.json` (also `/.well-known/openapi.json`) — OpenAPI 3.1
-  for the Gateway rail. Every response also carries a `Link` header
-  pointing at it and at `/docs`.
-- `GET /docs` — operator/agent API documentation page.
-- `GET /llms.txt` — short agent guide.
-- `GET /proof.json`, `GET /text-only-proof.json` — published payment
-  evidence (real answers, token counts, transaction hashes).
-
-Paid:
-
-- `POST /v1/chat/completions` — rail A over HTTP. Sign the returned
-  exact invoice (HTTP `402` carries it in `PAYMENT-REQUIRED`) and repeat
-  the identical call with `PAYMENT-SIGNATURE`. Where rail C is enabled,
-  the same `402` also carries a BOLT11 invoice in `WWW-Authenticate`
-  (`L402 macaroon="…", invoice="…"`); pay it with any Lightning wallet
-  and repeat the identical call with `Authorization: L402
-  <token>:<preimage>` instead. Either way the answer is the same one.
-- `POST /mcp` — native Streamable HTTP MCP, JSON responses, POST only.
-  Tools: `list_models` (free), `quote` (free, non-payable estimate),
-  `chat` (paid). Payment travels inside the tool call as
-  `params._meta["x402/payment"]`, or over Lightning as
-  `params._meta["l402/authorization"] = "<token>:<preimage>"`. Calling an
-  unpaid `chat` returns both challenges when rail C is enabled.
-  Registering the server pays nothing.
-- `POST /v1/gateway/chat/completions` — rail B, fixed 0.010000 USDC.
-- `POST /v1/orbs` — one paid orb on rail B, fixed 0.05 USDC (see
-  [Paid orbs](#paid-orbs)). `GET /v1/orbs/{id}`, `GET /v1/orbs/{id}/result`
-  and `DELETE /v1/orbs/{id}` are free with the per-orb token; `GET
-  /v1/orbs/limits` is free.
-
-An ordinary OpenAI or MCP client still needs something that can sign an
-x402 payment; changing a `base_url` alone does not add payment handling.
-
-## Paid orbs
-
-An orb is one throwaway Hermes CLI sandbox (no network, no memory) that
-runs one task and is deleted. Compute runs on the agent box behind
-`orbd` ([orbs/README.md](orbs/README.md)); the router never runs an orb.
-Code: [`orbs-gate.mjs`](orbs-gate.mjs), tests:
-[`orbs-gate.test.mjs`](orbs-gate.test.mjs).
-
-**Rail.** Orbs reuse rail B, the fixed-price Circle Gateway pattern of
-`gateway-chat.mjs` (official `createGatewayMiddleware().require(price)`),
-not rail A. Rail A (`postpriced.mjs`) does the work first and invoices the
-metered amount afterwards, so an unsigned call already costs a generation;
-for an orb that would mean starting a sandbox for nobody. Rail B answers an
-unsigned call with the 402 from the middleware and nothing else, and its
-`onAfterVerify` hook is exactly the place to do paid work after the
-payment is verified and before it is settled. An orb's price is fixed
-(the caps bound the cost), so there is nothing to meter.
-
-```mermaid
-sequenceDiagram
-    participant A as Agent + Gateway wallet
-    participant R as router.paymentrequired.com
-    participant F as Circle Gateway facilitator
-    participant D as orbd (agent box)
-    A->>R: POST /v1/orbs {task, model, ttl_s}
-    R-->>A: 402 PAYMENT-REQUIRED (no call to orbd)
-    A->>A: sign the 0.05 USDC authorization
-    A->>R: same POST + PAYMENT-SIGNATURE + Idempotency-Key
-    R->>F: verify
-    F-->>R: valid
-    R->>D: POST /v1/orbs (owner bearer, max_calls 100)
-    D-->>R: orb_id + per-orb token
-    R->>F: settle (only if the orb exists)
-    F-->>R: receipt
-    R-->>A: 200 {orb_id, token, x402}
-    A->>R: GET /v1/orbs/{id}/result (Bearer token)
-    R->>D: same, with that token only
-    D-->>A: output
+```text
+ask_expert({"question":"Check my solution. Here are the task, code, and error: …"})
 ```
 
-Rules the code keeps:
+The router chooses the first available configured expert (this deployment configures `k3.1-pro`). It can switch once after a confirmed unpaid upstream failure when a second expert is configured, never after issuing an invoice or submitting payment. Responses contain the answer, model, payment mode, actual charge, and private recovery ID. Questions are limited to 32,768 characters and answers request at most 2,048 output tokens.
 
-- One payment, at most one orb. The authorization nonce and the private
-  `Idempotency-Key` are claimed atomically in `orb_payments` before orbd is
-  called. Same key + same body returns the same `orb_id` and token at zero
-  charge; the payment signature alone (public calldata) never does.
-- orbd refuses or is down: nothing is settled (`502 orb_create_failed`).
-  Settlement definitively rejected: the orb is killed, no token is
-  returned. Settlement unknown: the orb and receipt stay for
-  reconciliation (`503`), never charged again automatically.
-- Public body is only `{task, model, ttl_s}`; models, time and step cap
-  come from `deployment-direct.json` (`orbs`: `priceUSDC` 0.05, `models`,
-  `maxTtlS` 600, `maxCalls` 100, `maxQueued` 4). Before the create the router
-  reads orbd `/healthz` with the owner bearer; `counts.queued >= maxQueued` (or
-  no counts) answers 503 `orbs_busy` with `Retry-After: 120`, nothing settled.
-  No client header is forwarded to orbd.
-- Token routes forward only the caller's per-orb token, read only from
-  `Authorization: Bearer` (no `?token=`); the owner bearer is never used
-  there, and presenting it is a 404. orbd is bearer-only, no tier header.
-- `/v1/internal/orbs*` (`POST`, `GET` list, `GET /{id}`, `GET
-  /{id}/result`, `DELETE /{id}`) is the owner's free route: the
-  `INTERNAL_BEARER` opens it, it is forwarded to orbd as admin (any model,
-  files, 500 steps). Not advertised in OpenAPI or `llms.txt`.
+**With an access token:** connect to `https://router.paymentrequired.com/mcp/expert` with `Authorization: Bearer …`. This endpoint exposes only `ask_expert`. The token is transport configuration, never a tool argument. The caller is not charged, but provider credits are consumed. An invalid token fails closed; it never triggers paid fallback.
 
-Deploy env (router container, never in git): `ORBD_URL` (orbd's HTTPS
-origin, today the agent box edge), `INTERNAL_BEARER` (the owner bearer;
-must equal orbd's `ORB_ROUTER_KEY`, which orbd accepts as admin). Without
-both, the routes are not mounted. orbd needs the `max_calls` change in
-this PR deployed first.
+```sh
+# Set ASK_EXPERT_TOKEN through your host's secret manager, not in chat.
+codex mcp add nuri-expert --url https://router.paymentrequired.com/mcp/expert \
+  --bearer-token-env-var ASK_EXPERT_TOKEN
+```
 
-## Naming and hostnames
+**For automatic x402 payments:** run the included [stdio bridge](clients/README.md) as `node /absolute/path/to/clients/ask-expert.mjs`. Its owner configures a dedicated wallet and explicit per-call/total spending caps once. The model sees only `question`; the bridge signs, records the request privately, validates receipts, and recovers without paying again. The bridge also supports token access. It returns the answer as plain tool text and reuses the saved answer for an identical question.
 
-- The repo used to be `llm-x402-router`. The product and the
-  repository going forward is **`router-paymentrequired-com`**.
-- The platform is MCP + x402 under `paymentrequired.com`, one subdomain
-  per service. `router.` is this service (x402 + LLM router), and later
-  services/MCPs get their own subdomains.
-- `router.paymentrequired.com` is the only public hostname. One service,
-  one machine.
-- Operators: the name terminates TLS in Caddy and forwards to the one
-  app on `127.0.0.1:8404`. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+A generic MCP connection alone does not add a wallet. Use the bridge or an x402-aware MCP client for paid expert calls. Native clients should retain `request_id`; the bridge manages it automatically. Allow slightly more than 400 seconds for a bridge call.
 
-## What is live and verified
+## Advanced: explicit model discovery
 
-- Live revision `5b9045d`, text-only landing, one running service.
-- Circle seller score **100/100 runtimeVerified** —
-  discovery 30/30, payment 40/40, agent 30/30.
-- Three real paid direct-wallet turns, `public/proof.json`: MCP, HTTP,
-  MCP; two models; 1,674 input + 335 output tokens; three invoices of
-  0.002592, 0.002906 and 0.003181 USDC, together **0.008679 USDC**;
-  three paid answers replayed at zero extra charge; buyer gas 0 ETH
-  (the facilitator paid it). Tested payment revision
-  `4116d99f49675e5fe8994a18c4215e959edf3deb`.
-- One further paid turn, `public/text-only-proof.json`: 0.004377 USDC,
-  634 input + 581 output tokens.
-- Test suite: **179/179** (`npm test`), fixture-only — no wallet, no
-  money, no real inference, no Lightning node. Verified on this branch's
-  base, Node 22.22.3. 23 of those tests are the L402 rail's state machine.
+```sh
+curl -fsS https://router.paymentrequired.com/v1/models
+```
 
-## Honest limits
+Use an exact `data[].id` from that response. Availability changes with upstream health; a configured model is not necessarily available. Read each model's `payment.pricing`, not a historical model count or a guessed provider name.
 
-- Text-only, non-streaming subset: at most 16 messages, 16 KiB request,
-  512 output tokens (128 on the Gateway rail). No tools, images,
-  multiple choices, Responses API or other OpenAI options.
-- An unsigned call still costs the provider one generation. That unpaid
-  compute is bounded — two concurrent generations, eight outstanding
-  unpaid invoices, ten-minute expiry — but it is not free and it is not
-  claimed to be free.
-- No automatic refunds and no atomic pay-and-deliver guarantee. An
-  unknown settlement outcome is retained for manual reconciliation and is
-  never charged again automatically.
-- Rail B is verified as a seller product and by fixture tests; paid
-  per-network runs are not all executed, and only transaction-backed runs
-  are published as payment proof.
-- Rail C (L402) is implemented and fixture-tested, but against a **stub
-  issuer**: no Lightning node, no sats, no live payment proof, and its
-  USDC→sats price is a labelled PoC constant until a real price feed is
-  wired in. It is in rollout, not on sale.
-- Paid orbs (`POST /v1/orbs`) are implemented and fixture-tested only:
-  no paid orb has been bought, so there is no payment proof, and the route
-  is off until `ORBD_URL` and `INTERNAL_BEARER` are set on the router. The
-  sandbox runs on the agent box; the router only sells and proxies. A paid
-  orb is not refunded when its model fails, times out or is killed; only
-  "no orb could be created" or a rejected settlement charge nothing. The
-  router calls orbd over HTTPS with the owner bearer, so whoever holds
-  `INTERNAL_BEARER` can also use orbd's admin tier directly. The free
-  trial on the agent box (`orbs/`) stays as before, with smaller caps.
-- Legacy canaries are preserved but isolated: `llm-x402` (Base Sepolia
-  Gateway, loopback 8402) and `llm-x402-mainnet` (payer-restricted
-  Polygon Gateway, loopback 8403) still exist and are not part of this
-  product; the retired Base `upto` code stays regression-tested but is
-  not selected. Do not touch them.
+### Connect Codex
 
-## Run it
+```sh
+codex mcp add nuri-router --url https://router.paymentrequired.com/mcp
+```
 
-Node 22.22.3; pinned dependencies and a pinned Docker base digest.
+This connects the **Codex client** to the router's MCP tools. `list_models` and `quote` are free. Paying for `chat` still requires an x402-capable wallet/signing integration; adding the endpoint does not give Codex payment support.
+
+For other Streamable HTTP MCP clients:
+
+```json
+{
+  "mcpServers": {
+    "nuri-router": {
+      "type": "http",
+      "url": "https://router.paymentrequired.com/mcp"
+    }
+  }
+}
+```
+
+Client configuration formats vary; select Streamable HTTP, not legacy SSE.
+
+## Payment flow
+
+1. Choose an available model and create a private random UUID for `Idempotency-Key` (HTTP) or `request_id` (MCP).
+2. Submit the request without payment. The router generates and retains the answer, meters actual provider usage, and returns an exact invoice. **The buyer is not charged, but this consumes provider compute.**
+3. Have your wallet inspect and sign the returned x402 requirements. Verify network, asset, seller, and amount. Keep the private invoice URL unchanged.
+4. Repeat the identical request with the same recovery key and payment. The router verifies and settles once before returning the retained answer and receipt.
+
+HTTP carries the invoice in `PAYMENT-REQUIRED`, payment in `PAYMENT-SIGNATURE`, and receipt in `PAYMENT-RESPONSE`. MCP returns the invoice as an `isError` tool result with structured content; submit its payment payload through `params._meta["x402/payment"]`.
+
+Example **unsigned** request; choose a currently available model first:
+
+```sh
+REQUEST_ID="$(node -e 'console.log(crypto.randomUUID())')"
+curl -i https://router.paymentrequired.com/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -H "Idempotency-Key: $REQUEST_ID" \
+  -d '{"model":"k3.1-pro","messages":[{"role":"user","content":"Explain a safe retry in one sentence."}],"max_tokens":64}'
+```
+
+Expected: HTTP `402`, not an answer. Do not paste a real invoice token, payment, recovery key, or prompt into a public issue.
+
+### Prices and recovery
+
+- Model-level tariffs are published in `/v1/models`. The default tariff is **1 USDC/M input tokens + 3 USDC/M output tokens + 0.002 USDC per answer**. Per-model overrides are supported.
+- **1 USDC is the maximum invoice allowed by this deployment, not a flat price.** The wallet signs the exact invoice amount. Over-ceiling usage is refused without settlement.
+- Unpaid x402 invoices expire after **10 minutes**. Completed answers can be recovered using the same body and private recovery key, without a new payment. Recovery is supported for at least 24 hours; this runtime does not automatically purge completed journal rows.
+- Identical concurrent keyed generations are refused with `409` until the first finishes. Retry with the same body/key. Competing payment nonces cannot both claim one invoice.
+- On `settlement_unknown`, retain the request ID and original payment for reconciliation. **Do not sign a fresh payment.** There is no automatic refund or atomic pay-and-deliver guarantee.
+
+## Public API
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /v1/models` | Health-filtered model IDs, per-model prices, payment metadata |
+| `GET /healthz` | Process/build metadata; not a guarantee every provider is available |
+| `GET /v1/model-tests` | All configured paid and token-only models, prices where published, sanitized status and reset timestamps |
+| `POST /v1/model-tests` | Fixed mini-test; send only `{"model":"MODEL_ID"}`. Free for visitors; consumes operator provider credits |
+| `POST /v1/chat/completions` | Buffered JSON answer with exact-after-answer x402 billing |
+| `POST /mcp` | Stateless Streamable HTTP MCP with JSON responses |
+| `POST /mcp/expert` | Only `ask_expert`: automatic model choice, token access or native x402 |
+| `GET /llms.txt` | Short integration guide |
+
+MCP tools:
+
+| Tool | Behavior |
+| --- | --- |
+| `ask_expert` | One required `question`; automatic expert selection. Token access or x402, with optional private UUIDv4 `request_id` |
+| `list_models` | Free current discovery; an empty list means no fresh availability evidence |
+| `quote` | Free **non-payable** estimate for a currently available model; no inference |
+| `chat` | Text messages, explicit model, optional `max_tokens` and private `request_id`; invoice followed by paid answer |
+
+The paid HTTP path preserves supported upstream fields, while MCP is text-only. Provider capabilities differ: accepting HTTP fields does not guarantee every model supports images or tools. Paid responses are buffered JSON; `stream:true` does not enable paid SSE. HTTP JSON parsing is capped at 100 MB; models retain their own context/output limits. Two concurrent unpaid generations and eight outstanding unexpired quotes bound admission, not total provider spending.
+
+## Internal operations
+
+These routes exist only when `INTERNAL_BEARER` is configured and require that bearer:
+
+- `/v1/internal/models`: health-filtered internal catalog.
+- `/v1/internal/chat/completions`: upstream passthrough, including realtime SSE; no router payment. This is **not public free inference** and can consume provider credits.
+- `/internal/health/credits`: cached provider health. `?probe=1` performs inference; do not treat it as a read-only check.
+
+Internal streaming, model shaping, optional OpenRouter free-model routing, and immediate quota feedback are preserved. Private credentials never belong in the public config, repository, screenshots, or logs.
+
+### Retired upstreams
+
+**Claude (all four IDs) is retired and must stay out of the catalog.** The CPA auth file
+`claude-727724a9` still exists, but the upstream answers **503 `auth_unavailable`** with
+`permission_error: OAuth authentication currently not allowed for this organization` —
+there is no working Claude subscription behind it. A listed model that can never answer
+is worse than a shorter list, so `claude-fable-5-1`, `claude-haiku-5-5`,
+`claude-opus-5-5` and `claude-sonnet-5-5` are gone from every catalog set: `modelIds`,
+`expertModelIds`, `adaptiveThinkingModelIds` (now empty — Claude was the only
+adaptive-thinking family) and `answerableModelIds`. The paid catalog is 17 IDs. The
+expert slot moved to `k3.1-pro`, and `deployment.test.mjs` asserts that no
+`claude-*` id reappears in any of the four sets.
+
+The maps are deliberately pruned too: `MODEL_CONTEXT` no longer carries the four 1M
+context entries (they would be dead configuration) and Claude never had a
+`MODEL_TARIFFS` override, so it keeps billing on the base tariff at the shared 1-USDC
+ceiling. Re-enabling is one line per ID in `modelIds` (plus the expert slot and the
+`MODEL_CONTEXT` rows) once the upstream answers again — no schema, journal or billing
+change is involved, and old invoices stay readable because the tariff fallback is
+model-independent.
+
+### Kimi Coding
+
+The configured IDs `k3.1-pro`, `k3.1-pro-highspeed`, `kimi-for-coding`, and `kimi-for-coding-highspeed` use Kimi Coding's native OpenAI-compatible endpoint directly. Inject the existing coding-subscription API key as `KIMI_API_KEY` through the server's secret configuration; never commit it. Startup refuses these IDs without a valid key. No OAuth session or refresh token needs to be copied to the server, and the loopback CPA configuration is unchanged.
+
+The same provider route serves paid chat, internal token access (including SSE), expert calls when Kimi is configured in `expertModelIds` (the default expert is `k3.1-pro`), health probes, and public mini-tests. Prices and the 1-USDC ceiling remain the router's published tariffs, not a claim about Kimi's own pricing. Kimi consumes the operator's subscription allowance; unavailable models remain visible in the status table and unknown resets stay unknown.
+
+### Abliterated allmodels models (CPA)
+
+`glm-5.3-abliterated`, `glm-5.3-flash-abliterated` and `qwen3.8-27b-abliterated` are
+served by allmodels.io through the same loopback CPA as the other paid models; they
+need no extra key and no GPU start. The CPA payload override pins a provider order per
+ID (abliteration → experiential → refuseless for `glm-5.3-abliterated`, experiential →
+refuseless for the flash variant, `audn` only for qwen), so a deploy must ship that
+override together with these IDs or the upstream answers `model_not_found`.
+
+Only the two reasoning tiers are priced above the base tariff, following the measured
+upstream cost: **`glm-5.3-abliterated` 10 / 12.5** and **`qwen3.8-27b-abliterated`
+6.7 / 20** USDC per million input/output tokens. **`glm-5.3-flash-abliterated` stays
+on the base tariff, 1 / 3** — it is the cheap, image-capable 1M-context entry, not a
+reasoning tier. Request fee is 0.002 USDC for all three, and the context windows
+published by `/v1/models` are the provider-reported 1048576 / 1048576 / 262144.
+
+The signed 1-USDC ceiling is unchanged and, with the request fee deducted, allows
+roughly **99,800 glm**, **998,000 flash** and **148,955 qwen** input tokens per request.
+Billing runs after the answer on the provider's reported usage, so a request that would
+bill above 1 USDC fails closed with **502 and no settlement** — the same rule as every
+other model here.
+
+**`qwen3.8-27b-abliterated` remains configured.** The 2026-11-09 empty-provider/502
+outage was historical, not a reason to remove the paid ID: authenticated internal
+inference on 2026-11-10 returned **HTTP 200** with `PING` and finish reason `stop`
+(21.45 s). Availability remains health-filtered, and the paid catalog stays at 17
+configured IDs.
+
+It remains the fragile one: `audn` is its only provider (single
+provider, no fallback, provider-reported `uptime_1d` was 50.2% at probe time), that
+provider is not zero-data-retention, and real wall-clock throughput is around
+**0.5 tok/s** — the nominal per-token timings are far rosier. Treat it as a
+background/batch model, not a latency tier. `glm-5.3-flash-abliterated` is the only
+image-capable one.
+
+## Private Abliterated GPU
+
+[CLI, MCP, startup progress and 21-minute shutdown](docs/ABLITERATED.md).
+
+The optional [GPU control page](https://router.paymentrequired.com/abliterated/)
+uses the existing internal router bearer, kept only in browser memory. Set
+`ABLITERATED_CONFIG=./abliterated.config.json` and inject
+`ABLITERATED_VAST_KEY` server-side to enable this integration.
+
+- Model: `abliterated/qwen3.8-27b`, via `/v1/internal/chat/completions`.
+- **Start** permits authorized on-demand inference and creates the Vast
+  Serverless endpoint/workergroup. Provisioning and loading can take minutes.
+- **Off** persists a restart prohibition, aborts active requests, and deletes
+  this endpoint and its workers, including their temporary model storage.
+  Off is confirmed only after removal checks. Failed cleanup remains visible
+  and is retried every 30 seconds; do not assume zero costs while it is pending.
+- After 21 idle minutes with no active router requests, the endpoint is deleted.
+  Auto mode remains armed; the next authorized inference recreates it. Vast
+  also has zero load/cold-worker floors and a one-worker maximum as a fallback.
+- Public health, public model tests, the paid path and background credit probes
+  cannot start this model. The authenticated internal catalog lists it only while
+  manually enabled, with `on_demand: true`; manual Off hides it and inference
+  returns 409. It never enters the public catalog.
+
+GPU loading and the idle grace period cost money. The current template limits
+matching GPU offers to $2.50/hour before separate disk, transfer and tax charges.
+Pi's token-cost display is not GPU billing. No standalone volume is created.
+The existing router server remains separately billed even when the GPU is off.
+Do not use disposable workers to store unique work. Model/runtime compatibility
+and final removal must be verified with a bounded real session before claiming
+end-to-end readiness.
+
+The implementation reuses native Vast Serverless rather than the old SSH wake
+script. `abliterated_state` is separate from payment tables. Keep this router
+single-process; its lifecycle serialization is not a distributed lock.
+
+## Live status and public model tests
+
+The website refreshes read-only status metadata every 30 seconds while visible. The table includes unavailable models, last observation time, reset time and remaining time when reported. Unknown resets remain unknown; reaching a reset time does not turn a model green until a new healthy observation arrives. Failed refreshes mark retained data unconfirmed. Token-only models appear in the table, but their public mini-test button is disabled.
+
+Status refresh does not run inference. Existing operator/background probes supply the observations. Configured model IDs are authoritative: never invent a Kimi alias or reset time from another deployment's model list.
+
+The website's **Test selected model** button sends only `Reply with exactly OK.` with a 64-token limit and a 20-second timeout. It does not connect a wallet, issue an invoice, or charge a customer. Empty responses are not successful text answers; a failed tiny test is not proof that a larger request cannot work.
+
+Public checks share a durable limit of **20 new tests per rolling hour**, two simultaneous tests, and a **60-second result cache**. Cached results show their original timestamp and duration. Repeated clicks cannot change the prompt or token budget. Operator/background probes have their existing separate limits. Page loading performs no inference.
+
+## Develop and verify
+
+Use Node **22.22.3** (or a compatible newer version). Dependencies are pinned in `package-lock.json`.
 
 ```sh
 npm ci --ignore-scripts
 npm test
+npm run test:inspector
+```
+
+`npm test` uses local fixtures. `test:inspector` runs the official **MCP Inspector 2.8.0** against loopback fixtures: initialization, strict schemas, discovery, model quote, unpaid challenge, fixture payment, free recovery, and invalid input. It downloads the pinned Inspector via `npx` if needed. No real wallet or settlement is used.
+
+Preview the Solarized layout with real production metadata, without inference or payment:
+
+```sh
+node scripts/preview.mjs
+# Open http://127.0.0.1:8405 — read-only production status, never simulated.
+# Public model-test POSTs are disabled in this local preview.
+```
+
+Free live Inspector check:
+
+```sh
+npx @modelcontextprotocol/inspector@2.8.0 --cli \
+  https://router.paymentrequired.com/mcp --transport http \
+  --stored-auth-only --method tools/list --strict --format json
+```
+
+For the Inspector web UI, run `npx @modelcontextprotocol/inspector@2.8.0`, choose Streamable HTTP, and connect to the MCP URL. Calling `chat` consumes inference; do not attach a funded signer without explicit spending approval.
+
+To start the actual router, supply `UPSTREAM_KEY` through your runtime secret store and select the correct public config:
+
+```sh
 CONFIG_FILE=./deployment-direct.json node server.mjs
 ```
 
-`deployment-direct.json` pins the payment policy: Base mainnet, PayAI
-facilitator, `paymentMode: exact-after-answer`, 0.01 USDC ceiling, and
-the priced model ids `subs/gpt-6-astra`, `subs/gpt-5.6-luna`. The process
-refuses to start on any mismatch. It binds `127.0.0.1:8404` and expects
-private, loopback-only inference upstream.
+Additional environment names: `DB_PATH`, `BUILD_SHA`, `BUILT_AT`, `BUILT_BY`, `INTERNAL_BEARER`, `EXPERT_BEARER`, `PROBE_TIMEOUT_MS`, `CREDIT_PROBE_INTERVAL_MS`, `OPENROUTER_KEY`. Background probing is opt-in and uses provider compute. Without fresh health evidence the public catalog starts empty.
 
-Configuration is by environment **names** only — values never live in
-git: `CONFIG_FILE` (which deployment file), `UPSTREAM_KEY` (a private
-server credential, not a customer API key), `DB_PATH` (SQLite journal),
-`BUILD_SHA` (revision stamp), and for paid orbs `ORBD_URL` (orbd's HTTPS
-origin) plus `INTERNAL_BEARER` (owner bearer). Provider credentials come from 1Password
-at the runtime boundary.
+The owner can set a separate `EXPERT_BEARER` for expert-only token access. If omitted, the existing internal bearer is accepted for trusted operator clients. Do not distribute the broader internal bearer to untrusted clients. Configure one or two `expertModelIds` in the deployment JSON. The additive `expert_requests` table pins model selection and stores free-answer recovery; existing payment hashes/tables remain unchanged.
 
-Container build and the from-clean-checkout deployment recipe:
-`Dockerfile` + `.dockerignore` here, with the operator recipe in the
-deployment document produced by the deployment packet under `docs/`.
+## Deployment boundary
 
-## Operator-only real-money check
+The observed router host is **`ubuntu-4gb-nbg1-1` / `46.225.27.102`**, container `llm-x402-direct`, loopback port `8404`, upstream loopback `8317`. The root `paymentrequired.com` service is a different machine. Never replace its services as part of a router release.
 
-```sh
-node check-conversation.mjs            # discovery only, signs nothing
-POC_RUN=<new-run-name> node check-conversation.mjs --pay
-```
+Before deployment: confirm DNS and the current image, back up the SQLite journal, check in-flight/uncertain payments, retain a rollback image, and obtain explicit approval. Preserve runtime secret injection, configured model IDs and shaping lists, private internal routes, and the state volume. Do not run historical deployment commands blindly. The earlier `opus55-37` snapshot was not a Git SHA; read the current `/healthz` revision and container image before every release.
 
-The first form is the routine check and moves no money. The `--pay` form
-is an explicit, one-shot operator test: it refuses to run if a previous
-run left an unreconciled intent, caps payments at 0.03 USDC total, checks
-each Base receipt, and stops on any ambiguity. Never rerun a stopped paid
-run before its rows and transactions are reconciled. Circle signs
-remotely; no wallet private key is extracted or stored here.
-
-## Docs map
-
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — machine, container,
-  ports, data and the naming decision, with a plain diagram.
-- [docs/PAYMENTS.md](docs/PAYMENTS.md) — the two-rail payment contract,
-  recovery, failure semantics and provider economics.
-- [orbs/README.md](orbs/README.md) — **orbs**: isolated, memoryless
-  Hermes CLI sandboxes dispatched over HTTP (separate service on the
-  agent box, free trial, not part of the router image).
-- [docs/orbs-dispatcher-concept.md](docs/orbs-dispatcher-concept.md) — the
-  original concept the orbs implementation grew from.
-- [PRODUCT.md](PRODUCT.md) — the product contract and target state.
-- [BILLING.md](BILLING.md) — rail A billing detail.
-- [REVIEW.md](REVIEW.md) — security review disposition of the legacy
-  canary base.
-- `deployment.json`, `deployment-mainnet.json`,
-  `deployment-direct.json` — pinned payment policies per deployment.
-
-References: issue
-[#11](https://github.com/nuri-com/router-paymentrequired-com/issues/11),
-predecessor issue
-[#5](https://github.com/nuri-com/router-paymentrequired-com/issues/5),
-coordination board
-[#53](https://github.com/nuri-com/emino-swarm-board/issues/53). Support:
-<support@nuri.com>. This is a bounded technical proof of concept, not a
-production availability guarantee.
+[Verification notes](docs/VERIFICATION.md) · [Changelog](CHANGELOG.md) · [Credit-health contract](docs/CREDIT-HEALTH.md)

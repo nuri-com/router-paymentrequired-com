@@ -1,70 +1,176 @@
-# Changelog
+## 2026-11-15 — Orb model response window raised to 65,536 tokens — emino
 
-Newest first. Every entry has a date and a short SHA that resolves in `git log`. `[RELEASE]` entries name the deploy target and are the source for GitHub release notes.
+- Replaced the inherited fixed 8,192-token gateway ceiling with configurable `ORB_MAX_TOKENS_CAP=65536`; the dispatcher passes the same budget to goose as `GOOSE_MAX_TOKENS` through `ORB_MAX_TOKENS`. This is a per-response ceiling, not the model's 1,048,576-token context window.
+- Live proof: `orb-3d82f5047a48` completed in 3.98 seconds and confirmed `TOKEN_BUDGET=65536`. Updated image `orb:goose-1.59.0` ID `sha256:bddd7a6bbe715a8460be35a805261c43b7ef482f75bbfe13ec9cc6bbd130f126`. Previous dispatcher and unit backups retained on the Orb host.
 
-## 2026-10-06 — Orbs gate: money-path review fixes (3×P1, P2, P3a-e), not deployed
+## 2026-11-15 — Orbs coding harness replaced with goose CLI — emino
 
-- `40cc901` P1-1: `scripts/deploy-direct.sh` in-flight gate now reads `orb_payments` too and counts `creating` (orb between verify and settle) as in flight for every table. A test runs the script's own gate program against a throwaway sqlite file: a `creating` orb row refuses the cutover.
-- `40cc901` P1-2: when orbd answers 200 with a valid `orb_id` but a bad token, wrong model/ttl or too many steps, the router kills that orb (DELETE, owner bearer) before refusing; nothing settles. A timeout or lost reply is journaled as `unpaid_error` with `orbd_create: outcome_unknown` in the receipt column (no schema change); such an orb ends with its ttl (max 600 s) or 100 steps.
-- `40cc901` P1-3: an error after settle (journal read, reply) answers 503 `settlement_unknown` with requestId, never a raw 500, never an unhandled rejection, no internal message.
-- `40cc901` P2: before creating, `GET /healthz` on orbd with the owner bearer; `counts.queued >= orbs.maxQueued` (new, default 4, in `deployment-direct.json`) or no counts gives 503 `orbs_busy`, `Retry-After: 120`, no create, no settle, journal `unpaid_error`.
-- `40cc901` P3: no `?token=` (Bearer header only); failed kill after a rejected settlement journals `payment_rejected_kill_failed`; `receipt.amount` checked when present; `X-Orb-Public` dropped (orbd is bearer-only); orbd replies capped at 1 MB.
-- Same `orbs-gate.mjs` as `e8fe1b2` on `release/orbs-on-live`. Verified: `npm test` 235/235 (before 222/222). Not verified: no paid orb, nothing deployed.
+- Replaced Hermes Agent 0.15.2 with pinned goose CLI 1.59.0 in the Orb image. Preserved memoryless execution, the developer tools, 40 public turns, DeepSeek, the per-Orb model/call-capped gateway token, and router-only inference; no direct-provider fallback was added.
+- Live `orb:goose-1.59.0` image ID `sha256:4a0926899151fde515f989c7c3b3dee471e25d1b14be390a1308b4472dae9e86`. Owner Orb `orb-23882ae766e3` completed in 3.99 seconds under gVisor, executed a shell command, and returned `GOOSE_ORB_OK` using `deepseek-v4.1-flash-abliterated`.
+- Rollback retained: image `orb:7`, ID `sha256:0c8a3b895508d789e8c7a1c8ac4b0d95b52d3a66aee7f7819131bfbfcedbf72a`, and unit backup `/srv/orbd/orbd.service.before-goose-20261115`.
 
-## 2026-10-06 — Paid orbs on router.paymentrequired.com (x402, not deployed)
+## 2026-11-10 — [RELEASE] live-2026-11-10-7f50b07: four dead free IDs removed, GPU Off honored — emino
 
-- `6401703` `POST /v1/orbs` sells one orb for a fixed 0.05 USDC on the Circle Gateway rail (same official middleware as `/v1/gateway/chat/completions`). Unsigned calls get the 402 and never reach orbd. After verify the router creates the orb with the owner bearer and `max_calls: 100`, then settles; orbd failure settles nothing, a rejected settlement kills the orb. One payment or private Idempotency-Key gives at most one orb; a replay with the key returns the same orb at zero charge. Status, result and delete are proxied with the per-orb token only (wrong token 404). `/v1/internal/orbs*` is the owner's free route to orbd's admin tier. Price, models, 600 s and 100 steps live in `deployment-direct.json`; `ORBD_URL` and `INTERNAL_BEARER` come from env, without both the routes are off.
-  orbd: an admin caller may pass `max_calls` (integer, clamped to `ORB_ADMIN_CALLS`); public callers get 400. Smoke check `M`.
-  Verified: `npm test` 222/222, fixture-only (base `af8ae75` 209/209, no new failures). Not verified: no paid orb bought, nothing deployed.
-  Verified on the box with this `orbd.py` (no Router deploy, no payment): `smoke.py` 44 of 44 checks without the model sweep, including `M admin max_calls honoured and clamped to ADMIN_CALLS` and `P4 max_calls rejected for public`; evidence `orbs/evidence/smoke-maxcalls-44of44.json`. The paid route itself (402, payment, orb) is covered by 13 fixture tests only; no live paid proof yet.
+- `7f50b07` Merge PR #36 is live since 2026-11-10T06:18:15Z. Configured catalog: 17 paid + 8 free IDs. The four removed IDs (`nvidia/nemotron-3-super-120b-a12b:free`, `nvidia/nemotron-3.5-content-safety:free`, `poolside/laguna-s-2.1:free`, `poolside/laguna-xs-2.1:free`) return HTTP 404 `Unknown model`. `abliterated/qwen3.8-27b` is absent from the internal catalog while Off.
+  Deploy: router.paymentrequired.com (46.225.27.102, Docker `llm-x402-direct:7f50b07`).
+  Proof: 3 × 242 VPS tests passed; independent review: **APPROVE**. Unpaid chat and orbs return HTTP 402; the orbs amount is `50000`. Postdeploy, 23/25 retained IDs returned HTTP 200 with nonempty responses. Only `google/gemma-4-26b-a4b-it:free` and `google/gemma-4-31b-it:free` remain on temporary shared-pool HTTP 429 and were intentionally kept.
+  Rollback: container `llm-x402-direct-rollback-20261110T061814Z` (stopped); DB backup `/opt/llmgateway/x402-direct/state/before-7f50b07.sqlite`.
+  PR: https://github.com/nuri-com/router-paymentrequired-com/pull/36.
+
+## 2026-11-15 — Hidden models and Xiaomi Token Plan removed — emino
+
+- Removed unreachable `qwen3.8-27b-abliterated`; failing free IDs `google/gemma-4-26b-a4b-it:free`, `google/gemma-4-31b-it:free`, `liquid/lfm-2.5-2.6b:free`; and Xiaomi `mimo-v2.6-flash` / `mimo-v2.6-pro`. Total configured catalog 21 → 15 (10 paid + 5 free).
+- Removed Xiaomi from active local Hermes models and credential/discovery pools. Removed the cancelled StepFun and Xiaomi Token Plan upstream blocks from server CPA; protected configuration backup retained.
+- Orbs moved from its removed MiMo model to user-selected `deepseek-v4.1-flash-abliterated` after live benchmarks: complete answers in 1.02–1.35 seconds (147–192 output tokens/s with 256-token budget).
+
+## 2026-11-15 — Cancelled StepFun and Meta Muse subscriptions removed — emino
+
+- Removed `step-3.7-flash`, `step-5-preview`, `muse-wonder-1.0` and `muse-wonder-1.0-contributor` from `modelIds`; paid configured catalog 17 → 13 and total configured catalog 25 → 21. Active Orbs already used `mimo-v2.6-flash` and is unchanged.
+- Removed StepFun and all Muse entries from active local Hermes config, Meta entries from its credential/discovery pools, and Meta credentials from local and server CPA auth directories. Protected backups retained outside active auth directories.
+- Applied only the live container's `deployment-direct.json`, preserving image `llm-x402-direct:toolcalls-20261111`, other credentials, payment state and runtime patches. Previous router configuration backed up at `/opt/llmgateway/x402-direct/state/deployment-before-remove-stepfun-20261115.json`.
+- Verification: deployment regression test passed; `/healthz` healthy; `/v1/model-tests` has 21 configured IDs and no `step-*` or `muse-*` IDs.
+
+## 2026-11-10 — Vier dauerhaft tote Free-IDs entfernt, GPU-Katalog respektiert Off; nicht deployed — emino
+
+- `68ff36d` `nvidia/nemotron-3-super-120b-a12b:free`, `nvidia/nemotron-3.5-content-safety:free`, `poolside/laguna-s-2.1:free` und `poolside/laguna-xs-2.1:free` aus der aktuellen Runtime-Konfiguration entfernt (Free 12 → 8). Evidence `router-hidden-models-20261110.json`: alle vier 404 dauerhaft nicht verfügbar. Beide Gemma-Free-IDs bleiben trotz temporärer Shared-Pool-429; alle 17 Paid-IDs einschließlich `qwen3.8-27b-abliterated` (neue Probe 200) sowie Tarife, Orbs und Provider-Routing unverändert. Historische Evidence unangetastet.
+- `68ff36d` `/v1/internal/models` listet `abliterated/qwen3.8-27b` nur bei manuell enabled, weiterhin mit `on_demand: true`; bei Off fehlt die ID und Inferenz bleibt 409. Öffentlicher Katalog weiterhin ohne GPU-ID. Tests ergänzt für Off-Abwesenheit, On-Präsenz, Public-Ausschluss und die vier entfernten Free-Präfixe.
+- Tests: **NOT RUN locally** wegen Cloud-only-Regel; `git diff --check` bestanden. Remote-Ausführung und Review durch Parent ausstehend. Nicht gemergt, nicht deployed, keine Live-Änderung.
+
+## 2026-11-09 — [RELEASE] live-2026-11-09-9b0fc69: Claude-Stilllegung live, 16 bezahlte IDs — emino
+
+- Deployed commit `9b0fc69` (Merge PR #34, enthält die abliterierten Modelle aus PR #33 `541bd09`), vorher `1690130`. Bezahlte konfigurierte IDs 17, öffentlich serviert 16: `qwen3.8-27b-abliterated` bleibt konfiguriert, ist aber nicht im Katalog (Grund unten). Kein Schema-, Tarif-, Journal- oder Billing-Wechsel; alte Rechnungen bleiben lesbar.
+  Deploy: router.paymentrequired.com (46.225.27.102, Docker `llm-x402-direct:9b0fc69`, Port 8404), 2026-11-09T14:39Z, `built_at` 2026-11-09T14:39:39Z.
+  Proof: `/healthz` revision `9b0fc69`, `orbs: true`, `mode: exact-after-answer`. Öffentlicher Chat ohne Bezahlung für `glm-5.3-abliterated` und `glm-5.3-flash-abliterated` (max_tokens 512) → je 402. `/v1/internal`: beide antworten `GLM-ABLIT-OK` bzw. `FLASH-ABLIT-OK` ohne Verweigerung (refuseless). Billing über die Hermes-CLI gegen den Router: exakte Antworten, Rechnung nach tatsächlicher Nutzung. `deepseek-v4.1-flash-abliterated` und `k3.1-pro` unverändert (`OLD-OK`). `/v1/models`: 22 IDs, davon 16 bezahlt, kein `claude-*`.
+  Rollback-Handle: Container `llm-x402-direct-rollback-20261109T143938Z` (gestoppt), DB-Backup `/opt/llmgateway/x402-direct/state/before-9b0fc69.sqlite`. Rückbau der Modelle selbst: eine Zeile je ID (siehe Eintrag `[RELEASE-VORBEREITUNG]` vom selben Tag). PR: https://github.com/nuri-com/router-paymentrequired-com/pull/34.
+- **Vorbehalt `qwen3.8-27b-abliterated`:** konfiguriert, aber ohne Provider. Die Provider-Endpunktliste von allmodels ist für die ID leer, ein direkter Aufruf endet nach 122 s in **502** („Upstream failed or returned an incomplete answer; nothing was charged", requestId `087f953c-a0b0-4afa-b975-1d37ac5329b6`, nachgestellt 2026-11-09). Deshalb fehlt die ID in `/v1/models`, obwohl `deployment-direct.json` sie führt; `modelIds` (17) und Katalog (16) weichen damit bewusst voneinander ab. Kein Rückbau nötig — die ID kommt zurück, sobald wieder ein Provider antwortet.
+- Doku-Nachtrag: der `postpriced.mjs`-Kommentar zum Expert-Slot behauptete, eine explizite leere `expertModelIds`-Liste sei legal. Tatsächlich wirft `normalizeModelIds` bei `[]` (anders als `abliteratedModelIds`, das oberhalb gesondert behandelt wird); nur der Default-Pfad darf leer filtern, und das ist legal, weil `createExpert` null IDs nimmt und `ask_expert` dann 503 antwortet. Kommentar entsprechend präzisiert, plus eine Assertion auf den Wurf bei `expertModelIds: []`.
+
+## 2026-11-09 — [RELEASE-VORBEREITUNG] Claude-Familie aus dem Katalog stillgelegt, nicht deployed — emino
+
+- Ursache (live nachgewiesen): alle vier Claude-IDs (`claude-fable-5-1`, `claude-haiku-5-5`, `claude-opus-5-5`, `claude-sonnet-5-5`) antworten upstream **503 `auth_unavailable`**; die CPA-Auth-Datei `claude-727724a9` existiert, der Upstream sagt aber `permission_error: OAuth authentication currently not allowed for this organization`. Es gibt hinter der Datei kein funktionierendes Claude-Abo. Die übrigen 18 servierten Modelle bestehen die Probe.
+- Basis `541bd09` (PR #33, enthält `1690130` plus die drei abliterierten Modelle): alle vier IDs aus `modelIds`, `expertModelIds`, `adaptiveThinkingModelIds` und `answerableModelIds` entfernt. Bezahlte konfigurierte IDs 21 → 17. `expertModelIds` = `['k3.1-pro']` (Kimi-Route, gleiche Preis-/Deckel-Logik), `adaptiveThinkingModelIds` = `[]` (Claude war die einzige Familie), `answerableModelIds` = nur noch die beiden mimo. Default-Modell, Orbs, freie Liste, Tarife, `abliteratedModelIds` unverändert; die drei neuen abliterierten IDs bleiben.
+- Tote Konfiguration mit entfernt: die vier 1M-Einträge in `MODEL_CONTEXT` (Claude hatte nie einen `MODEL_TARIFFS`-Override, fällt also ohnehin auf den Basistarif). `postpriced.mjs`-Experten-Default von `claude-opus-5-5` auf `k3.1-pro`; `scripts/check-inspector.mjs`-Fixture von `claude-opus-5-5` auf `gemini-4-argon-high` plus explizitem `expertModelIds`, weil der Default im Fixture sonst ins Leere filtert.
+- `deployment.test.mjs`: 21 → 17, Claude-IDs aus der Muss-Liste entfernt, neue Assertion „kein `claude-*` in irgendeiner der vier Katalogsmengen" und `expertModelIds === ['k3.1-pro']`. README: Abschnitt „Retired upstreams" mit Ursache und Rückbauweg (eine Zeile je ID, kein Schema-/Journal-/Billing-Wechsel, alte Rechnungen bleiben lesbar).
+- Rückbaubar: IDs wieder in `modelIds` + Expert-Slot + `MODEL_CONTEXT`-Zeilen aufnehmen, sobald der Upstream wieder antwortet.
+- Tests: siehe Commit (volle `npm test`-Suite, Basis-Baseline `541bd09`, Negativkontrolle). Nicht verifiziert: kein bezahlter Live-Call, nichts deployed.
+
+## 2026-10-30 — Drei abliterated allmodels-Modelle in den Router-Katalog, nicht deployed — emino
+
+- Live-Basis `1690130`: `glm-5.3-abliterated`, `glm-5.3-flash-abliterated` und `qwen3.8-27b-abliterated` in `modelIds` (bezahlte IDs 18 → 21), Kontexte exakt aus der Live-Probe (1048576 / 1048576 / 262144). Default-Modell, Orbs, Expert-Slot und `abliteratedModelIds` (GPU-Pfad) unverändert.
+- Alle drei sind vorher live gegen allmodels geprüft: `ABLIT-OK`, Tool-Calls ok, kein Fehler in 3 (glm) bzw. 4 (qwen) Samples. Provider-Order je ID im CPA-Payload-Override: glm-5.3-abliterated `abliteration>experiential>refuseless`, glm-5.3-flash-abliterated `experiential>refuseless`, qwen3.8-27b-abliterated `audn` (langsam, 3434–13810 tps nur nominal). Evidence `~/.hermes/cache/scratch/am-abliterated-probe/summary.json`.
+- Tarif kostenbewusst mit derselben Marge wie deepseek (Basistarif 1/3 gegen 0.3165/1.266 gemessene Kosten ≈ 3.16×/2.37×): glm 10/12.5, qwen 6.7/20, glm-flash bewusst Basistarif 1/3 (preisgünstige Bild-/1M-Stufe). Anfragegebühr überall 0.002, signierter 1-USDC-Deckel unverändert.
+- Tests: `npm test` 241/241 (Basis `1690130` 238/238). Negativkontrolle ohne Implementierung: 5 rot, nach Wiederherstellung grün. Nicht verifiziert: kein bezahlter Katalog-Call gegen allmodels, nichts deployed, keine Live-Inference in dieser Runde.
+
+## 2026-10-28 — [RELEASE] live-2026-10-28-1690130: ChatGPT/Codex-Modelle aus dem Router-Katalog entfernt — emino
+
+- Deployed commit `1690130`: `gpt-6.1-sol` und `codex-auto-review` aus `modelIds` und Kontext-Tabelle entfernt; Daybreak war im Live-Katalog nicht vorhanden. Bezahlte konfigurierte IDs 20 → 18. ChatGPT-Fallback aus der Expert-Defaultliste sowie Website-/Dokumentationshinweise entfernt.
+  Deploy: router.paymentrequired.com (46.225.27.102, Docker `llm-x402-direct:1690130`, Port 8404), 2026-10-28T12:18Z, vorher `30baaf8`. Cutover-Skript: Inflight-Gate leer, Watchdog gestoppt/gestartet, etwa 12 s Cutover-Fenster.
+  Proof: `/healthz` revision `1690130`, `orbs: true`. Öffentlicher Chat ohne Bezahlung → 402; unbezahlte Orbs → 402, 50000 atomic. Entfernte Modelle (`gpt-6.1-sol`, `codex-auto-review`, `gpt-daybreak-blue-latest`) antworten mit HTTP 400. 18 bezahlte IDs im Katalog.
+  Rollback-Handle: Container `llm-x402-direct-rollback-20261028T121759Z` (gestoppt), DB-Backup `state/before-1690130.sqlite`. PR: https://github.com/nuri-com/router-paymentrequired-com/pull/31.
+
+## 2026-10-12 — [RELEASE] live-2026-10-12-67a1174: Muse Wonder 1.0 statt Muse Spark 1.3 — emino
+
+- `67a1174` Katalog: `muse-wonder-1.0` + `muse-wonder-1.0-contributor` neu (Kontext 1048576), `muse-spark-1.3` + `muse-spark-1.3-contributor` entfernt. Orbs-Modelle: `mimo-v2.6-flash`, `muse-wonder-1.0`, `gpt-5.6-luna`. 4 Dateien, +8/-8. Tarif unverändert (Basis-Tarif, kein Override).
+  Deploy: router.paymentrequired.com (46.225.27.102, Docker `llm-x402-direct:67a1174`, Port 8404), 2026-10-12T20:01Z, vorher `8d7dabb` (Live-`/app` md5-gleich mit git). Cutover-Skript: Gate leer, Watchdog gestoppt/gestartet, etwa 12 s ohne Router.
+  Upstream: CPA 7.3.16 lädt `muse-wonder-*` aus `router-for-me/models` (Commit `e11df623`), nach `systemctl restart cliproxyapi`. Abo-Credential Meta (support@nuri.com).
+  orbd (178.105.82.203): `ORB_PUBLIC_MODELS` auf `muse-wonder-1.0`, Backup `orbd.service.before-muse-wonder`.
+  Proof: `npm test` 236/236 (Basis 236/236). `/healthz` revision `67a1174`. `/v1/internal`: beide Wonder-IDs antworten `WONDER-OK`, `muse-spark-1.3` → 404. Öffentlicher Chat ohne Zahlung → 402. Unbezahlte Orbs → 402, 50000 atomic. `/v1/models`: 26 IDs inkl. beider Wonder-IDs.
+  Rollback: Container `llm-x402-direct-rollback-20261012T200141Z` (gestoppt), DB-Kopie `state/before-67a1174.sqlite`.
+
+## 2026-10-06 — Abliteration-Upstream auf der Live-Linie (`8d7dabb`), live — emino
+
+- `b804916` `abliterated-model-large-v2` über eigenen abliteration.ai-Upstream (`abliteratedModelIds`, `ABLITERATED_API_KEY` aus Env).
+- `8d7dabb` Merge auf die Live-Linie (Orbs) und Durchreichen der `createApp`-Argumente. Deploy: router.paymentrequired.com, Docker `llm-x402-direct:8d7dabb`, 2026-10-06T14:55Z. (Nachgetragen am 2026-10-12.)
+
+## 2026-10-06 — Paid orbs are live on router.paymentrequired.com (`de28b5e`)
+
+- `de28b5e` Deployed to `46.225.27.102` at 2026-10-06T04:41Z; previous revision `ad6c41c` (the live line, byte-identical to the container that ran before, 43 files md5-checked). Cutover by script (flock on `deploy.lock`, watchdog timer stopped and restarted by trap, in-flight and GPU gate, SQLite online backup with integrity check): about 12 s without a router. Env for the new container is rebuilt from the old one plus `ORBD_URL`; no secret is in git.
+  Proof from the public domain (not loopback): `/healthz` reports `revision de28b5e` and `orbs true`; three unpaid `POST /v1/orbs` answer 402 with a 12-network challenge, every entry 50000 atomic USDC to the one seller address, and the orbd row count stayed 246 (no compute for unpaid calls); the owner route created an orb through router and orbd and it answered `ROUTER_ORB_OK`; the per-orb token route answers 200 for the right token and 404 for no token, a wrong token, `?token=` and the owner bearer; `/v1/internal` completions still work; public paid chat is still 402. All 35 paid models are in `/v1/models` before and after; three `:free` models are absent because their live probes fail upstream (Nvidia ResourceExhausted and overload, one 429), which is the availability filter doing its job.
+  Rollback: container `llm-x402-direct-rollback-20261006T044129Z` (stopped), database copy `state/before-de28b5e.sqlite`.
+  Not proven: a real paid orb (needs one 0.05 USDC Circle Gateway payment and the owner's OK) and whether a rejected Gateway settlement is visible synchronously.
+
+## 2026-10-06 — Orbs gate: money-path review fixes (3×P1, P2, P3a-e), not deployed — emino
+- `e8fe1b2` P1-2: antwortet orbd 200 mit gültiger `orb_id`, aber kaputtem Token/falschem Modell/ttl/max_calls, killt der Router den Orb (DELETE mit Owner-Bearer) bevor er ablehnt; kein Settle. Timeout/verlorene Antwort: Journal `unpaid_error` + Vermerk `orbd_create: outcome_unknown` in der Spalte `receipt` (kein Schema-Change); der Orb läuft max. ttl (600 s) / 100 Schritte aus.
+- `e8fe1b2` P1-3: `guard` fängt Fehler nach dem Settle (Journal-Read, Antwort) ab → 503 `settlement_unknown` mit requestId, nie roher 500, nie unhandled rejection; keine internen Fehlertexte in der Antwort.
+- `e8fe1b2` P2: vor dem Create `GET /healthz` (Owner-Bearer); `counts.queued >= orbs.maxQueued` (neu, Default 4, in `deployment-direct.json`) oder healthz kaputt → 503 `orbs_busy`, `Retry-After: 120`, kein Create, kein Settle, Journal `unpaid_error`.
+- `e8fe1b2` P3: `?token=` entfernt (nur `Authorization: Bearer`); Kill-Fehler nach abgelehntem Settle → `payment_rejected_kill_failed`; `receipt.amount` wird geprüft, wenn vorhanden; `X-Orb-Public` entfernt (orbd ist bearer-only); orbd-Antworten max. 1 MB.
+- Verified: `npm test` 236/236 (vorher 224/224). Die 12 neuen Tests schlagen gegen den alten Gate-Code fehl (14 not ok inkl. 3 angepasster). Nicht verifiziert: kein bezahlter Orb, nichts deployed.
+
+## 2026-10-06 — Paid orbs transplanted onto the live line (ad6c41c), not deployed — emino
+- `0d40f8b` `orbs-gate.mjs` + 12 Tests unverändert aus PR #26 (`6401703`): `POST /v1/orbs` fix 0.05 USDC über Circle Gateway (x402 v2 exact, GatewayWalletBatched). Unsigned → 402, kein orbd-Call. Nach verify: Orb mit Owner-Bearer und `max_calls: 100`, dann settle; orbd-Fehler settlet nichts, abgelehntes Settlement killt den Orb. Status/Result/Delete nur mit Per-Orb-Token (falsch → 404). `/v1/internal/orbs*` = Owner-Route. +1 Test: Orbs aus → 404; Orbs an → unsigned POST 402, null orbd-Calls, kein verify/settle.
+- `0d40f8b` server.mjs/postpriced.mjs: nur die Orbs-Hunks. Orbs werden nur gemountet, wenn `ORBD_URL` und `INTERNAL_BEARER` beide gesetzt sind (Env, nie Git), sonst Log `orbs: disabled`. Mount vor `/v1/internal` und dem 100mb-Parser. `/healthz` bekommt `orbs: true` nur wenn an.
+- `993e60d` `deployment-direct.json`: nur Block `orbs` (0.05, mimo-v2.6-flash / muse-spark-1.3 / gpt-5.6-luna, 600 s, 100 Schritte). Live-Katalog unverändert (Sonnet 5.5, GPU, probe-budget).
+- `d0928ad` `public/llms.txt`: Orbs-Endpunkte; nur Host router.paymentrequired.com, kein Trial-Host.
+- `b122981` `orbs/` (orbd-Quellen, Smoke, Evidence) für die Akte, nicht im Router-Image.
+- Verified: `npm test` 224/224 (Basis ad6c41c 211/211, Failure-Set leer vorher und nachher). Nicht verifiziert: kein bezahlter Orb, nichts deployed.
 
 ## 2026-10-06 — [DECISION] Paid orbs use the fixed-price Gateway rail, not the after-answer rail
+- `6401703` Der After-Answer-Rail arbeitet zuerst und rechnet danach ab; ein unsigned Call würde einen Sandbox-Lauf für niemanden starten. Der Gateway-Rail beantwortet unsigned Calls nur mit 402, der Orb entsteht zwischen verify und settle. Verworfen: Orbs auf der Router-Box; ein neues Zahlprotokoll.
 
-- `6401703` The after-answer rail works first and invoices after, so an unsigned call would start a sandbox for nobody. The Gateway rail answers unsigned calls with a 402 only and lets the router create the orb between verify and settle.
-  Rejected: running orbs on the router box (user workloads stay off the money path); a new payment protocol.
-## 2026-10-06 — Security hardening from two orb-run reviews; admin is bearer-only
+## 2026-10-05 — [RELEASE] v0.3.0 Probe-Budget (Katalog 34 → 35 paid, 0 free sichtbar wegen OpenRouter-Tageslimit) — emino
 
-- `4925d1ec` Two reviews of `orbd.py` ran inside orbs (gpt-6-astra, claude-opus-5-5); the fixes were written by orbs too. Every finding was checked against the code before it was patched.
-  - Admin is `Authorization: Bearer <router key>` only. Before, a request without the Caddy header (loopback) was admin, which fails open if a proxy ever forwards without it. `X-Orb-Public` is no longer read.
-  - Gateway: the call cap is reserved atomically (the old check-then-increment let parallel calls pass the cap), 4 calls in flight per orb, `max_tokens` validated and defaulted, `n` forced to 1, routing keys (`models`, `provider`, `route`, `transforms`, `fallbacks`) stripped, `/v1/models` answered locally with the pinned model only.
-  - Output: the log is capped at 1 MB (60 MB of output stays 1,000,000 bytes, 38 MB RSS, 9.1 s), `status` reads the last 8 KB only, errors shown to callers are the fixed text `orbd: internal error`.
-  - Artifacts: no symlinks (no-follow descriptors), at most 2000 entries visited, 500 KB read.
-  - Input: `ttl_s` must be an integer (floor 30), the task reaches the orb as `ORB_TASK` (an argv task starting with `-` was parsed as a flag), request bodies are limited as a stream, the `?token=` fallback is gone, IPv6 clients are rate-limited per /64 and IPv4-mapped addresses as IPv4.
-  - Lifecycle: `queued` to `running` is an atomic claim, a killed orb no longer starts, container removal retries, orb containers left by a restart are removed at startup. Image `orb:7`.
-  Verified on the box: `smoke.py` 42 of 42 checks (new N1 to N8 for each of the above), evidence `orbs/evidence/smoke-hardening-42of42.json`. Model sweep after the hardening (new `max_tokens` default): 39 of 45 models pass (before: 30 of 35, the catalog grew by 11). Every model that passed before still passes. The 6 failures are not orbd: `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gpt-oss-120b-medium` (HTTP 429 quota), `claude-opus-4-6-thinking` (withdrawn by the provider), `abliterated/qwen3.8-27b` (context under the 64K minimum), `nvidia/nemotron-3.5-content-safety:free` (no tool use at the provider). Evidence `orbs/evidence/smoke-hardening-sweep-39of45.json`.
+```mermaid
+flowchart LR
+  T[Sweep alle 60s] --> D{probeDue?}
+  D -- paid ok 4min --> P[Probe]
+  D -- paid failed 15min --> P
+  D -- free 60min --> P
+  D -- nicht fällig --> S[skip]
+```
 
-## 2026-10-06 — Owner bearer opens orbs without trial limits; page in Solarized Paper
+- `77a5713` Ursache „Router geht wieder nicht“: Hintergrund-Prober testete alle 66 IDs jede Minute (~2280 CPA-Calls/h; OpenRouter-Free 20×1440 = 28.800/Tag gegen 1000/Tag Account-Cap). Free-Tier war nach ~50 min tot, jeden Tag. Jetzt nur fällige Modelle: paid ok alle 4 min, paid failed alle 15 min, free stündlich, free-stale 75 min. Gemessen: 38 → 9 CPA-Calls/min.
+- `77a5713` `z-ai/glm-5.2:free` entfernt (OpenRouter 404 „unavailable for free“).
+- `fc5c3ec` 5 weitere tote Free-IDs entfernt (deepseek-v4-flash-0731, ling-3.0-flash-fin, ling-3.0-flash-vl, nex-n2.5-mini, nex-n2.5-pro: alle 404). Free 20 → 14.
+- `ad6c41c` `catalog.probe()` gab `answerable`/`thinkingConsuming` nicht an `probeModel` weiter. `claude-haiku-4-5-20251001` bekam 1-Token-`reasoning_effort`-Probe → CPA `thinking.budget_tokens<1024` → 400 → flappte aus `/v1/models`. Fix + Haiku in `answerableModelIds`. 211 Tests grün.
+- Bewusst NICHT im Katalog (Upstream-Grund, kein Code-Bug): Gemini 3.x/pro-agent (Antigravity `eminhenri@gmail.com` quota cooldown ~70h), zai-glm-* (Z.ai Coding-Plan quota, ~12 min Fenster), deepseek-chat/-reasoner (DeepSeek `Insufficient Balance`), 14 OpenRouter `:free` (Tageslimit 1000 erschöpft, Reset 00:00 UTC).
+- Deploy: router.paymentrequired.com (hermes-vps 46.225.27.102, Docker `llm-x402-direct:ad6c41c`, Port 8404). Rollback: `llm-x402-direct-rollback-20261005T143217Z` (Image `7d5df64`). Proofs: healthz revision ad6c41c, unpaid 402, `/v1/internal` claude-opus-5-5 + haiku → `ROUTER-OK`, Katalog 35 stabil über 2 Sweeps.
+- Git-Drift behoben: Live-Commit `7d5df64` lag auf keinem GitHub-Branch → `feat/sonnet-5-5` gepusht. Live-Linie (48 Commits) und `main` (40 Commits) divergieren mit 12 Konfliktdateien — Merge offen.
 
-- `1ee32145` A caller whose Bearer is the router key is admin even through the public edge: any model, files in, up to 500 steps and 3600 s per orb, text artifacts out (files the orb wrote to `/work`, up to 20 files of 100 KB). A wrong bearer gets trial rules. The page is restyled in the Solarized Paper tokens (no white, 17px minimum) with an optional key field. Image `orb:6` (steps from `ORB_MAX_TURNS`).
-  Verified through the public URL: file in, file out, `call_cap` 500 in the database, wrong bearer returns 404, a browser run returned its answer in 16 s.
-  Deploy: `178.105.82.203`. Client: skill `orb-dispatch`.
+## 2026-09-20 — StepFun-Upstream + Katalog-Cap 40 — emino
+- `223c2ec` StepFun (Subscription, api.stepfun.ai/step_plan/v1) als CPA openai-compatibility Upstream; 4 Chat-Modelle live: step-3.5-flash, step-3.5-flash-2603, step-3.7-flash, step-5-preview. Bare /v1 antwortet quota_exceeded — nur /step_plan/v1 nutzbar.
+- `223c2ec` normalizeModelIds Cap 32 → 40 (Katalog jetzt 36 paid + 20 free).
+- `223c2ec` classifyProbe: 2xx + finish_reason=length + completion_tokens>0 = healthy — Reasoning-Modelle (StepFun) liefern bei max_tokens:1-Probes leeren content, Token-Usage beweist Credit. +1 Test (140 grün).
+- Fix: .dockerignore whitelistet jetzt *.mjs — die alte Liste ließ postpriced.mjs weg, Container crashte mit ERR_MODULE_NOT_FOUND.
+- Deploy: router.paymentrequired.com (hermes-vps 46.225.27.102, Docker llm-x402-direct:stepfun-36c). Rollback-Handle: llm-x402-direct-rollback-stepfun (health-501d582). Proofs: healthz ok, unpaid 402, /v1/internal step-5-preview → OK, öffentlicher Katalog listet alle 4.
 
-## 2026-10-06 — [RELEASE] orbd v0.1.0 (agent box only)
+## 2026-09-18 — Live-Feedback: echter 429 blendet Modell sofort aus dem Katalog
+- `ae98cda` Free+Paid-Pfad reklassifizieren non-2xx Upstream sofort in den Health-Katalog (nicht erst beim 5-Min-Probe). Gemini-RPM-Limit flattert schneller als der Prober (1 Token, seriell) es sieht — Modell stand als ok, echter Request bekam 429, Hermes fiel auf Fallback. Jetzt verschwindet es sofort. Deploy: router.paymentrequired.com (yardimci 46.225.27.102, Docker llm-x402-direct:livefeed3, revision cpa-8317-livefeed3).
+- `ae98cda` classifyProbe erkennt numerischen `code:429` capacity-exhausted als quota_unknown (warn). +2 Tests (Shape + Live-Feedback entfernt Modell aus servable).
 
-- `8769222a` Orbs: isolated, memoryless Hermes CLI sandboxes dispatched over HTTP, with a hardened public free trial. Evidence: 29 of 30 smoke checks, model sweep 30 of 36 (6 upstream failures), `orbs/evidence/`.
-  Deploy: agent box `178.105.82.203` (`ubuntu-8gb-agentbox`), systemd `orbd` + `orb-firewall`, Docker image `orb:5`, gVisor `runsc-systrap`, Caddy site `orb.178-105-82-203.sslip.io`. Rollback: remove that Caddy block and reload, `systemctl stop orbd` (backup `/etc/caddy/Caddyfile.before-orb`).
-  Not deployed: `router.paymentrequired.com`. The `README.md` and `public/llms.txt` changes here are repo-only until the router image is rebuilt. PR #18 is not merged, so no GitHub Release or tag yet.
+## 2026-09-18 — [RELEASE] v0.3.0 — emino
+- `b46b686` Version + built_at + built_by auf `/healthz` (aus package.json + Env). Deploy: router.paymentrequired.com (yardimci 46.225.27.102, Docker llm-x402-direct:versioned, revision cpa-8317-versioned).
 
-## 2026-10-06 — [DECISION] Orbs get no network and never see the router key
+## 2026-09-18 — reasoning_content-Merge entfernt (Denkprozess war als Antwort sichtbar)
+- `b46b686` Merge in allen drei Pfaden (buffered/stream/paid) entfernt — reines Passthrough. Atria zeigte sonst Chain-of-Thought ("The", "ed", "Analyze the Request") als Antwort.
+- `b46b686` servable(): expiry erzwingt kein Sichtbar mehr — nur severity entscheidet. Vorher: 60s TTL → fast alles "expired" → warn/down-Modelle leckten in den Katalog.
 
-- `8769222a` Orbs run on an `--internal` bridge with inter-container traffic off and reach one thing: the gateway on the bridge IP. The gateway holds the real key and gives each orb a random token with a call cap and a pinned model, cleared when the orb ends.
-  Rejected: an egress allowlist straight to the router (leaves a DNS data path and puts the key where the orb's own shell can read it); passing the internal bearer into the orb.
+## 2026-09-18 — [DECISION] 3-Datei-Modell + /log-update Skill
+- `285d084` README als llms.txt (Mermaid-Architektur, Bausteine+Pfade, Flows/Journeys); PROMPTLOG mit "wer spricht" (emino). Verworfen: 4 Dateien (DECISIONS/RELEASE_NOTES separat) und PROJECT_MEMORY statt PROMPTLOG.
+- `2ea53e9` PROJECT_MEMORY → PROMPTLOG (Emin's Prompts destilliert), 3-Datei-Modell.
+- `18e3d76` 3-File-Modell: CHANGELOG (Log) + PROJECT_MEMORY (Regeln), DECISIONS/RELEASE_NOTES gestrichen.
 
-## 2026-10-06 — [DECISION] Public trial models are a short allowlist
+## 2026-09-18 — [RELEASE] v0.2.0
+- `321ba32` Free Endpoint 1:1 OpenRouter (echtes Streaming, 100mb, keine Limits), Reasoning-Merge, Credit-Filter, 19-Modell-Katalog, context_length pro Modell. Deployed als `llm-x402-direct:final` auf yardimci.
 
-- `8769222a` `mimo-v2.6-flash`, `muse-spark-1.3`, `gpt-5.6-luna`, set by `ORB_PUBLIC_MODELS`. Excluded: Claude and Opus (shared Claude subscription), `step-5-preview` (prepaid API balance), Gemini flash ids (quota-exhausted or not listed by the router today).
-  Limits per visitor 3/hour and 10/day, 200 orbs/day in total, 300 s and 40 model calls per orb.
+## 2026-09-18 — [DECISION] /v1/models zeigt nur Modelle mit Credit
+- `321ba32` nur `ok`-Modelle gelistet, warn/down (usage_limit, cooldown, forbidden) ausgeblendet. Hintergrund-Prober hält Katalog warm. Verworfen: nur `down` filtern (warn wäre weiter sichtbar).
 
-## 2026-10-06 — Orb returned "done" with empty output
+## 2026-09-18 — [DECISION] Free Endpoint 1:1 OpenRouter, Bezahl-Pfad behält Limits
+- `321ba32` Free Endpoint (`/v1/internal`) als eigener Router vor dem 20kb-Parser: Streaming, keine Feld-/Token-/Message-Limits. Bezahl-Pfad behält 20kb/16-Messages/512-Token als Schutz gegen unbezahlte Generationen. Verworfen: alle Limits überall aufheben.
 
-- `8769222a` Root cause: `orbd-start.sh` wrote the router key to a file but never exported it, so orbs got an empty key and Hermes exited 0 with no output. `orbd` now refuses to start without the key and treats exit 0 with empty output as `failed`. An earlier guess that `no-new-privileges` caused it was wrong; an A/B run showed output with and without it.
-- `8769222a` The worker ran orbs one at a time and blocked the API while one ran; it now runs up to `ORB_MAX_CONCURRENT` in threads. A kill is no longer overwritten when the orb finishes late, and a queued orb killed before it started no longer leaves its run directory behind.
+## 2026-09-18 — [DECISION] Ein Endpoint statt fünf Duplikaten
+- `321ba32` Provider muse-spark, atria, gemini-pro, codex, cliproxy gelöscht — nur `402 Router` (19 Modelle) bleibt. Verworfen: alle einzeln behalten (war die Chaos-Quelle, Auto-Switchen im Picker).
 
-## 2026-10-06 — Egress rules survive a reboot
+## 2026-09-18 — [DECISION] Reasoning-Modelle: reasoning_content → content
+- `321ba32` Merge in beide Pfade (buffered + SSE-Stream). Atria lieferte `content=None` trotz Antwort. Verworfen: nur buffered mergen (Streaming wäre leer geblieben).
 
-- `8769222a` `orb-firewall.service` rebuilds the `ORB-EGRESS` chain and the host `INPUT` rules on every start, creates `orb-net` with a fixed bridge name, and replaces hand-added iptables rules that were duplicated and would have been lost on reboot.
+## 2026-09-18 — OpenRouter-Parity Free Endpoint, Streaming, Credit Filter
+- `321ba32` Free Endpoint 1:1 OpenRouter: echtes SSE, 100mb, keine Limits
+- `321ba32` reasoning_content → content (buffered + stream), Atria-Antworten nicht mehr leer
+- `321ba32` Credit-Filter in `/v1/models` + `/v1/internal/models`
+- `321ba32` 19-Modell-Katalog, context_length pro Modell
+- `321ba32` probeTimeoutMs (60s) durchgereicht — vorher 8s-Probe, fälschlich DOWN
 
-## 2026-09-22 — Orbs concept
-
-- `9608f0b` Concept draft: isolated Hermes CLI sessions dispatched next to the router (Nuri).
-- `4094f39` Nuri export/setup guide added next to the concept (Nuri).
+## 2026-09-18 — Credit-Probe Health Catalog + Interner Bearer
+- `0f07e2c` Credit-Health-Catalog (Probe pro Modell, max_tokens:1, `reasoning_effort:low`), interner Bearer-Endpoint `/internal/health/credits`
+- `0f07e2c` Per-Model-Tarife (beta-2), exact-after-answer Billing auf Base mainnet

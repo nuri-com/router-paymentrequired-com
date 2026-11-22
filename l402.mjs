@@ -124,15 +124,15 @@ export function formatL402Challenge({ macaroon, invoice }) {
 //          request="<base64url JSON>", expires="<RFC3339>"
 // The invoice lives inside the base64url `request` JSON at methodDetails.invoice.
 // The retry is `Authorization: Payment <base64url(JCS({challenge, payload:{preimage}}))>`.
-// Verification reuses the same sha256(preimage) === payment_hash check; binding is
-// challenge.id === our macaroon and the echoed request's invoice === our BOLT11.
+// Verification reuses sha256(preimage) === payment_hash and requires an exact echo
+// of every issued challenge field: id, realm, method, intent, request, and expiry.
 // ---------------------------------------------------------------------------
 const base64urlEncode = value => Buffer.from(value, 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const base64urlDecode = value => Buffer.from(String(value).replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
 
 /** The MPP `request` parameter for one of our invoices (base64url, no padding). */
 export function mppRequestFor({ bolt11, amountSats }) {
-  return base64urlEncode(JSON.stringify({ amount: amountSats, currency: 'sat', methodDetails: { invoice: bolt11 } }));
+  return base64urlEncode(JSON.stringify({ amount: String(amountSats), currency: 'BTC', methodDetails: { invoice: bolt11 } }));
 }
 
 /** `Payment id=…, realm=…, method="lightning", intent="charge", request=…, expires=…` */
@@ -152,11 +152,11 @@ export function parseMppAuthorization(value) {
     const challenge = credential?.challenge;
     const preimage = credential?.payload?.preimage;
     if (typeof challenge?.id !== 'string' || typeof challenge?.request !== 'string') return null;
-    if (!/^[0-9a-fA-F]{64}$/.test(preimage ?? '')) return null;
+    if (!/^[0-9a-f]{64}$/.test(preimage ?? '')) return null;
     const request = JSON.parse(base64urlDecode(challenge.request));
     const invoice = request?.methodDetails?.invoice;
     if (typeof invoice !== 'string' || !L402_BOLT11.test(invoice)) return null;
-    return { token: challenge.id.toLowerCase(), invoice, preimage: preimage.toLowerCase() };
+    return { token: challenge.id.toLowerCase(), invoice, preimage, challenge };
   } catch { return null; }
 }
 
@@ -255,13 +255,19 @@ export function createL402Rail({ db, issuer, priceProvider, minSats = 1, invoice
     settle_mode: issuer.settleMode,
     receipt: row.receipt ? JSON.parse(row.receipt) : null,
   });
-  const success = (row, replay) => {
+  const success = (row, replay, mppChallengeId) => {
     const l402 = invoiceOf(row, replay);
+    const storedReceipt = row.receipt ? JSON.parse(row.receipt) : null;
+    const mppReceipt = mppChallengeId === undefined ? null : base64urlEncode(JSON.stringify({
+      method: 'lightning', challengeId: mppChallengeId, reference: row.payment_hash,
+      status: 'success', timestamp: storedReceipt?.settled_at ?? new Date().toISOString(),
+    }));
     return { status: 200, headers: {
       'Content-Type': 'application/json', 'X-Request-ID': row.request_id,
       'X-Charged-Sats': l402.charged_sats, 'X-Idempotent-Replay': String(replay),
       'X-L402-Invoice': JSON.stringify(l402),
       'X-Usage-Input-Tokens': String(l402.usage.input_tokens), 'X-Usage-Output-Tokens': String(l402.usage.output_tokens),
+      ...(mppReceipt ? { 'Payment-Receipt': mppReceipt, 'Cache-Control': 'private' } : {}),
     }, body: withL402Invoice(row.response, l402) };
   };
   const quoteBody = row => ({
@@ -326,7 +332,7 @@ export function createL402Rail({ db, issuer, priceProvider, minSats = 1, invoice
     // Accept the native form (`L402 <token>:<preimage>` or bare) and the MPP form
     // (`Payment <base64url credential>`). The MPP credential echoes the challenge;
     // its invoice is bound to the row's own BOLT11 after the row loads.
-    let token, preimage, mppInvoice;
+    let token, preimage, mppInvoice, mppChallenge;
     const parsed = parseL402Authorization(authorization);
     if (parsed) ({ token, preimage } = parsed);
     else {
@@ -334,17 +340,22 @@ export function createL402Rail({ db, issuer, priceProvider, minSats = 1, invoice
       if (!mpp) return failure(402, 'invalid_l402');
       ({ token, preimage } = mpp);
       mppInvoice = mpp.invoice;
+      mppChallenge = mpp.challenge;
     }
     const tokenHash = hash(token);
     const row = byToken.get(tokenHash);
     // The token is a private capability: it only ever pays the body it was quoted for.
     if (!row || row.request_hash !== requestHash) return failure(402, 'invalid_l402');
-    if (mppInvoice !== undefined && mppInvoice !== row.bolt11) return failure(402, 'invalid_l402');
+    if (mppInvoice !== undefined) {
+      const expected = { id: row.token, realm, method: 'lightning', intent: 'charge', request: mppRequestFor({ bolt11: row.bolt11, amountSats: row.amount_sats }), expires: new Date(row.expires_at).toISOString() };
+      const fields = Object.keys(expected);
+      if (Object.keys(mppChallenge).length !== fields.length || fields.some(key => mppChallenge[key] !== expected[key]) || mppInvoice !== row.bolt11) return failure(402, 'invalid_l402');
+    }
     const proven = preimageOf(preimage);
     if (proven !== row.payment_hash) return failure(402, 'invalid_preimage', row.request_id);
     const known = byPreimage.get(preimage);
     if (row.state === 'completed' && row.receipt) {
-      if ((keyHash && row.key_hash === keyHash) || (known?.state === 'completed' && known.invoice_hash === tokenHash)) return success(row, true);
+      if ((keyHash && row.key_hash === keyHash) || (known?.state === 'completed' && known.invoice_hash === tokenHash)) return success(row, true, mppChallenge ? token : undefined);
       return failure(409, 'Invoice already paid; supply its private Idempotency-Key or the original preimage to recover the answer', row.request_id);
     }
     if (row.state === 'settlement_unknown') return failure(503, 'Settlement outcome unknown for this invoice; do not pay again', row.request_id);
@@ -372,6 +383,7 @@ export function createL402Rail({ db, issuer, priceProvider, minSats = 1, invoice
       rail: L402_PROTOCOL, scheme: L402_SCHEME, settle_mode: issuer.settleMode,
       payment_hash: row.payment_hash, amount_sats: row.amount_sats, amount_atomic: row.atomic,
       usd_per_btc: row.usd_per_btc, price_source: row.rate_source, preimage_hash: proven,
+      settled_at: new Date().toISOString(),
     });
     // One transaction: claim the quote, reserve the preimage, recheck + retire the
     // x402 twin, and mark both journal rows completed. Any violation rolls
@@ -381,7 +393,7 @@ export function createL402Rail({ db, issuer, priceProvider, minSats = 1, invoice
       if (!claimInvoice.run(token, Date.now()).changes || !reservePreimage.run(preimage, tokenHash, row.request_id).changes) {
         db.exec('ROLLBACK');
         const raced = byPreimage.get(preimage);
-        if (raced?.state === 'completed' && raced.invoice_hash === tokenHash) return success(byToken.get(tokenHash), true);
+        if (raced?.state === 'completed' && raced.invoice_hash === tokenHash) return success(byToken.get(tokenHash), true, mppChallenge ? token : undefined);
         return failure(409, 'Invoice expired or a settlement is already pending; do not pay again', row.request_id);
       }
       const twinNow = answerState?.get(row.answer_token_hash)?.state;
@@ -399,7 +411,13 @@ export function createL402Rail({ db, issuer, priceProvider, minSats = 1, invoice
       setPreimage.run('completed', receipt, preimage);
       db.exec('COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
-    return success(byToken.get(tokenHash), false);
+    return success(byToken.get(tokenHash), false, mppChallenge ? token : undefined);
+  }
+
+  function recoverFor(x402Token, keyHash) {
+    if (!keyHash) return null;
+    const row = byAnswer.get(hash(x402Token));
+    return row?.state === 'completed' && row.key_hash === keyHash ? success(row, true) : null;
   }
 
   return {
@@ -413,6 +431,7 @@ export function createL402Rail({ db, issuer, priceProvider, minSats = 1, invoice
     issueFor,
     challengeFor,
     settlePaid,
+    recoverFor,
     invoiceOf,
     count: state => (state ? db.prepare('SELECT COUNT(*) AS n FROM l402_invoices WHERE state=?').get(state) : db.prepare('SELECT COUNT(*) AS n FROM l402_invoices').get()).n,
   };
