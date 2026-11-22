@@ -65,6 +65,7 @@ const MODEL_CONTEXT = {
   // "Retired upstreams" note in README). Their 1M context entries would otherwise be
   // dead configuration for models nobody can select any more.
   'gemini-3.5-flash-lite': 1048576, 'gemini-3.8-flash-high': 1048576, 'gemini-4-argon-high': 1048576,
+  'gemini-4-neon-xhigh': 1048576,
   'muse-wonder-1.0': 1048576, 'muse-wonder-1.0-contributor': 1048576,
   // allmodels.io via CPA, pinned to the hopper/experiential providers (cliproxyapi payload override).
   'deepseek-v4.1-flash-abliterated': 1048576,
