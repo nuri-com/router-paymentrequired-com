@@ -133,6 +133,12 @@ MCP tools:
 
 The paid HTTP path preserves supported upstream fields, while MCP is text-only. Provider capabilities differ: accepting HTTP fields does not guarantee every model supports images or tools. Paid responses are buffered JSON; `stream:true` does not enable paid SSE. HTTP JSON parsing is capped at 100 MB; models retain their own context/output limits. Two concurrent unpaid generations and eight outstanding unexpired quotes bound admission, not total provider spending.
 
+## Optional BlockRun upstream
+
+`blockrun/*` model IDs can route non-stream chat through **l402.space → BlockRun**. The router pays the upstream x402/USDC receipt with a Nuri wallet and invoices the customer that exact receipt plus **2%**, rounded upward. This is cost-plus billing, not token-tariff billing. Existing models and payment flows are unchanged; prepaid streaming is disabled for BlockRun models.
+
+Enable explicitly in deployment config with `blockrunModelIds` (also included in `modelIds`) and inject `BLOCKRUN_WALLET_KEY` as a secret. Upstream spend is capped at 0.9 USDC per call. Live verification on 2026-11-20: paid `openai/gpt-6-luna` and `google/gemini-4-neon` calls succeeded through l402.space. No BlockRun route is enabled by default.
+
 ## Internal operations
 
 These routes exist only when `INTERNAL_BEARER` is configured and require that bearer:

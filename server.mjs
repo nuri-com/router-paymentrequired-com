@@ -14,6 +14,7 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 import { MAX_AUTHORIZED_ATOMIC, RATES, TARIFF, billUsage, formatAtomic, meteredInvoice, reportedUsage, withInvoice } from './metering.mjs';
 import { mountMcp } from './mcp.mjs';
 import { BASE_NETWORK, PAYAI_FACILITATOR, POSTPRICED_MODE, createPostpricedCore } from './postpriced.mjs';
+import { createBlockrunClient, createNuriWalletPayer } from './blockrun-upstream.mjs';
 
 export { MAX_AUTHORIZED_ATOMIC, RATES, TARIFF };
 export { BASE_NETWORK, PAYAI_FACILITATOR, POSTPRICED_MODE };
@@ -55,12 +56,12 @@ export function validateBody(body, modelIds = [MODEL]) {
   return body;
 }
 
-export async function createApp({ sellerAddress, testPayer, endpoint, upstreamKey, upstreamUrl = 'http://127.0.0.1:4001/v1/chat/completions', dbPath = '.state/payments.sqlite', network: requestedNetwork = NETWORK, facilitatorUrl, facilitator, revision = 'development', modelIds, paymentMode, internalBearer, expertBearer, expertModelIds, probeTimeoutMs, openrouterKey, kimiKey, openrouterFreeModelIds, abliteratedKey, abliteratedModelIds, adaptiveThinkingModelIds, thinkingConsumingModelIds, answerableModelIds, orbs, l402, endpointAliases }) {
+export async function createApp({ sellerAddress, testPayer, endpoint, upstreamKey, upstreamUrl = 'http://127.0.0.1:4001/v1/chat/completions', dbPath = '.state/payments.sqlite', network: requestedNetwork = NETWORK, facilitatorUrl, facilitator, revision = 'development', modelIds, paymentMode, internalBearer, expertBearer, expertModelIds, probeTimeoutMs, openrouterKey, kimiKey, openrouterFreeModelIds, abliteratedKey, abliteratedModelIds, adaptiveThinkingModelIds, thinkingConsumingModelIds, answerableModelIds, orbs, l402, endpointAliases, blockrunClient, blockrunModelIds }) {
   // Explicit response-first mode: the answer is generated and metered first, then
   // billed as an exact x402 invoice for the ACTUAL amount (PayAI facilitator). The
   // legacy exact canaries and the upto metered policy are untouched and defaulted.
   if (paymentMode === POSTPRICED_MODE) {
-    return createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath, modelIds, network: requestedNetwork, facilitatorUrl, facilitator, revision, validateBody, normalizeModelIds, internalBearer, expertBearer, expertModelIds, probeTimeoutMs, openrouterKey, kimiKey, openrouterFreeModelIds, abliteratedKey, abliteratedModelIds, adaptiveThinkingModelIds, thinkingConsumingModelIds, answerableModelIds, orbs, l402, endpointAliases });
+    return createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath, modelIds, network: requestedNetwork, facilitatorUrl, facilitator, revision, validateBody, normalizeModelIds, internalBearer, expertBearer, expertModelIds, probeTimeoutMs, openrouterKey, kimiKey, openrouterFreeModelIds, abliteratedKey, abliteratedModelIds, adaptiveThinkingModelIds, thinkingConsumingModelIds, answerableModelIds, orbs, l402, endpointAliases, blockrunClient, blockrunModelIds });
   }
   const policy = NETWORK_POLICIES[requestedNetwork];
   if (!policy || (facilitatorUrl !== undefined && facilitatorUrl !== policy.facilitatorUrl)) throw new Error('Unsupported or mismatched payment-network policy');
@@ -418,7 +419,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const issuer = await issuerModule.createIssuer({ revision: process.env.BUILD_SHA || 'development' });
     l402 = { issuer, priceProvider: issuerModule.priceProvider, minSats: config.l402MinSats ?? 1 };
   }
-  const { app } = await createApp({ ...config, orbs, l402, upstreamKey: process.env.UPSTREAM_KEY, dbPath: process.env.DB_PATH || '.state/payments.sqlite', revision: process.env.BUILD_SHA || 'development', internalBearer: process.env.INTERNAL_BEARER, expertBearer: process.env.EXPERT_BEARER, probeTimeoutMs: Number(process.env.PROBE_TIMEOUT_MS || 60000), openrouterKey: process.env.OPENROUTER_KEY, kimiKey: process.env.KIMI_API_KEY, abliteratedKey: process.env.ABLITERATED_API_KEY, openrouterFreeModelIds: config.openrouterFreeModelIds, abliteratedModelIds: config.abliteratedModelIds, thinkingConsumingModelIds: config.thinkingConsumingModelIds, answerableModelIds: config.answerableModelIds });
+  const blockrunModelIds = config.blockrunModelIds ?? [];
+  const blockrunClient = blockrunModelIds.length ? createBlockrunClient({ pay: createNuriWalletPayer({ walletKey: process.env.BLOCKRUN_WALLET_KEY }), maxAmount: '0.9' }) : undefined;
+  const { app } = await createApp({ ...config, orbs, l402, blockrunClient, blockrunModelIds, upstreamKey: process.env.UPSTREAM_KEY, dbPath: process.env.DB_PATH || '.state/payments.sqlite', revision: process.env.BUILD_SHA || 'development', internalBearer: process.env.INTERNAL_BEARER, expertBearer: process.env.EXPERT_BEARER, probeTimeoutMs: Number(process.env.PROBE_TIMEOUT_MS || 60000), openrouterKey: process.env.OPENROUTER_KEY, kimiKey: process.env.KIMI_API_KEY, abliteratedKey: process.env.ABLITERATED_API_KEY, openrouterFreeModelIds: config.openrouterFreeModelIds, abliteratedModelIds: config.abliteratedModelIds, thinkingConsumingModelIds: config.thinkingConsumingModelIds, answerableModelIds: config.answerableModelIds });
   const host = process.env.HOST || '127.0.0.1';
   const server = app.listen(port, host, () => console.log(JSON.stringify({ listening: `${host}:${port}`, network: config.network, paymentMode: config.paymentMode ?? 'legacy-exact-or-upto', lightning: !!l402 })));
   server.requestTimeout = 200000;

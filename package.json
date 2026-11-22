@@ -8,7 +8,7 @@
   },
   "scripts": {
     "start": "node server.mjs",
-    "test": "node --test prepaid-streaming.test.mjs l402-issuer-spark.test.mjs test.mjs mcp.test.mjs circle-signer.test.mjs postpriced.test.mjs credit-health.test.mjs l402.test.mjs l402-issuer-nuri.test.mjs health-availability.test.mjs deployment.test.mjs website.test.mjs public-model-tests.test.mjs expert.test.mjs orbs-gate.test.mjs clients/ask-expert.test.mjs clients/abliterated.test.mjs abliterated.test.mjs abliterated-mcp.test.mjs",
+    "test": "node --test blockrun-upstream.test.mjs prepaid-streaming.test.mjs l402-issuer-spark.test.mjs test.mjs mcp.test.mjs circle-signer.test.mjs postpriced.test.mjs credit-health.test.mjs l402.test.mjs l402-issuer-nuri.test.mjs health-availability.test.mjs deployment.test.mjs website.test.mjs public-model-tests.test.mjs expert.test.mjs orbs-gate.test.mjs clients/ask-expert.test.mjs clients/abliterated.test.mjs abliterated.test.mjs abliterated-mcp.test.mjs",
     "test:inspector": "node scripts/check-inspector.mjs",
     "mcp:expert": "node clients/ask-expert.mjs",
     "gpu": "node clients/abliterated.mjs",

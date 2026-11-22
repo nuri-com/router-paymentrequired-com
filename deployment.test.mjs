@@ -7,7 +7,8 @@ import { MAX_AUTHORIZED_ATOMIC } from './metering.mjs';
 test('the live deployment catalog starts, excludes ChatGPT/Codex- and Claude-backed models, and matches its billing ceiling', () => {
   const config = JSON.parse(readFileSync(new URL('./deployment-direct.json', import.meta.url), 'utf8'));
   assert.deepEqual(normalizeModelIds(config.modelIds), config.modelIds);
-  assert.equal(config.modelIds.length, 10, 'the catalog is exactly the 10 configured paid IDs');
+  assert.equal(config.modelIds.length, 11, 'the catalog is exactly the 10 configured paid IDs plus the paid BlockRun Neon route');
+  assert.deepEqual(config.blockrunModelIds, ['blockrun/google/gemini-4-neon'], 'exactly the one BlockRun-routed model, Gemini 4 Neon');
   for (const model of ['codex-auto-review', 'gpt-6.1-sol', 'gpt-daybreak-blue-latest']) assert.ok(!config.modelIds.includes(model));
   // Claude is retired: the whole organization returns 503 auth_unavailable (OAuth
   // permission_error) upstream. No Claude id may survive in ANY catalog set, or a

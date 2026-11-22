@@ -1,6 +1,6 @@
 # Router inventory and migration gate — updated 2026-11-20
 
-Initial inventory was read-only/local. **Public cutover is now live:** both router names resolve to the new host and serve HTTPS revision `24f04a03db5686345805d7233356633293063eab`. Old production remains intact for rollback.
+Inventory and integration are read-only/local. **No production container, DNS record, proxy, database, or service has been changed.** The old host remains production and rollback.
 
 ## Verified production
 
@@ -26,20 +26,14 @@ Public fingerprints from the initial inventory:
 - `/proof.json`: `e37fa1a6d81c6d27a8c17faa400ff766bfb26356008c6768d7ea440e346ba6e6`
 - `/l402-proof.json`: `1ef039f5672a1b4b7971eec55492c6cdfb19bc8b0b177e512a29fc8ce8078cce`
 
-## Integrated and privately staged; not public
+## Local integration, not deployed
 
 Worktree `/Users/eminmahrt/Developer/router-migration-20261120`, branch `feat/prepaid-streaming-live`:
 
-- `f3a2847` imports the verified live artifact; `fa7c335` adds prepaid realtime SSE while retaining the live Nuri L402/MPP implementation. Spark remains optional code and is not selected by `deployment-direct.json`.
-- `d7b73c2` preserves non-stream payments and reconciles the live catalog; `296bc92` makes the listen host configurable; `24f04a0` connects prepaid streaming to the live Nuri issuer. The private router image reports revision `24f04a03db5686345805d7233356633293063eab`.
-- Full local suite at `24f04a0`: **307 passed, 0 failed**. `git diff --check` passed; `npm audit` reported zero vulnerabilities.
-- New-host `cliproxyapi` and `llm-x402-direct-prepaid` are running in one private network namespace. Only router port 8404 is published, on host loopback; CPA 8317 has no public or host port. Containers have read-only root filesystems, dropped capabilities and `no-new-privileges`. CPA uses the exact old binary (version 8.0.38, matching SHA-256) and copied current credentials; secret values were not printed or stored locally.
-- A consistent online SQLite backup was taken without stopping old production. Its SHA-256 matched after transfer, `PRAGMA integrity_check` returned `ok`, and the row counts matched inventory (11 L402 invoices, 41 post-priced invoices, 4 gateway-chat nonces). The new router now uses this snapshot; the previous fresh test DB is retained separately on the new host. The temporary remote snapshot was deleted.
-- Private verification passed: CPA authenticated catalog (47 models), healthy paid DeepSeek probe, healthy free NVIDIA probe, x402 + L402 + MPP prepaid challenges, distinct host-bound credit URLs for both router names, and real free SSE through nginx (7 chunks plus `[DONE]`). No real prepaid purchase/settlement has been made yet.
-- nginx uses `proxy_buffering off`, HTTP/1.1 and 240-second read/send timeouts. One Let's Encrypt SAN certificate covers both router names. Public DNS, direct HTTPS connections, health responses and certificate names were verified for both hosts; the `router.nuri.com` payment challenge and host-bound resource were also verified. Normal 60-second credit probes are restored; the public health-filtered catalog currently exposes 13 models.
-- Live payment verification on `https://router.nuri.com` (2026-11-20):
-  - Non-stream L402 (`stream: false`, `deepseek-v4.1-flash-abliterated`): paid 340 sats, verified 200 JSON completion and `0.002134 USDC` metered receipt.
-  - Prepaid streaming L402 (`stream: true`, 1 USDC package): paid 1,719 sats (`payment_hash` `56c9dfd2743b23663ad6b2f2f65f9064f39c1f0bedcfb2e30d971c85f840ccc2`), streamed `deepseek-v4.1-flash-abliterated` realtime SSE with terminal `event: credit` (`charged_usdc: "0.002081"`, `balance_usdc: "0.997919"`), verified `GET /v1/credits` (`credit_id: "098ac734-5e23-42cd-a79b-ba90738cd88e"`, `balance_usdc: "0.997919"`), and reused the remainder on a second stream (`gemini-3.5-flash-lite`, `charged_usdc: "0.002006"`, `balance_usdc: "0.995913"`).
+- `f3a2847` imports the verified live artifact.
+- `fa7c335` adds prepaid realtime SSE while retaining the live Nuri L402/MPP implementation. Spark remains optional code and is not selected by `deployment-direct.json`.
+- Prepaid streaming adds reusable 1 USDC credit, actual-reported-usage debit, x402 and L402 purchase, one active stream per credit, and host-bound x402 resource URLs. Legacy non-stream requests retain exact-after-answer behavior.
+- Full local suite: **307 passed, 0 failed**. `git diff --check` passed; `npm audit` reported zero vulnerabilities. These results apply only to the tested local worktree, not production.
 
 ## Old-host deletion is blocked
 
@@ -51,7 +45,7 @@ The newest backup found under the old backup tree was dated 2026-09-29 and is in
 
 1. Finish local payment/recovery, replay, concurrency, disconnect, SSE, free-route, MCP, orb, and configured-model verification. Design and test the private upstream topology; do not expose upstream/admin ports.
 2. Build an isolated container on `.135.119`; inject existing secrets without logging values; bind router to loopback 8404. Configure nginx with `proxy_buffering off`, HTTP/1.1, suitable read timeouts, and TLS for both router names.
-3. Test privately before public cutover. The user explicitly rejected a paid-traffic freeze for these POC tools and approved direct cutover; use a consistent online SQLite snapshot. Switch both router A records and verify purchases, actual-usage debit, remainder reuse, L402/pi402 SSE, x402 host binding, non-stream payment recovery, free routes, MCP, and orbs.
+3. Test privately before public cutover. Obtain explicit approval for the paid-traffic freeze, final consistent DB copy, and DNS changes. Then switch both router A records and verify purchases, actual-usage debit, remainder reuse, L402/pi402 SSE, x402 host binding, non-stream payment recovery, free routes, MCP, and orbs.
 4. Keep the old host intact through an agreed observation period. Inventory every service and obtain separate explicit approval before deleting router rollback containers or unrelated Hermes/Abliterated/CLIProxyAPI/other-router services.
 
 Historical runbooks and embedded revision/config hashes are not live evidence. Do not execute an old deployment runbook without reconciling it with this inventory.

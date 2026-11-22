@@ -5,7 +5,9 @@
   "ceilingAtomic": "1000000",
   "facilitatorUrl": "https://facilitator.payai.network",
   "endpoint": "https://router.paymentrequired.com/v1/chat/completions",
-  "endpointAliases": ["https://router.nuri.com/v1/chat/completions"],
+  "endpointAliases": [
+    "https://router.nuri.com/v1/chat/completions"
+  ],
   "modelIds": [
     "deepseek-v4.1-flash-abliterated",
     "gemini-3.5-flash-lite",
@@ -16,7 +18,8 @@
     "k3.1-pro",
     "k3.1-pro-highspeed",
     "kimi-for-coding",
-    "kimi-for-coding-highspeed"
+    "kimi-for-coding-highspeed",
+    "blockrun/google/gemini-4-neon"
   ],
   "expertModelIds": [
     "k3.1-pro"
@@ -44,5 +47,8 @@
   "answerableModelIds": [],
   "abliteratedModelIds": [],
   "l402IssuerModule": "./l402-issuer-nuri.mjs",
-  "l402MinSats": 340
+  "l402MinSats": 340,
+  "blockrunModelIds": [
+    "blockrun/google/gemini-4-neon"
+  ]
 }
