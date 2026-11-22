@@ -687,7 +687,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     const warmCredits = async () => {
       if (warming) return;
       warming = true;
-      try { await health.probeAll(allModels.filter(model => probeDue(model)), probeCtx); } catch {} finally { warming = false; }
+      try { await health.probeAll(allModels.filter(model => probeDue(model) && !isBlockrun(model)), probeCtx); } catch {} finally { warming = false; }
     };
     warmCredits();
     const creditTimer = setInterval(warmCredits, creditProbeIntervalMs);
