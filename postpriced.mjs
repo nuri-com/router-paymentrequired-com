@@ -62,7 +62,7 @@ const MODEL_CONTEXT = {
   ...KIMI_CONTEXT,
   ...ABLITERATED_CONTEXT,
   // Antigravity subscription pool (Google Gemini + Antigravity-hosted Vertex/OSS models).
-  'gemini-3-flash': 1048576, 'gemini-3.1-flash-lite': 1048576, 'gemini-3.1-flash-image': 65536,
+  'gemini-3-flash': 1048576, 'gemini-3.1-flash-lite': 1048576, 'gemini-3.1-flash-image': 1048576,
   'gemini-3.5-flash-lite': 1048576, 'gemini-3.8-flash-high': 1048576, 'gemini-3.8-flash-tiered': 1048576,
   'gemini-4-argon-high': 1048576, 'gemini-4-hydrogen-xhigh': 1048576, 'gemini-4-neon-xhigh': 1048576,
   'claude-opus-5-5-high': 1048576, 'claude-sonnet-5-5-high': 1048576, 'gpt-oss-120b-medium': 131072,
@@ -73,14 +73,7 @@ const MODEL_CONTEXT = {
   'kimi-k3.1-pro': 1048576, 'qwen3.8-27b-abliterated': 262144,
   'abliterated-model-large-v2': 1000000,
 };
-const MODEL_MAX_OUTPUT = {
-  'gemini-3.1-flash-image': 8192,
-  'gpt-oss-120b-medium': 32768,
-  'qwen3.8-27b-abliterated': 32768,
-  'claude-opus-5-5-high': 64000,
-  'claude-sonnet-5-5-high': 64000,
-};
-const maxOutputForModel = id => MODEL_MAX_OUTPUT[id] ?? 65536;
+const maxOutputForModel = () => 65536;
 const formatPerToken = atomicPerMillion => {
   const s = BigInt(atomicPerMillion).toString().padStart(13, '0');
   const whole = s.slice(0, -12), frac = s.slice(-12).replace(/0+$/, '');
@@ -178,17 +171,27 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     }
     if (kimiModels.includes(prepared.model)) {
       // Kimi models always spend part of the budget on reasoning (k3.1-pro cannot
-      // disable thinking at all). Only guard tiny max_tokens (<=64, e.g. probes) so
-      // real coding calls retain full native thinking depth unless the caller overrides it.
+      // disable thinking at all). Only guard tiny max_tokens (<=64, e.g. probes);
+      // all normal calls default to maximum thinking effort unless caller overrides it.
       if (Number.isFinite(prepared.max_tokens) && prepared.max_tokens > 0 && prepared.max_tokens <= 64) {
         if (prepared.max_tokens < 64) prepared = { ...prepared, max_tokens: 64 };
         if (prepared.reasoning_effort == null && prepared.thinking == null && prepared.output_config == null) return { ...prepared, reasoning_effort: 'low' };
+        return prepared;
       }
+      if (prepared.reasoning_effort == null && prepared.thinking == null && prepared.output_config == null) return { ...prepared, reasoning_effort: 'max' };
       return prepared;
     }
-    if (!adaptiveThinking.has(String(prepared.model ?? '').toLowerCase())) return prepared;
-    if (prepared.output_config != null || prepared.thinking != null || prepared.reasoning_effort != null) return prepared;
-    return { ...prepared, output_config: { effort: 'low' } };
+    if (adaptiveThinking.has(String(prepared.model ?? '').toLowerCase())) {
+      if (prepared.output_config != null || prepared.thinking != null || prepared.reasoning_effort != null) return prepared;
+      return { ...prepared, output_config: { effort: 'low' } };
+    }
+    if (answerable.has(String(prepared.model ?? '').toLowerCase())) return prepared;
+    // Default every model to max thinking effort unless the caller set an explicit
+    // thinking control or requested a tiny probe-sized budget (<=64 tokens).
+    if (prepared.reasoning_effort == null && prepared.thinking == null && prepared.output_config == null && !(Number.isFinite(prepared.max_tokens) && prepared.max_tokens > 0 && prepared.max_tokens <= 64)) {
+      return { ...prepared, reasoning_effort: 'max' };
+    }
+    return prepared;
   };
   // Some upstreams (Xiaomi MiMo) spend a whole small max_tokens on reasoning and
   // return `finish_reason: length` with EMPTY content, which callers cannot use and
@@ -293,7 +296,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   // Builds the /v1/models catalog for the given ids. Used both for the static full
   // list and the credit-filtered "servable" list.
   const buildCatalog = ids => ({ object: 'list', pricing: { ...TARIFF }, tariffs: modelTariffMap(ids), data: ids.map(id => {
-    const contextLength = MODEL_CONTEXT[id] || 128000;
+    const contextLength = MODEL_CONTEXT[id] || 1048576;
     const maxCompletionTokens = maxOutputForModel(id);
     const tariff = tariffForModel(id);
     const rates = ratesForModel(id);
@@ -684,7 +687,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
           raw_status: entry.status,
           reset_at: resetAt,
           remaining_pct: status === 'ok' ? 100 : status === 'model_cooldown' ? 0 : null,
-          context_length: MODEL_CONTEXT[entry.model] || 128000,
+          context_length: MODEL_CONTEXT[entry.model] || 1048576,
           max_completion_tokens: maxOutputForModel(entry.model),
           checked_at: entry.observed_at != null ? new Date(entry.observed_at).toISOString() : null,
           detail: entry.detail ?? null,

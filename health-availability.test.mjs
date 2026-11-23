@@ -367,6 +367,19 @@ test('/v1/internal/quota and /v1/internal/health report buckets, cooldown ISO re
   });
   assert.equal(res.status, 200);
   assert.equal(h.state.kimiCalls.at(-1).reasoning_effort, 'max', 'reasoning.effort=max is preserved without downgrade');
+  // Omitting reasoning_effort on normal calls defaults to 'max' on both Kimi and CPA models.
+  const defKimi = await fetch(h.url + '/v1/internal/chat/completions', {
+    method: 'POST', headers: h.headers,
+    body: JSON.stringify({ model: 'k3.1-pro', messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(defKimi.status, 200);
+  assert.equal(h.state.kimiCalls.at(-1).reasoning_effort, 'max', 'Kimi defaults to max thinking effort');
+  const defCpa = await fetch(h.url + '/v1/internal/chat/completions', {
+    method: 'POST', headers: h.headers,
+    body: JSON.stringify({ model: PAID, messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(defCpa.status, 200);
+  assert.equal(h.state.paidCalls.at(-1).body.reasoning_effort, 'max', 'CPA models default to max thinking effort');
 
   // Simulate model_cooldown with an ISO quotaResetTimeStamp on Antigravity model.
   const resetIso = '2026-11-25T12:00:00.000Z';
