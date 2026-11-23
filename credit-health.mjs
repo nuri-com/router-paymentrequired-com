@@ -118,11 +118,30 @@ export function classifyProbe({ httpStatus, payload }) {
       };
     }
     if (error?.code === 'model_cooldown') {
-      // (b) Every credential backing this model is cooling down.
+      // (b) Every credential backing this model is cooling down; extract any reset timestamp if published.
+      const rawErr = typeof error.last_upstream_error === 'string' ? error.last_upstream_error : null;
+      let resetsAt = epochSeconds(error.resets_at);
+      let resetsIn = epochSeconds(error.resets_in_seconds);
+      const isoSource = [error.reset_at, error.reset_time, error.quotaResetTimeStamp, rawErr].filter(v => typeof v === 'string').join(' ');
+      if (resetsAt === null) {
+        const isoMatch = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})/.exec(isoSource);
+        if (isoMatch) {
+          const parsed = Date.parse(isoMatch[0]);
+          if (Number.isFinite(parsed) && parsed > 0) resetsAt = Math.floor(parsed / 1000);
+        }
+      }
+      if (resetsAt === null && resetsIn === null && rawErr) {
+        const rem = /remaining=(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?/i.exec(rawErr);
+        if (rem && (rem[1] || rem[2] || rem[3])) {
+          resetsIn = Number(rem[1] || 0) * 3600 + Number(rem[2] || 0) * 60 + Number(rem[3] || 0);
+        }
+      }
       return {
         status: PROBE_STATUSES.quota_cooldown, severity: SEVERITY.quota_cooldown,
         detail: 'all credentials for this model are in cooldown',
-        last_upstream_error: typeof error.last_upstream_error === 'string' ? error.last_upstream_error : null,
+        ...(resetsAt !== null ? { resets_at: resetsAt } : {}),
+        ...(resetsIn !== null ? { resets_in_seconds: resetsIn } : {}),
+        last_upstream_error: rawErr,
       };
     }
     return { status: PROBE_STATUSES.quota_unknown, severity: SEVERITY.quota_unknown, detail: error?.message || 'rate limited' };
@@ -156,7 +175,7 @@ export async function probeModel({ model, upstreamUrl, upstreamKey, timeoutMs = 
     : adaptiveThinking
       ? { model, messages: [{ role: 'user', content: 'credit probe' }], max_tokens: 16, output_config: { effort: 'low' }, stream: false }
       : isThinkingConsuming
-        ? { model, messages: [{ role: 'user', content: 'credit probe' }], max_tokens: 64, reasoning_effort: 'low', stream: false }
+        ? { model, messages: [{ role: 'user', content: 'credit probe' }], max_tokens: 256, reasoning_effort: 'low', stream: false }
         : { model, messages: [{ role: 'user', content: 'credit probe' }], max_tokens: 1, reasoning_effort: 'low', stream: false };
   if (replyCheck) {
     probeBody.messages = [{ role: 'user', content: 'Reply with exactly OK.' }];
@@ -330,13 +349,13 @@ export function readBearerToken(req) {
  * internal bearer grants access to health metadata ONLY and never to an answer.
  * Must be registered before the app's 404 catch-all.
  */
-export function mountCreditHealth(app, { catalog, modelIds, internalBearer, upstreamUrl, upstreamKey, probeTimeoutMs, routeForModel, adaptiveThinking }) {
+export function mountCreditHealth(app, { catalog, modelIds, internalBearer, upstreamUrl, upstreamKey, probeTimeoutMs, routeForModel, adaptiveThinking, thinkingConsuming, answerable }) {
   if (!app || typeof app.get !== 'function') throw new Error('mountCreditHealth requires an express app');
   if (!catalog || typeof catalog.snapshot !== 'function') throw new Error('mountCreditHealth requires a credit health catalog');
   if (!Array.isArray(modelIds) || !modelIds.length) throw new Error('mountCreditHealth requires the priced model ids');
   if (!INTERNAL_BEARER_PATTERN.test(internalBearer ?? '')) throw new Error('Internal bearer must be 16–256 letters, digits, dots, underscores or hyphens');
   const ids = [...modelIds];
-  const ctx = { upstreamUrl, upstreamKey, timeoutMs: probeTimeoutMs, routeForModel, adaptiveThinking };
+  const ctx = { upstreamUrl, upstreamKey, timeoutMs: probeTimeoutMs, routeForModel, adaptiveThinking, thinkingConsuming, answerable };
   app.get(HEALTH_PATH, async (req, res) => {
     // TTL-fresh entries are normally deduped; `force` re-probes on demand.
     if (!bearerTokenMatches(readBearerToken(req), internalBearer)) return res.status(401).json({ error: 'Unauthorized' });

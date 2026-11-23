@@ -36,6 +36,7 @@ export const MODEL_TARIFFS = Object.freeze({
   'subs/gpt-6.5-think': { input_per_million: '4', output_per_million: '12', request_fee: '0.006' },
   'subs/gpt-5.5-flash': { input_per_million: '0.5', output_per_million: '1.5', request_fee: '0.001' },
   'glm-5.3-abliterated': { input_per_million: '10', output_per_million: '12.5', request_fee: '0.002' },
+  'glm-5.3': { input_per_million: '10', output_per_million: '12.5', request_fee: '0.002' },
   'glm-5.3-flash-abliterated': { input_per_million: '1', output_per_million: '3', request_fee: '0.002' },
   'qwen3.8-27b-abliterated': { input_per_million: '6.7', output_per_million: '20', request_fee: '0.002' },
 });

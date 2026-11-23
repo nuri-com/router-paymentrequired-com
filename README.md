@@ -66,8 +66,8 @@ Spawn a fresh isolated Goose sandbox (no network, up to 600s / 100 steps) via x4
 | --- | --- | --- | --- |
 | **Antigravity (Google + Vertex)** | `gemini-4-neon-xhigh`, `gemini-4-hydrogen-xhigh`, `gemini-4-argon-high`, `gemini-3.8-flash-high`, `gemini-3.8-flash-tiered`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-3-flash`, `gemini-3.1-flash-image`, `claude-opus-5-5-high`, `claude-sonnet-5-5-high`, `gpt-oss-120b-medium` | 1M (131K GPT-OSS, 65K image) | `$1 / $3 + $0.002` |
 | **Kimi Coding** | `k3.1-pro`, `k3.1-pro-highspeed`, `k3`, `kimi-for-coding`, `k3-256k`, `kimi-for-coding-highspeed` | 1M (256K on `-256k` / `-highspeed`) | `$1 / $3 + $0.002` |
-| **Allmodels (abliterated)** | `deepseek-v4.1-flash-abliterated`, `glm-5.3-flash-abliterated` | 1M | `$1 / $3 + $0.002` |
-| **Allmodels (heavy abliterated)** | `glm-5.3-abliterated` (1M), `qwen3.8-27b-abliterated` (256K) | 1M / 256K | `$10 / $12.50` · `$6.70 / $20` (`+$0.002`) |
+| **Allmodels (abliterated & open-weights)** | `deepseek-v4.1-flash-abliterated`, `deepseek-v4.1-flash-uncensored`, `glm-5.3-flash-abliterated`, `kimi-k3.1-pro` | 1M | `$1 / $3 + $0.002` |
+| **Allmodels (heavy abliterated & open-weights)** | `glm-5.3`, `glm-5.3-abliterated` (1M), `qwen3.8-27b-abliterated` (256K) | 1M / 256K | `$10 / $12.50` · `$6.70 / $20` (`+$0.002`) |
 
 No OpenRouter, direct Anthropic, or Codex accounts are used. Operators manage Google/Kimi auth on the server via `router-auth google|kimi|kimi-key|status`.
 

@@ -355,3 +355,39 @@ test('background probe forwards answerable shaping: thinking disabled with a rea
   assert.equal(bodies[0].max_tokens, 64);
   assert.equal(bodies[0].reasoning_effort, undefined);
 });
+
+test('/v1/internal/quota and /v1/internal/health report buckets, cooldown ISO reset_at, and preserve reasoning.effort=max', async t => {
+  const h = await harness(t, { modelIds: [PAID, 'k3.1-pro', 'deepseek-v4.1-flash-abliterated'], kimiKey: KIMI_KEY, openrouterFreeModelIds: [] });
+  assert.equal((await fetch(h.url + '/v1/internal/quota')).status, 401);
+  await h.probe();
+  // Send reasoning: { effort: 'max' } and verify it is NOT downgraded to 'high' or 'low'.
+  const res = await fetch(h.url + '/v1/internal/chat/completions', {
+    method: 'POST', headers: h.headers,
+    body: JSON.stringify({ model: 'k3.1-pro', messages: [{ role: 'user', content: 'hi' }], reasoning: { effort: 'max' }, max_tokens: 4096 }),
+  });
+  assert.equal(res.status, 200);
+  assert.equal(h.state.kimiCalls.at(-1).reasoning_effort, 'max', 'reasoning.effort=max is preserved without downgrade');
+
+  // Simulate model_cooldown with an ISO quotaResetTimeStamp on Antigravity model.
+  const resetIso = '2026-11-25T12:00:00.000Z';
+  h.state.status = 429;
+  h.state.payload = { error: { code: 'model_cooldown', last_upstream_error: `quotaResetTimeStamp: ${resetIso}` } };
+  assert.equal((await h.chat(PAID)).status, 429);
+
+  for (const path of ['/v1/internal/quota', '/v1/internal/health']) {
+    const q = await (await fetch(h.url + path, { headers: h.headers })).json();
+    assert.equal(q.status, 'ok');
+    assert.equal(q.buckets.kimi.status, 'ok');
+    assert.equal(q.buckets.kimi.remaining_pct, 100);
+    assert.equal(q.buckets.antigravity.status, 'model_cooldown');
+    assert.equal(q.buckets.antigravity.reset_at, resetIso);
+    assert.equal(q.buckets.antigravity.remaining_pct, 0);
+    const paidRow = q.models.find(m => m.id === PAID);
+    assert.equal(paidRow.status, 'model_cooldown');
+    assert.equal(paidRow.reset_at, resetIso);
+    const kimiRow = q.models.find(m => m.id === 'k3.1-pro');
+    assert.equal(kimiRow.status, 'ok');
+    assert.equal(kimiRow.context_length, 1048576);
+    assert.equal(kimiRow.max_completion_tokens, 65536);
+  }
+});

@@ -12,6 +12,7 @@
     "claude-opus-5-5-high",
     "claude-sonnet-5-5-high",
     "deepseek-v4.1-flash-abliterated",
+    "deepseek-v4.1-flash-uncensored",
     "gemini-3-flash",
     "gemini-3.1-flash-image",
     "gemini-3.1-flash-lite",
@@ -21,6 +22,7 @@
     "gemini-4-argon-high",
     "gemini-4-hydrogen-xhigh",
     "gemini-4-neon-xhigh",
+    "glm-5.3",
     "glm-5.3-abliterated",
     "glm-5.3-flash-abliterated",
     "gpt-oss-120b-medium",
@@ -30,6 +32,7 @@
     "k3.1-pro-highspeed",
     "kimi-for-coding",
     "kimi-for-coding-highspeed",
+    "kimi-k3.1-pro",
     "qwen3.8-27b-abliterated"
   ],
   "expertModelIds": [
@@ -56,12 +59,17 @@
   "thinkingConsumingModelIds": [
     "claude-opus-5-5-high",
     "claude-sonnet-5-5-high",
+    "deepseek-v4.1-flash-abliterated",
+    "deepseek-v4.1-flash-uncensored",
+    "glm-5.3",
+    "glm-5.3-abliterated",
     "k3",
     "k3-256k",
     "k3.1-pro",
     "k3.1-pro-highspeed",
     "kimi-for-coding",
-    "kimi-for-coding-highspeed"
+    "kimi-for-coding-highspeed",
+    "kimi-k3.1-pro"
   ],
   "answerableModelIds": [],
   "abliteratedModelIds": [],

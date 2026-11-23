@@ -75,7 +75,7 @@ Pass thinking controls the same way as OpenRouter, OpenAI, or Anthropic — all 
 Always read `GET /v1/models` for live availability (health-filtered). Current configured pools:
 - **Antigravity (Google Gemini + Vertex Claude + GPT-OSS):** `gemini-4-neon-xhigh`, `gemini-4-hydrogen-xhigh`, `gemini-4-argon-high`, `gemini-3.8-flash-high`, `gemini-3.8-flash-tiered`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-3-flash`, `gemini-3.1-flash-image`, `claude-opus-5-5-high`, `claude-sonnet-5-5-high`, `gpt-oss-120b-medium` — **$1/M input, $3/M output, $0.002/req** (1M context on Gemini/Claude, 131K on GPT-OSS).
 - **Kimi Coding subscription:** `k3.1-pro`, `k3.1-pro-highspeed`, `k3`, `kimi-for-coding` (1M context), `k3-256k`, `kimi-for-coding-highspeed` (256K context) — **$1/M input, $3/M output, $0.002/req**.
-- **Allmodels (abliterated):** `deepseek-v4.1-flash-abliterated` ($1/$3, 1M), `glm-5.3-flash-abliterated` ($1/$3, 1M), `glm-5.3-abliterated` ($10/$12.50, 1M), `qwen3.8-27b-abliterated` ($6.70/$20, 256K) + $0.002/req.
+- **Allmodels (abliterated & open-weights fallbacks):** `deepseek-v4.1-flash-abliterated`, `deepseek-v4.1-flash-uncensored`, `glm-5.3-flash-abliterated`, `kimi-k3.1-pro` ($1/$3, 1M), `glm-5.3` & `glm-5.3-abliterated` ($10/$12.50, 1M), `qwen3.8-27b-abliterated` ($6.70/$20, 256K) + $0.002/req.
 
 ## 5. Recovery & safety
 

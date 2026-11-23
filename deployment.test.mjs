@@ -7,7 +7,7 @@ import { MAX_AUTHORIZED_ATOMIC } from './metering.mjs';
 test('the live deployment catalog starts, excludes direct Codex/Claude and OpenRouter models, and matches its billing ceiling', () => {
   const config = JSON.parse(readFileSync(new URL('./deployment-direct.json', import.meta.url), 'utf8'));
   assert.deepEqual(normalizeModelIds(config.modelIds), config.modelIds);
-  assert.equal(config.modelIds.length, 22, 'all 12 Antigravity, 4 allmodels, and 6 Kimi models are configured');
+  assert.equal(config.modelIds.length, 25, 'all 12 Antigravity, 7 allmodels/open-weights, and 6 Kimi models are configured');
   assert.ok(config.modelIds.includes('gemini-4-neon-xhigh'), 'Gemini 4 Neon rides the CPA subscription upstream');
   assert.deepEqual(config.blockrunModelIds, [], 'no paid BlockRun models while the subscription proxy serves Neon');
   for (const model of ['codex-auto-review', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-daybreak-blue-latest']) assert.ok(!config.modelIds.includes(model));
@@ -18,7 +18,7 @@ test('the live deployment catalog starts, excludes direct Codex/Claude and OpenR
   assert.deepEqual(config.openrouterFreeModelIds, [], 'OpenRouter free models are removed completely');
   assert.deepEqual(config.expertModelIds, ['k3.1-pro'], 'the expert slot routes through Kimi');
   assert.deepEqual(config.modelIds.filter(model => model.startsWith('muse-')), []);
-  for (const model of ['gemini-4-argon-high', 'gemini-4-hydrogen-xhigh', 'gemini-3-flash', 'gpt-oss-120b-medium', 'claude-opus-5-5-high', 'claude-sonnet-5-5-high', 'deepseek-v4.1-flash-abliterated']) {
+  for (const model of ['gemini-4-argon-high', 'gemini-4-hydrogen-xhigh', 'gemini-3-flash', 'gpt-oss-120b-medium', 'claude-opus-5-5-high', 'claude-sonnet-5-5-high', 'deepseek-v4.1-flash-abliterated', 'deepseek-v4.1-flash-uncensored', 'glm-5.3', 'kimi-k3.1-pro']) {
     assert.ok(config.modelIds.includes(model), `${model} is exposed`);
   }
   for (const model of ['atria-dawn-preview', 'abliterated-model-large-v2', 'devin-fable-5-1-high', 'devin-fusion', 'zai-glm-5.3', 'deepseek-chat', 'muse-wonder-full-1.0']) assert.ok(!config.modelIds.includes(model));

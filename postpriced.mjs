@@ -68,8 +68,9 @@ const MODEL_CONTEXT = {
   'claude-opus-5-5-high': 1048576, 'claude-sonnet-5-5-high': 1048576, 'gpt-oss-120b-medium': 131072,
   'muse-wonder-1.0': 1048576, 'muse-wonder-1.0-contributor': 1048576,
   // allmodels.io via CPA, pinned to explicit providers (cliproxyapi payload override).
-  'deepseek-v4.1-flash-abliterated': 1048576,
-  'glm-5.3-abliterated': 1048576, 'glm-5.3-flash-abliterated': 1048576, 'qwen3.8-27b-abliterated': 262144,
+  'deepseek-v4.1-flash-abliterated': 1048576, 'deepseek-v4.1-flash-uncensored': 1048576,
+  'glm-5.3-abliterated': 1048576, 'glm-5.3': 1048576, 'glm-5.3-flash-abliterated': 1048576,
+  'kimi-k3.1-pro': 1048576, 'qwen3.8-27b-abliterated': 262144,
   'abliterated-model-large-v2': 1000000,
 };
 const MODEL_MAX_OUTPUT = {
@@ -643,10 +644,60 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     internal.use(express.json({ limit: '100mb', strict: true }));
     internal.get('/models', (req, res) => {
       if (!bearerTokenMatches(readBearerToken(req), internalBearer)) return res.status(401).json({ error: 'Unauthorized' });
-      const catalog = servableModels();
+      const catalog = req.query.all === '1' ? buildCatalog(pricedModels) : servableModels();
       if (abliterated?.status().enabled) catalog.data.push({ ...abliterated.catalog, availability: abliterated.status().state });
       res.json(catalog);
     });
+    const ALLMODELS_FALLBACKS = new Set(['kimi-k3.1-pro', 'deepseek-v4.1-flash-uncensored', 'glm-5.3']);
+    const bucketForModel = id => kimiModels.includes(id)
+      ? 'kimi'
+      : (id.includes('abliterated') || ALLMODELS_FALLBACKS.has(id))
+        ? 'allmodels'
+        : openrouterFree.includes(id)
+          ? 'openrouter'
+          : 'antigravity';
+    const quotaHandler = (req, res) => {
+      if (!bearerTokenMatches(readBearerToken(req), internalBearer)) return res.status(401).json({ error: 'Unauthorized' });
+      const snap = health.snapshot(allModels.filter(id => !isBlockrun(id)));
+      const buckets = {};
+      const items = snap.map(entry => {
+        const bucket = bucketForModel(entry.model);
+        const status = entry.severity === 'ok'
+          ? 'ok'
+          : (entry.status === 'quota_cooldown' || entry.status === 'quota_subscription' || entry.status === 'quota_unknown')
+            ? 'model_cooldown'
+            : entry.status === 'never_probed'
+              ? 'unknown'
+              : 'down';
+        const resetMs = entry.resets_at_ms ?? (entry.observed_at != null && Number.isSafeInteger(entry.resets_in_seconds) ? entry.observed_at + entry.resets_in_seconds * 1000 : null);
+        const resetAt = resetMs != null ? new Date(resetMs).toISOString() : null;
+        if (!buckets[bucket]) buckets[bucket] = { status: 'ok', healthy: 0, cooldown: 0, total: 0, reset_at: null, remaining_pct: null };
+        const b = buckets[bucket];
+        b.total++;
+        if (status === 'ok') b.healthy++;
+        if (status === 'model_cooldown') b.cooldown++;
+        if (resetAt && (!b.reset_at || resetAt < b.reset_at)) b.reset_at = resetAt;
+        return {
+          id: entry.model,
+          bucket,
+          status,
+          raw_status: entry.status,
+          reset_at: resetAt,
+          remaining_pct: status === 'ok' ? 100 : status === 'model_cooldown' ? 0 : null,
+          context_length: MODEL_CONTEXT[entry.model] || 128000,
+          max_completion_tokens: maxOutputForModel(entry.model),
+          checked_at: entry.observed_at != null ? new Date(entry.observed_at).toISOString() : null,
+          detail: entry.detail ?? null,
+        };
+      });
+      for (const b of Object.values(buckets)) {
+        b.remaining_pct = b.total > 0 ? Math.round((b.healthy / b.total) * 100) : null;
+        b.status = b.healthy === b.total ? 'ok' : b.cooldown > 0 ? 'model_cooldown' : b.healthy > 0 ? 'degraded' : 'down';
+      }
+      res.json({ status: 'ok', generated_at: new Date().toISOString(), buckets, models: items });
+    };
+    internal.get('/quota', quotaHandler);
+    internal.get('/health', quotaHandler);
     internal.post('/chat/completions', async (req, res) => {
       if (!bearerTokenMatches(readBearerToken(req), internalBearer)) return res.status(401).json({ error: 'Unauthorized' });
       const body = req.body ?? {};
