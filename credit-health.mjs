@@ -239,7 +239,9 @@ export function createCreditHealthCatalog({ ttlMs = 60_000, staleMs = 300_000, m
       // Per-model window: rarely probed routes (free tier) must not go stale between sweeps.
       stale_after: now + (staleMsFor?.(result.model) ?? staleMs),
       resets_at: result.resets_at ?? null,
-      resets_at_ms: result.resets_at !== undefined && result.resets_at !== null ? result.resets_at * 1000 : null,
+      resets_at_ms: result.resets_at !== undefined && result.resets_at !== null
+        ? result.resets_at * 1000
+        : (Number.isSafeInteger(result.resets_in_seconds) && result.resets_in_seconds >= 0 && result.resets_in_seconds <= 8.64e12 ? now + result.resets_in_seconds * 1000 : null),
       resets_in_seconds: result.resets_in_seconds ?? null,
       last_upstream_error: result.last_upstream_error ?? null,
       plan_type: result.plan_type ?? null,

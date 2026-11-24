@@ -516,12 +516,26 @@ export function mountOrbs(app, {
 
   const limits = { price: { currency: 'USDC', amount: policy.priceUSDC, amount_atomic: policy.amountAtomic, basis: 'fixed_per_orb' }, models: policy.models, default_model: policy.models[0], max_ttl_s: policy.maxTtlS, max_model_steps: policy.maxCalls, max_queued: policy.maxQueued, task_chars: ORB_TASK_CHARS, network: 'none', files: false, rail: 'x402 exact, Circle Gateway (GatewayWalletBatched)' };
 
+  let orbdHealthy = null;
+  let orbdCheckedAt = null;
+  const checkHealth = async () => {
+    try {
+      const r = await orbdCall('GET', '/healthz', { token: ownerBearer });
+      orbdHealthy = r.status === 200;
+    } catch {
+      orbdHealthy = false;
+    }
+    orbdCheckedAt = Date.now();
+    return orbdHealthy;
+  };
+  const healthStatus = () => ({ healthy: orbdHealthy, checked_at: orbdCheckedAt });
+
   app.use(ORBS_INTERNAL_PATH, owner);
-  app.get(`${ORBS_PATH}/limits`, (_req, res) => res.set('Cache-Control', 'no-store').json(limits));
+  app.get(`${ORBS_PATH}/limits`, (_req, res) => res.set('Cache-Control', 'no-store').json({ ...limits, ...(orbdHealthy !== null ? { healthy: orbdHealthy } : {}) }));
   app.post(ORBS_PATH, express.json({ limit: '16kb', strict: true }), preflight, guard);
   app.get(`${ORBS_PATH}/:id`, tokenRoute('GET', ''));
   app.get(`${ORBS_PATH}/:id/result`, tokenRoute('GET', '/result'));
   app.delete(`${ORBS_PATH}/:id`, tokenRoute('DELETE', ''));
 
-  return { path: ORBS_PATH, internalPath: ORBS_INTERNAL_PATH, endpoint, policy, limits };
+  return { path: ORBS_PATH, internalPath: ORBS_INTERNAL_PATH, endpoint, policy, limits, checkHealth, healthStatus };
 }
