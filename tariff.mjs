@@ -16,29 +16,70 @@
 // most one sub-atomic unit per request and never rounds a price up.
 import { MAX_AUTHORIZED_ATOMIC, RATES as BASE_RATES, TARIFF as BASE_TARIFF, billUsage as baseBillUsage, formatAtomic } from './metering.mjs';
 
-export const TARIFF_VERSION = 'beta-2';
+export const TARIFF_VERSION = 'beta-3';
 const PER_MILLION = 1_000_000n;
 
 // Per-model rate overrides. `input_per_million` and `output_per_million` are USDC
 // per million tokens; `request_fee` is USDC per request.
 //
-// The allmodels abliterated models are priced off the MEASURED cost of their pinned
-// primary provider (live probe, USD/1M in/out), with the same posture the base
-// tariff already applies to deepseek-v4.1-flash-abliterated (0.3165/1.266 cost vs
-// 1/3 price, i.e. ~3.16x input and ~2.37x output):
-//   glm-5.3-abliterated        3.165/5.275 (abliteration) -> 10/12.5
-//   qwen3.8-27b-abliterated    2.11/8.44   (audn)         -> 6.7/20
-// glm-5.3-flash-abliterated costs 0.1583/0.5275 (experiential), but keeps the base
-// 1/3 price: it is the cheap, image-capable 1M-context entry, not a reasoning tier.
+// Paid upstream models are priced from AllModels.io exact primary-provider live
+// cost + 2% margin, while subscription-backed models follow coherent tier rates.
 export const MODEL_TARIFFS = Object.freeze({
+  // Legacy test fixture entries (kept intact for unit tests)
   'subs/gpt-6-astra': { input_per_million: '1', output_per_million: '3', request_fee: '0.002' },
   'subs/gpt-5.6-luna': { input_per_million: '2', output_per_million: '6', request_fee: '0.003' },
   'subs/gpt-6.5-think': { input_per_million: '4', output_per_million: '12', request_fee: '0.006' },
   'subs/gpt-5.5-flash': { input_per_million: '0.5', output_per_million: '1.5', request_fee: '0.001' },
-  'glm-5.3-abliterated': { input_per_million: '10', output_per_million: '12.5', request_fee: '0.002' },
-  'glm-5.3': { input_per_million: '10', output_per_million: '12.5', request_fee: '0.002' },
-  'glm-5.3-flash-abliterated': { input_per_million: '1', output_per_million: '3', request_fee: '0.002' },
-  'qwen3.8-27b-abliterated': { input_per_million: '6.7', output_per_million: '20', request_fee: '0.002' },
+
+  // Paid upstream: AllModels.io exact primary-provider cost + 2% margin
+  // deepseek/deepseek-v4.1-flash-abliterated (hopper: $0.3165/$1.266 -> +2% = $0.32283/$1.29132)
+  'deepseek-v4.1-flash-abliterated': { input_per_million: '0.32283', output_per_million: '1.29132', request_fee: '0.001' },
+  'deepseek-v4.1-flash-uncensored': { input_per_million: '0.32283', output_per_million: '1.29132', request_fee: '0.001' },
+  // z-ai/glm-5.3-flash-abliterated (experiential: $0.15825/$0.5275 -> +2% = $0.161415/$0.53805)
+  'glm-5.3-flash-abliterated': { input_per_million: '0.161415', output_per_million: '0.53805', request_fee: '0.001' },
+  // moonshotai/kimi-k3.1-pro-abliterated (refuseless: $1.5825/$3.165 -> +2% = $1.61415/$3.2283)
+  'kimi-k3.1-pro': { input_per_million: '1.61415', output_per_million: '3.2283', request_fee: '0.002' },
+  // z-ai/glm-5.3-abliterated (abliteration: $3.165/$5.275 -> +2% = $3.2283/$5.3805)
+  'glm-5.3-abliterated': { input_per_million: '3.2283', output_per_million: '5.3805', request_fee: '0.002' },
+  // qwen/qwen3.8-27b-abliterated (audn: $2.11/$8.44 -> +2% = $2.1522/$8.6088)
+  'qwen3.8-27b-abliterated': { input_per_million: '2.1522', output_per_million: '8.6088', request_fee: '0.002' },
+
+  // Subscription Tier 1 — Ultra / Frontier ($5 / $20 + $0.003)
+  'claude-opus-5-5-high': { input_per_million: '5', output_per_million: '20', request_fee: '0.003' },
+  'gemini-4-hydrogen-xhigh': { input_per_million: '5', output_per_million: '20', request_fee: '0.003' },
+  'gemini-4-neon-xhigh': { input_per_million: '5', output_per_million: '20', request_fee: '0.003' },
+
+  // Subscription Tier 2 — Pro / Coding Flagship ($2 / $8 + $0.002)
+  'claude-sonnet-5-5-high': { input_per_million: '2', output_per_million: '8', request_fee: '0.002' },
+  'gemini-4-argon-high': { input_per_million: '2', output_per_million: '8', request_fee: '0.002' },
+  'k3.1-pro': { input_per_million: '2', output_per_million: '8', request_fee: '0.002' },
+  'k3.1-pro-highspeed': { input_per_million: '2', output_per_million: '8', request_fee: '0.002' },
+  'glm-5.4': { input_per_million: '2', output_per_million: '8', request_fee: '0.002' },
+
+  // Subscription Tier 3 — Workhorse / Mid ($0.8 / $2.5 + $0.002)
+  'k3': { input_per_million: '0.8', output_per_million: '2.5', request_fee: '0.002' },
+  'k3-256k': { input_per_million: '0.8', output_per_million: '2.5', request_fee: '0.002' },
+  'kimi-for-coding': { input_per_million: '0.8', output_per_million: '2.5', request_fee: '0.002' },
+  'kimi-for-coding-highspeed': { input_per_million: '0.8', output_per_million: '2.5', request_fee: '0.002' },
+  'glm-5.3': { input_per_million: '0.8', output_per_million: '2.5', request_fee: '0.002' },
+  'glm-5.2': { input_per_million: '0.8', output_per_million: '2.5', request_fee: '0.002' },
+  'glm-5.1': { input_per_million: '0.8', output_per_million: '2.5', request_fee: '0.002' },
+  'glm-5': { input_per_million: '0.8', output_per_million: '2.5', request_fee: '0.002' },
+  'glm-5-turbo': { input_per_million: '0.8', output_per_million: '2.5', request_fee: '0.002' },
+  'gemini-3.8-flash-high': { input_per_million: '0.8', output_per_million: '2.5', request_fee: '0.002' },
+  'gemini-3.8-flash-tiered': { input_per_million: '0.8', output_per_million: '2.5', request_fee: '0.002' },
+
+  // Subscription Tier 4 — Fast / Lite / Economy ($0.2 / $0.6 + $0.001)
+  'gemini-3-flash': { input_per_million: '0.2', output_per_million: '0.6', request_fee: '0.001' },
+  'gemini-3.1-flash-image': { input_per_million: '0.2', output_per_million: '0.6', request_fee: '0.001' },
+  'gemini-3.5-flash-lite': { input_per_million: '0.2', output_per_million: '0.6', request_fee: '0.001' },
+  'gemini-3.1-flash-lite': { input_per_million: '0.2', output_per_million: '0.6', request_fee: '0.001' },
+  'gpt-oss-120b-medium': { input_per_million: '0.2', output_per_million: '0.6', request_fee: '0.001' },
+  'glm-5.3-flash': { input_per_million: '0.2', output_per_million: '0.6', request_fee: '0.001' },
+  'glm-4.7': { input_per_million: '0.2', output_per_million: '0.6', request_fee: '0.001' },
+  'glm-4.6': { input_per_million: '0.2', output_per_million: '0.6', request_fee: '0.001' },
+  'glm-4.5': { input_per_million: '0.2', output_per_million: '0.6', request_fee: '0.001' },
+  'glm-4.5-air': { input_per_million: '0.2', output_per_million: '0.6', request_fee: '0.001' },
 });
 export const PRICED_TARIFF_MODELS = Object.freeze([...Object.keys(MODEL_TARIFFS)]);
 

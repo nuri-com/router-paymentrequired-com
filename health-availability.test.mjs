@@ -5,6 +5,7 @@ import express from 'express';
 import { once } from 'node:events';
 import { createApp } from './server.mjs';
 import { classifyProbe, createCreditHealthCatalog, probeModel } from './credit-health.mjs';
+import { billUsageForModel } from './tariff.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
@@ -145,7 +146,7 @@ test('Kimi Coding routes paid, token, expert, health and public tests without ch
     assert.equal(result.status, 402, 'the answer remains withheld for the existing x402 flow');
     assert.ok(!JSON.stringify(result.body).includes('choices'));
     const row = h.core.db.prepare('SELECT atomic, usage FROM postpriced_invoices WHERE model=?').get(model);
-    assert.equal(row.atomic, '2013', 'actual 10 input + 1 output tokens plus the unchanged request fee');
+    assert.equal(row.atomic, String(billUsageForModel(model, { input_tokens: 10, output_tokens: 1 })));
     assert.deepEqual(JSON.parse(row.usage), { input_tokens: 10, output_tokens: 1 });
     assert.equal(h.state.kimiCalls.at(-1).stream, false);
     assert.equal(h.state.kimiCalls.at(-1).reasoning_effort, 'low');

@@ -295,6 +295,12 @@ test('the catalog constructor rejects an inconsistent TTL configuration', () => 
 // ---------------------------------------------------------------------------
 
 // null disables the internal surface; the default enables it with the fixture bearer.
+const LOOPBACK_TARIFF_MODELS = [
+  'subs/gpt-6-astra', 'subs/gpt-5.6-luna', 'subs/gpt-6.5-think', 'subs/gpt-5.5-flash',
+  'glm-5.3-abliterated', 'glm-5.3-flash-abliterated', 'qwen3.8-27b-abliterated',
+  'deepseek-v4.1-flash-abliterated', 'kimi-k3.1-pro',
+];
+
 async function harness(t, { internalBearer = BEARER } = {}) {
   const bearer = internalBearer === null ? null : internalBearer;
   const counters = { verify: 0, settle: 0, inference: 0 };
@@ -322,7 +328,7 @@ async function harness(t, { internalBearer = BEARER } = {}) {
   };
   const core = await createApp({
     paymentMode: 'exact-after-answer', network: 'eip155:8453', sellerAddress: seller, endpoint: 'https://probe.invalid/v1/chat/completions',
-    upstreamKey: 'fixture-upstream-key', upstreamUrl: upstreamHost.url, dbPath: ':memory:', modelIds: PRICED_TARIFF_MODELS, facilitator, internalBearer: bearer,
+    upstreamKey: 'fixture-upstream-key', upstreamUrl: upstreamHost.url, dbPath: ':memory:', modelIds: LOOPBACK_TARIFF_MODELS, facilitator, internalBearer: bearer,
   });
   const gate = await new Promise(resolve => {
     const server = core.app.listen(0, '127.0.0.1', () => resolve({ server, url: `http://127.0.0.1:${server.address().port}` }));
@@ -351,10 +357,10 @@ test('the internal health endpoint requires the internal bearer and never return
   assert.equal(body.surface, 'internal-bearer');
   assert.equal(body.payment_required, false);
   assert.equal(body.upstream, `127.0.0.1:${new URL(h.upstream.url).port}/v1/chat/completions`);
-  assert.deepEqual(body.models.map(m => m.model), PRICED_TARIFF_MODELS);
-  assert.deepEqual(body.models.map(m => m.status), PRICED_TARIFF_MODELS.map(() => NEVER_PROBED));
+  assert.deepEqual(body.models.map(m => m.model), LOOPBACK_TARIFF_MODELS);
+  assert.deepEqual(body.models.map(m => m.status), LOOPBACK_TARIFF_MODELS.map(() => NEVER_PROBED));
   assert.equal(body.models.every(m => m.cost === PROBE_COST), true);
-  assert.equal(body.summary.counts.unknown, PRICED_TARIFF_MODELS.length);
+  assert.equal(body.summary.counts.unknown, LOOPBACK_TARIFF_MODELS.length);
   assert.equal(h.counters.inference, 0, 'listing health never calls the upstream');
 });
 
@@ -363,11 +369,11 @@ test('probe=1 probes the models over loopback and reports the healthy state', as
   const res = await fetch(`${h.url}${HEALTH_PATH}?probe=1`, { headers: { Authorization: `Bearer ${BEARER}` } });
   assert.equal(res.status, 200);
   const body = await res.json();
-  assert.deepEqual(body.probed.map(p => p.model), PRICED_TARIFF_MODELS);
-  assert.deepEqual(body.probed.map(p => p.status), PRICED_TARIFF_MODELS.map(() => PROBE_STATUSES.healthy));
-  assert.deepEqual(body.summary.counts, { ok: PRICED_TARIFF_MODELS.length, warn: 0, down: 0, unknown: 0 });
+  assert.deepEqual(body.probed.map(p => p.model), LOOPBACK_TARIFF_MODELS);
+  assert.deepEqual(body.probed.map(p => p.status), LOOPBACK_TARIFF_MODELS.map(() => PROBE_STATUSES.healthy));
+  assert.deepEqual(body.summary.counts, { ok: LOOPBACK_TARIFF_MODELS.length, warn: 0, down: 0, unknown: 0 });
   assert.equal(body.models.every(m => m.status === PROBE_STATUSES.healthy && m.expired === false), true);
-  assert.equal(h.counters.inference, PRICED_TARIFF_MODELS.length, 'one max_tokens:1 probe per model');
+  assert.equal(h.counters.inference, LOOPBACK_TARIFF_MODELS.length, 'one max_tokens:1 probe per model');
   // The probe never journaled or settled anything; the payment tables are untouched.
   assert.equal(h.counters.verify, 0);
   assert.equal(h.counters.settle, 0);
@@ -381,8 +387,8 @@ test('probe=1 reflects the exact CGI quota signals: usage_limit_reached and mode
   h.state.payload = { error: { type: 'usage_limit_reached', plan_type: 'pro', resets_at: RESETS_AT, resets_in_seconds: 3600 } };
   const res = await fetch(`${h.url}${HEALTH_PATH}?probe=1`, { headers: { Authorization: `Bearer ${BEARER}` } });
   const body = await res.json();
-  assert.deepEqual(body.probed.map(p => p.status), PRICED_TARIFF_MODELS.map(() => PROBE_STATUSES.quota_subscription));
-  assert.deepEqual(body.summary.counts, { ok: 0, warn: PRICED_TARIFF_MODELS.length, down: 0, unknown: 0 });
+  assert.deepEqual(body.probed.map(p => p.status), LOOPBACK_TARIFF_MODELS.map(() => PROBE_STATUSES.quota_subscription));
+  assert.deepEqual(body.summary.counts, { ok: 0, warn: LOOPBACK_TARIFF_MODELS.length, down: 0, unknown: 0 });
   const first = body.models[0];
   assert.equal(first.resets_at, RESETS_AT);
   assert.equal(first.resets_at_ms, RESETS_AT * 1000);
@@ -393,22 +399,22 @@ test('probe=1 reflects the exact CGI quota signals: usage_limit_reached and mode
   h.state.payload = { error: { code: 'model_cooldown', last_upstream_error: 'usage_limit_reached: plan pro' } };
   // The previous probe is still TTL-fresh, so a plain probe=1 would be deduped.
   const cooldown = await (await fetch(`${h.url}${HEALTH_PATH}?probe=1&force=1`, { headers: { Authorization: `Bearer ${BEARER}` } })).json();
-  assert.deepEqual(cooldown.probed.map(p => p.status), PRICED_TARIFF_MODELS.map(() => PROBE_STATUSES.quota_cooldown));
+  assert.deepEqual(cooldown.probed.map(p => p.status), LOOPBACK_TARIFF_MODELS.map(() => PROBE_STATUSES.quota_cooldown));
   assert.equal(cooldown.models[0].last_upstream_error, 'usage_limit_reached: plan pro');
 
   h.state.status = 402;
   // The cooldown probe above is still TTL-fresh, so the 402 must be forced through.
   const down = await (await fetch(`${h.url}${HEALTH_PATH}?probe=1&force=1`, { headers: { Authorization: `Bearer ${BEARER}` } })).json();
-  assert.deepEqual(down.probed.map(p => p.status), PRICED_TARIFF_MODELS.map(() => PROBE_STATUSES.payment_required));
-  assert.equal(down.summary.counts.down, PRICED_TARIFF_MODELS.length);
+  assert.deepEqual(down.probed.map(p => p.status), LOOPBACK_TARIFF_MODELS.map(() => PROBE_STATUSES.payment_required));
+  assert.equal(down.summary.counts.down, LOOPBACK_TARIFF_MODELS.length);
 });
 
 test('probe=1 for one model probes only that model and rejects an unknown one', async t => {
   const h = await harness(t);
-  const res = await fetch(`${h.url}${HEALTH_PATH}?probe=1&model=${PRICED_TARIFF_MODELS[1]}`, { headers: { Authorization: `Bearer ${BEARER}` } });
+  const res = await fetch(`${h.url}${HEALTH_PATH}?probe=1&model=${LOOPBACK_TARIFF_MODELS[1]}`, { headers: { Authorization: `Bearer ${BEARER}` } });
   assert.equal(res.status, 200);
   const body = await res.json();
-  assert.deepEqual(body.models.map(m => m.model), [PRICED_TARIFF_MODELS[1]]);
+  assert.deepEqual(body.models.map(m => m.model), [LOOPBACK_TARIFF_MODELS[1]]);
   assert.equal(h.counters.inference, 1);
   assert.equal((await fetch(`${h.url}${HEALTH_PATH}?model=unknown-model`, { headers: { Authorization: `Bearer ${BEARER}` } })).status, 404);
   assert.equal(h.counters.inference, 1);
@@ -454,24 +460,32 @@ test('ratesForModel returns the base rates for an unmapped model and the mapped 
   assert.equal(flash.feeAtomic, 1_000n);
 });
 
-test('the allmodels abliterated models carry their own cost-derived rates and the shared request fee', () => {
-  // Each rate is the measured primary-provider cost times the base tariff's own
-  // markup posture, so the map never sells below cost by accident.
+test('the allmodels paid-upstream models carry exact primary-provider cost + 2% margin rates', () => {
   const glm = ratesForModel('glm-5.3-abliterated');
-  assert.equal(glm.inputAtomicPerMillion, 10_000_000n, '3.165 USDC/M cost x ~3.16 markup');
-  assert.equal(glm.outputAtomicPerMillion, 12_500_000n, '5.275 USDC/M cost x ~2.37 markup');
-  assert.equal(glm.feeAtomic, 2_000n, 'the request fee stays the shared 0.002');
+  assert.equal(glm.inputAtomicPerMillion, 3_228_300n, '3.165 USDC/M cost + 2% margin');
+  assert.equal(glm.outputAtomicPerMillion, 5_380_500n, '5.275 USDC/M cost + 2% margin');
+  assert.equal(glm.feeAtomic, 2_000n, 'the request fee stays 0.002');
   const qwen = ratesForModel('qwen3.8-27b-abliterated');
-  assert.equal(qwen.inputAtomicPerMillion, 6_700_000n, '2.11 USDC/M cost x ~3.16 markup');
-  assert.equal(qwen.outputAtomicPerMillion, 20_000_000n, '8.44 USDC/M cost x ~2.37 markup');
+  assert.equal(qwen.inputAtomicPerMillion, 2_152_200n, '2.11 USDC/M cost + 2% margin');
+  assert.equal(qwen.outputAtomicPerMillion, 8_608_800n, '8.44 USDC/M cost + 2% margin');
   assert.equal(qwen.feeAtomic, 2_000n);
   const flash = ratesForModel('glm-5.3-flash-abliterated');
-  assert.equal(flash.inputAtomicPerMillion, 1_000_000n, 'the cheap image tier stays on the base input rate');
-  assert.equal(flash.outputAtomicPerMillion, 3_000_000n, 'and on the base output rate');
-  assert.equal(flash.feeAtomic, 2_000n);
-  assert.equal(usesBaseTariff('glm-5.3-flash-abliterated'), true);
+  assert.equal(flash.inputAtomicPerMillion, 161_415n, '0.15825 USDC/M cost + 2% margin');
+  assert.equal(flash.outputAtomicPerMillion, 538_050n, '0.5275 USDC/M cost + 2% margin');
+  assert.equal(flash.feeAtomic, 1_000n);
+  const deepseek = ratesForModel('deepseek-v4.1-flash-abliterated');
+  assert.equal(deepseek.inputAtomicPerMillion, 322_830n, '0.3165 USDC/M cost + 2% margin');
+  assert.equal(deepseek.outputAtomicPerMillion, 1_291_320n, '1.266 USDC/M cost + 2% margin');
+  assert.equal(deepseek.feeAtomic, 1_000n);
+  const kimi = ratesForModel('kimi-k3.1-pro');
+  assert.equal(kimi.inputAtomicPerMillion, 1_614_150n, '1.5825 USDC/M cost + 2% margin');
+  assert.equal(kimi.outputAtomicPerMillion, 3_228_300n, '3.165 USDC/M cost + 2% margin');
+  assert.equal(kimi.feeAtomic, 2_000n);
+  assert.equal(usesBaseTariff('glm-5.3-flash-abliterated'), false);
   assert.equal(usesBaseTariff('glm-5.3-abliterated'), false);
   assert.equal(usesBaseTariff('qwen3.8-27b-abliterated'), false);
+  assert.equal(usesBaseTariff('deepseek-v4.1-flash-abliterated'), false);
+  assert.equal(usesBaseTariff('kimi-k3.1-pro'), false);
 });
 
 test('billUsageForModel prices with the model rates and stays inside the shared ceiling', () => {
@@ -479,9 +493,11 @@ test('billUsageForModel prices with the model rates and stays inside the shared 
   assert.equal(formatAtomic(billUsageForModel('subs/gpt-5.6-luna', { input_tokens: 10, output_tokens: 20 })), '0.00314', '2/M input + 6/M output + 0.003 fee = 3000 + 20 + 120 atomic');
   assert.equal(billUsageForModel('subs/gpt-5.5-flash', { input_tokens: 10, output_tokens: 20 }), 1_035n, '0.5 USDC/M input + 1.5 USDC/M output truncate to atomic, never rounding up');
   assert.equal(billUsageForModel('subs/gpt-6.5-think', { input_tokens: 1000, output_tokens: 1000 }), 22_000n, '4/M input + 12/M output + 0.006 fee = 6000 + 4000 + 12000 atomic');
-  assert.equal(formatAtomic(billUsageForModel('glm-5.3-abliterated', { input_tokens: 10, output_tokens: 20 })), '0.00235', '10/M input + 12.5/M output + 0.002 fee = 100 + 250 + 2000 atomic');
-  assert.equal(billUsageForModel('glm-5.3-flash-abliterated', { input_tokens: 10, output_tokens: 20 }), 2_070n, 'the base-priced abliterated model bills like the base tariff');
-  assert.equal(formatAtomic(billUsageForModel('qwen3.8-27b-abliterated', { input_tokens: 10, output_tokens: 20 })), '0.002467', '6.7/M input + 20/M output truncate to 67 + 400 atomic, plus the fee');
+  assert.equal(formatAtomic(billUsageForModel('glm-5.3-abliterated', { input_tokens: 10, output_tokens: 20 })), '0.002139');
+  assert.equal(formatAtomic(billUsageForModel('glm-5.3-flash-abliterated', { input_tokens: 10, output_tokens: 20 })), '0.001011');
+  assert.equal(formatAtomic(billUsageForModel('qwen3.8-27b-abliterated', { input_tokens: 10, output_tokens: 20 })), '0.002193');
+  assert.equal(formatAtomic(billUsageForModel('deepseek-v4.1-flash-abliterated', { input_tokens: 10, output_tokens: 20 })), '0.001028');
+  assert.equal(formatAtomic(billUsageForModel('kimi-k3.1-pro', { input_tokens: 10, output_tokens: 20 })), '0.00208');
   for (const model of PRICED_TARIFF_MODELS) {
     assert.ok(billUsageForModel(model, { input_tokens: 10, output_tokens: 20 }) < BigInt(MAX_AUTHORIZED_ATOMIC), 'every model stays under the shared ceiling');
   }
@@ -498,6 +514,10 @@ test('tariffForModel exposes the public metadata and keeps one ceiling for all m
   assert.deepEqual(tariffForModel('subs/gpt-6-astra'), { currency: 'USDC', version: TARIFF_VERSION, input_per_million: '1', output_per_million: '3', request_fee: '0.002', max_authorized_usdc: '1' });
   assert.equal(usesBaseTariff('subs/gpt-6-astra'), true);
   assert.equal(usesBaseTariff('subs/gpt-5.6-luna'), false);
+  assert.equal(usesBaseTariff('claude-opus-5-5-high'), false);
+  assert.equal(usesBaseTariff('claude-sonnet-5-5-high'), false);
+  assert.equal(usesBaseTariff('glm-5.3'), false);
+  assert.equal(usesBaseTariff('gemini-3-flash'), false);
   assert.equal(usesBaseTariff('unmapped-model'), true);
 });
 
@@ -517,16 +537,16 @@ test('modelTariffMap lists one entry per model with rates and a sample bill', ()
 
 test('the app catalog exposes the per-model tariff map alongside the shared ceiling', async t => {
   const h = await harness(t);
-  await h.core.health.probeAll(PRICED_TARIFF_MODELS, { upstreamUrl: h.upstream.url, upstreamKey: 'fixture-key' });
+  await h.core.health.probeAll(LOOPBACK_TARIFF_MODELS, { upstreamUrl: h.upstream.url, upstreamKey: 'fixture-key' });
   const catalog = await (await fetch(`${h.url}/v1/models`)).json();
-  assert.deepEqual(catalog.tariffs.map(e => e.model), PRICED_TARIFF_MODELS);
-  assert.equal(catalog.tariffs.length, PRICED_TARIFF_MODELS.length);
+  assert.deepEqual(catalog.tariffs.map(e => e.model), LOOPBACK_TARIFF_MODELS);
+  assert.equal(catalog.tariffs.length, LOOPBACK_TARIFF_MODELS.length);
   assert.equal(catalog.data[0].payment.pricing.version, TARIFF_VERSION);
-  assert.equal(catalog.data[1].payment.pricing.input_per_million, MODEL_TARIFFS[PRICED_TARIFF_MODELS[1]].input_per_million);
-  assert.equal(catalog.data[0].payment.priceUSDC, MODEL_TARIFFS[PRICED_TARIFF_MODELS[0]].request_fee);
+  assert.equal(catalog.data[1].payment.pricing.input_per_million, MODEL_TARIFFS[LOOPBACK_TARIFF_MODELS[1]].input_per_million);
+  assert.equal(catalog.data[0].payment.priceUSDC, MODEL_TARIFFS[LOOPBACK_TARIFF_MODELS[0]].request_fee);
   assert.equal(catalog.pricing.version, TARIFF.version, 'the deployment-wide base tariff is still published');
   assert.deepEqual(catalog.tariffs.every(e => e.ceiling_usdc === TARIFF.max_authorized_usdc), true);
-  const estimate = h.core.estimateQuote(PRICED_TARIFF_MODELS[1]);
-  assert.equal(estimate.pricing.input_per_million, MODEL_TARIFFS[PRICED_TARIFF_MODELS[1]].input_per_million);
+  const estimate = h.core.estimateQuote(LOOPBACK_TARIFF_MODELS[1]);
+  assert.equal(estimate.pricing.input_per_million, MODEL_TARIFFS[LOOPBACK_TARIFF_MODELS[1]].input_per_million);
   assert.equal(estimate.max_cost_usdc, TARIFF.max_authorized_usdc);
 });

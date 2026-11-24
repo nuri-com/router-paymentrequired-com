@@ -139,9 +139,9 @@ test('catalog advertises exact-after-answer billing on Base with the shared tari
   assert.equal(payment.restrictedPayer, false);
   assert.equal(payment.priceUSDC, TARIFF.request_fee);
   // The deployment-wide base tariff is still published unchanged, while each model
-  // now carries its own tariff map entry (beta-2) with the same ceiling.
+  // now carries its own tariff map entry (beta-3) with the same ceiling.
   assert.deepEqual(catalog.pricing, TARIFF);
-  assert.equal(payment.pricing.version, 'beta-2');
+  assert.equal(payment.pricing.version, 'beta-3');
   assert.equal(payment.pricing.max_authorized_usdc, TARIFF.max_authorized_usdc);
   assert.equal(payment.pricing.input_per_million, TARIFF.input_per_million, 'the base-priced model keeps its rates');
   assert.deepEqual(catalog.data.map(m => m.id), MODEL_IDS);
@@ -166,15 +166,15 @@ test('the catalog publishes the allmodels abliterated models with exact context,
   }
   assert.deepEqual(catalog.tariffs.filter(e => ABLITERATED_MODELS.includes(e.model)).map(e => e.model), ABLITERATED_MODELS);
   const glm = catalog.tariffs.find(e => e.model === 'glm-5.3-abliterated');
-  assert.equal(glm.rates.input_atomic_per_million, '10000000');
-  assert.equal(glm.rates.output_atomic_per_million, '12500000');
-  assert.equal(glm.sample_10i_20o_usdc, '0.00235');
+  assert.equal(glm.rates.input_atomic_per_million, '3228300');
+  assert.equal(glm.rates.output_atomic_per_million, '5380500');
+  assert.equal(glm.sample_10i_20o_usdc, '0.002139');
   assert.equal(catalog.data[0].payment.pricing.input_per_million, TARIFF.input_per_million, 'the base-priced model keeps the base tariff');
-  assert.equal(h.core.estimateQuote('qwen3.8-27b-abliterated').pricing.input_per_million, '6.7');
+  assert.equal(h.core.estimateQuote('qwen3.8-27b-abliterated').pricing.input_per_million, '2.1522');
   assert.equal(h.core.estimateQuote('qwen3.8-27b-abliterated').max_cost_usdc, TARIFF.max_authorized_usdc);
   const { res, quote } = await h.unpaid('qwen3.8-27b-abliterated');
   assert.equal(res.status, 402);
-  assert.equal(quote.accepts[0].amount, '2467', '10 input + 20 output at 6.7/20 per million plus the 0.002 fee');
+  assert.equal(quote.accepts[0].amount, '2193', '10 input + 20 output at 2.1522/8.6088 per million plus the 0.002 fee');
   assert.equal(quote.accepts[0].amount, String(billUsageForModel('qwen3.8-27b-abliterated', { input_tokens: 10, output_tokens: 20 })));
   assert.equal(quote.model, 'qwen3.8-27b-abliterated');
   assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 1 });
