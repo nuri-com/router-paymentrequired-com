@@ -68,7 +68,7 @@ const MODEL_CONTEXT = {
   'claude-opus-5-5-high': 1048576, 'claude-sonnet-5-5-high': 1048576, 'gpt-oss-120b-medium': 131072,
   'muse-wonder-1.0': 1048576, 'muse-wonder-1.0-contributor': 1048576,
   // Z.ai Coding Plan subscription models + AllModels fallbacks.
-  'glm-5.4': 1048576, 'glm-5.3': 1048576, 'glm-5.3-flash': 1048576, 'glm-5.3-flashx': 1048576,
+  'glm-5.4': 1048576, 'glm-5.3': 1048576, 'glm-5.3-flash': 1048576,
   'glm-5.2': 1048576, 'glm-5.1': 1048576, 'glm-5-turbo': 1048576, 'glm-5': 1048576,
   'glm-4.7': 1048576, 'glm-4.6': 1048576, 'glm-4.5': 1048576, 'glm-4.5-air': 1048576,
   'deepseek-v4.1-flash-abliterated': 1048576, 'deepseek-v4.1-flash-uncensored': 1048576,
@@ -78,7 +78,7 @@ const MODEL_CONTEXT = {
 };
 const AUTO_MODEL = 'auto';
 const ZAI_MODELS = new Set([
-  'glm-5.4', 'glm-5.3-flash', 'glm-5.3-flashx', 'glm-5.2', 'glm-5.1',
+  'glm-5.4', 'glm-5.3-flash', 'glm-5.2', 'glm-5.1',
   'glm-5-turbo', 'glm-5', 'glm-4.7', 'glm-4.6', 'glm-4.5', 'glm-4.5-air',
 ]);
 const RETRYABLE_UPSTREAM_STATUSES = new Set([429, 500, 502, 503, 504]);

@@ -1,6 +1,6 @@
 ## 2026-11-24 — Z.ai Coding Plan (`glm-5.4` family), `auto` tier routing & quota failover, `Resets in` ISO parsing — eminmahrt
 
-- Wired Z.ai Coding Plan (`https://api.z.ai/api/coding/paas/v4`) into server CPA (`glm-5.4`, `glm-5.3`, `glm-5.3-flash`, `glm-5.3-flashx`, `glm-5.2`, `glm-5.1`, `glm-5-turbo`, `glm-5`, `glm-4.7`, `glm-4.6`, `glm-4.5`, `glm-4.5-air`) and added sequential Z.ai probing so per-key concurrency never triggers false 429s; added `zai` bucket to `/v1/internal/quota` and `router-auth zai-key`.
+- Wired Z.ai Coding Plan (`https://api.z.ai/api/coding/paas/v4`) into server CPA (`glm-5.4`, `glm-5.3`, `glm-5.3-flash`, `glm-5.2`, `glm-5.1`, `glm-5-turbo`, `glm-5`, `glm-4.7`, `glm-4.6`, `glm-4.5`, `glm-4.5-air`; dropped `glm-5.3-flashx` which returned plan code `1311`) and added sequential Z.ai probing so per-key concurrency never triggers false 429s; added `zai` bucket to `/v1/internal/quota` and `router-auth zai-key`.
 - Added virtual `auto` model + `autoTierOrder` + `fallbackOnQuota: true` across `/v1/internal/chat/completions`, `prepaid-streaming.mjs`, and `executePaid`: requests select the highest healthy tier and automatically downgrade on cooldown or live `429`/`5xx` (while respecting tariff caps on public paid routes and `X-No-Fallback: 1`), exposing `X-Router-Model` and `X-Router-Fallback-From`.
 - Fixed `Resets in XhYmZs` / `reset after XhYmZs` cooldown parsing in `credit-health.mjs` so Google Antigravity cooldowns populate exact ISO `reset_at` / `resets_at_ms`; raised `server.requestTimeout` to `620s` for long reasoning streams.
 

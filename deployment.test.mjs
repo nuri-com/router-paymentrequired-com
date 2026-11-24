@@ -7,7 +7,7 @@ import { MAX_AUTHORIZED_ATOMIC } from './metering.mjs';
 test('the live deployment catalog starts, excludes direct Codex/Claude and OpenRouter models, and matches its billing ceiling', () => {
   const config = JSON.parse(readFileSync(new URL('./deployment-direct.json', import.meta.url), 'utf8'));
   assert.deepEqual(normalizeModelIds(config.modelIds), config.modelIds);
-  assert.equal(config.modelIds.length, 37, 'auto + 12 Antigravity + 11 Z.ai + 7 allmodels/open-weights + 6 Kimi models are configured');
+  assert.equal(config.modelIds.length, 36, 'auto + 12 Antigravity + 10 Z.ai + 7 allmodels/open-weights + 6 Kimi models are configured');
   assert.ok(config.modelIds.includes('auto') && config.fallbackOnQuota === true, 'tiered auto-fallback is enabled');
   assert.ok(config.modelIds.includes('glm-5.4') && config.modelIds.includes('glm-5.3-flash'), 'Z.ai Coding Plan GLM 5.4 family is configured');
   assert.equal(config.autoTierOrder[0], 'gemini-4-hydrogen-xhigh');
