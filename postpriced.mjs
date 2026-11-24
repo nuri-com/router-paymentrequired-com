@@ -892,11 +892,16 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
       warming = true;
       try {
         const due = probableModels.filter(model => probeDue(model));
-        await health.probeAll(due.filter(model => !ZAI_MODELS.has(model)), probeCtx);
-        // Probe Z.ai sequentially so its per-key concurrency limit never triggers false 429s.
-        for (const zModel of due.filter(model => ZAI_MODELS.has(model))) {
-          await health.probe(zModel, probeCtx);
-        }
+        await Promise.all([
+          health.probeAll(due.filter(model => !ZAI_MODELS.has(model)), probeCtx),
+          // Probe Z.ai sequentially alongside non-Z.ai probes so its per-key concurrency
+          // limit never triggers false 429s and never waits behind slow AllModels timeouts.
+          (async () => {
+            for (const zModel of due.filter(model => ZAI_MODELS.has(model))) {
+              await health.probe(zModel, probeCtx);
+            }
+          })(),
+        ]);
       } catch {} finally { warming = false; }
     };
     warmCredits();

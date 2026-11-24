@@ -106,10 +106,25 @@ export function classifyProbe({ httpStatus, payload }) {
     return { status: PROBE_STATUSES.healthy, severity: SEVERITY.healthy, detail: 'upstream answered the probe (reasoning consumed the probe budget)' };
   }
   if (status === 429) {
+    const rawErr = typeof error?.last_upstream_error === 'string' ? error.last_upstream_error : null;
+    let resetsAt = epochSeconds(error?.resets_at);
+    let resetsIn = epochSeconds(error?.resets_in_seconds);
+    const hintText = [error?.reset_at, error?.reset_time, error?.quotaResetTimeStamp, error?.message, rawErr].filter(v => typeof v === 'string').join(' ');
+    if (resetsAt === null) {
+      const isoMatch = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})/.exec(hintText);
+      if (isoMatch) {
+        const parsed = Date.parse(isoMatch[0]);
+        if (Number.isFinite(parsed) && parsed > 0) resetsAt = Math.floor(parsed / 1000);
+      }
+    }
+    if (resetsAt === null && resetsIn === null && hintText) {
+      const rem = /(?:remaining=|resets?\s+(?:in|after)\s+)(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?/i.exec(hintText);
+      if (rem && (rem[1] || rem[2] || rem[3])) {
+        resetsIn = Number(rem[1] || 0) * 3600 + Number(rem[2] || 0) * 60 + Number(rem[3] || 0);
+      }
+    }
     if (error?.type === 'usage_limit_reached') {
       // (a) The subscription quota, with the exact moment it resets.
-      const resetsAt = epochSeconds(error.resets_at);
-      const resetsIn = epochSeconds(error.resets_in_seconds);
       return {
         status: PROBE_STATUSES.quota_subscription, severity: SEVERITY.quota_subscription,
         detail: `subscription quota reached${error.plan_type ? ` (plan ${error.plan_type})` : ''}`,
@@ -118,24 +133,7 @@ export function classifyProbe({ httpStatus, payload }) {
       };
     }
     if (error?.code === 'model_cooldown') {
-      // (b) Every credential backing this model is cooling down; extract any reset timestamp if published.
-      const rawErr = typeof error.last_upstream_error === 'string' ? error.last_upstream_error : null;
-      let resetsAt = epochSeconds(error.resets_at);
-      let resetsIn = epochSeconds(error.resets_in_seconds);
-      const isoSource = [error.reset_at, error.reset_time, error.quotaResetTimeStamp, rawErr].filter(v => typeof v === 'string').join(' ');
-      if (resetsAt === null) {
-        const isoMatch = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})/.exec(isoSource);
-        if (isoMatch) {
-          const parsed = Date.parse(isoMatch[0]);
-          if (Number.isFinite(parsed) && parsed > 0) resetsAt = Math.floor(parsed / 1000);
-        }
-      }
-      if (resetsAt === null && resetsIn === null && rawErr) {
-        const rem = /(?:remaining=|resets?\s+(?:in|after)\s+)(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?/i.exec(rawErr);
-        if (rem && (rem[1] || rem[2] || rem[3])) {
-          resetsIn = Number(rem[1] || 0) * 3600 + Number(rem[2] || 0) * 60 + Number(rem[3] || 0);
-        }
-      }
+      // (b) Every credential backing this model is cooling down.
       return {
         status: PROBE_STATUSES.quota_cooldown, severity: SEVERITY.quota_cooldown,
         detail: 'all credentials for this model are in cooldown',
@@ -144,7 +142,12 @@ export function classifyProbe({ httpStatus, payload }) {
         last_upstream_error: rawErr,
       };
     }
-    return { status: PROBE_STATUSES.quota_unknown, severity: SEVERITY.quota_unknown, detail: error?.message || 'rate limited' };
+    return {
+      status: PROBE_STATUSES.quota_unknown, severity: SEVERITY.quota_unknown,
+      detail: error?.message || 'rate limited',
+      ...(resetsAt !== null ? { resets_at: resetsAt } : {}),
+      ...(resetsIn !== null ? { resets_in_seconds: resetsIn } : {}),
+    };
   }
   if (status === 402) return { status: PROBE_STATUSES.payment_required, severity: SEVERITY.payment_required, detail: error?.message || 'upstream demands payment' };
   if (status === 403) return { status: PROBE_STATUSES.forbidden, severity: SEVERITY.forbidden, detail: error?.message || 'credential refused' };
