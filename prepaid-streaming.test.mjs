@@ -111,3 +111,36 @@ test('prepaid credits clamp max_tokens to model cap, honor max_completion_tokens
   assert.equal((await s2.json()).choices[0].message.content, 'json-ok');
   assert.ok(Number(s2.headers.get('x-credit-charged-usdc')) > 0);
 });
+
+test('prepaid streaming falls back on live 429 and bills the served model', async t => {
+  const db = new DatabaseSync(':memory:');
+  const app = express(); app.use(express.json());
+  const facilitator = { verify: async () => ({ isValid: true, payer: seller }), settle: async () => ({ success: true, network: 'eip155:8453', transaction: '0xabc', payer: seller }) };
+  const calls = [];
+  mountPrepaidStreaming({
+    app, db, facilitator, sellerAddress: seller, endpoint, endpoints: [endpoint],
+    modelIds: ['auto', 'tier-1', 'tier-2'],
+    routeForModel: id => ({ upstreamUrl: 'http://upstream.test/v1/chat/completions', upstreamKey: 'secret', model: id === 'auto' ? 'tier-1' : id }),
+    resolveCandidates: () => ['tier-1', 'tier-2'],
+    shapeBody: body => body,
+  });
+  const server = app.listen(0, '127.0.0.1'); await new Promise(r => server.once('listening', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (url, opts) => {
+    if (!String(url).startsWith('http://upstream.test/')) return origFetch(url, opts);
+    const b = JSON.parse(opts.body);
+    calls.push(b.model);
+    if (b.model === 'tier-1') return Promise.resolve(new Response('{"error":{"code":429}}', { status: 429 }));
+    return Promise.resolve(new Response('data: {"choices":[{"delta":{"content":"fallback-ok"}}]}\n\ndata: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5}}\n\ndata: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } }));
+  };
+  t.after(async () => { globalThis.fetch = origFetch; await new Promise(r => server.close(r)); db.close(); });
+  credit(db);
+  const res = await fetch(`${base}/v1/chat/completions`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` }, body: JSON.stringify({ model: 'auto', messages: [{ role: 'user', content: 'hi' }], stream: true }) });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('x-router-model'), 'tier-2');
+  const txt = await res.text();
+  assert.match(txt, /fallback-ok/);
+  assert.match(txt, /"model":"tier-2"/);
+  assert.deepEqual(calls, ['tier-1', 'tier-2']);
+});

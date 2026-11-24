@@ -18,7 +18,7 @@ const secretFor = (scheme, token, preimage = '') => sha256(`${scheme}:${token}:$
 const balance = row => ({ credit_id: row.id, balance_atomic: row.balance_atomic, balance_usdc: formatAtomic(row.balance_atomic) });
 
 /** Mount prepaid inference before the legacy post-priced route. */
-export function mountPrepaidStreaming({ app, db, facilitator, sellerAddress, endpoint, endpoints = [endpoint], modelIds, routeForModel, shapeBody, maxOutputFor = () => 65536, noteUpstream, health, l402 }) {
+export function mountPrepaidStreaming({ app, db, facilitator, sellerAddress, endpoint, endpoints = [endpoint], modelIds, routeForModel, resolveCandidates, shapeBody, maxOutputFor = () => 65536, noteUpstream, health, l402 }) {
   if (!isAddress(sellerAddress)) throw new Error('Valid seller required');
   const scheme = new ExactEvmScheme();
   const requirementsFor = async () => ({ scheme: 'exact', network: NETWORK, ...(await scheme.parsePrice('$1', NETWORK)), payTo: sellerAddress, maxTimeoutSeconds: 600, extra: { name: 'USD Coin', version: '2', assetTransferMethod: 'eip3009' } });
@@ -120,8 +120,13 @@ export function mountPrepaidStreaming({ app, db, facilitator, sellerAddress, end
     if (account.state !== 'ready') return res.status(409).json({ error: 'Another request is using this credit; retry after it finishes' });
     const body = req.body;
     const wantStream = !!body?.stream;
-    const model = modelIds.find(id => id.toLowerCase() === String(body?.model ?? '').toLowerCase());
-    if (!model || health?.servable && !health.servable([model]).length) return res.status(404).json({ error: 'Model unavailable' });
+    const rawModel = String(body?.model ?? '').toLowerCase();
+    const autoAlias = (rawModel === 'router/auto' || rawModel === 'best') && modelIds.includes('auto') ? 'auto' : null;
+    const requestedModel = autoAlias ?? modelIds.find(id => id.toLowerCase() === rawModel);
+    const rawCandidates = requestedModel ? (resolveCandidates ? resolveCandidates(requestedModel) : [requestedModel]) : [];
+    const candidates = rawCandidates.filter(id => !health?.servable || health.servable([id]).length > 0).slice(0, 6);
+    const model = candidates[0];
+    if (!requestedModel || !model) return res.status(404).json({ error: 'Model unavailable' });
     if (!Array.isArray(body?.messages) || body.messages.length < 1) return res.status(400).json({ error: 'Supply at least one message' });
     const rawMax = body.max_completion_tokens ?? body.max_tokens;
     if (rawMax !== undefined && (!Number.isInteger(rawMax) || rawMax < 1)) return res.status(400).json({ error: 'max_tokens must be a positive integer' });
@@ -141,10 +146,11 @@ export function mountPrepaidStreaming({ app, db, facilitator, sellerAddress, end
     const effectiveMax = Number(requested < cap ? requested : cap);
     const { max_completion_tokens: _dropMaxCompletion, ...forwardBody } = body;
     const requestId = randomUUID();
+    let servedModel = model;
     db.exec('BEGIN IMMEDIATE');
     try {
       if (!db.prepare("UPDATE prepaid_accounts SET state='streaming' WHERE id=? AND state='ready'").run(account.id).changes) throw new Error('raced');
-      db.prepare("INSERT INTO prepaid_usage(request_id,account_id,model,state) VALUES(?,?,?,'streaming')").run(requestId, account.id, model);
+      db.prepare("INSERT INTO prepaid_usage(request_id,account_id,model,state) VALUES(?,?,?,'streaming')").run(requestId, account.id, servedModel);
       db.exec('COMMIT');
     } catch { db.exec('ROLLBACK'); return res.status(409).json({ error: 'Credit is busy' }); }
     let upstream, source, finalUsage, finalized = false;
@@ -153,36 +159,55 @@ export function mountPrepaidStreaming({ app, db, facilitator, sellerAddress, end
       finalized = true;
       let charged = 0n, remainder = 0n;
       try {
-        if (usage) charged = billUsageForModel(model, usage);
+        if (usage) charged = billUsageForModel(servedModel, usage);
         db.exec('BEGIN IMMEDIATE');
         const current = db.prepare('SELECT balance_atomic FROM prepaid_accounts WHERE id=?').get(account.id);
         remainder = BigInt(current.balance_atomic) - charged;
         if (remainder < 0n) { charged += remainder; remainder = 0n; state = 'usage_exceeded_credit'; }
         db.prepare('UPDATE prepaid_accounts SET balance_atomic=?,state=\'ready\' WHERE id=?').run(remainder.toString(), account.id);
-        db.prepare('UPDATE prepaid_usage SET usage=?,atomic=?,balance_atomic=?,state=? WHERE request_id=?').run(usage ? JSON.stringify(usage) : null, charged.toString(), remainder.toString(), state, requestId);
+        db.prepare('UPDATE prepaid_usage SET model=?,usage=?,atomic=?,balance_atomic=?,state=? WHERE request_id=?').run(servedModel, usage ? JSON.stringify(usage) : null, charged.toString(), remainder.toString(), state, requestId);
         db.exec('COMMIT');
       } catch { db.exec('ROLLBACK'); }
       return { charged, remainder, state };
     };
-    const payload = wantStream
-      ? shapeBody({ ...forwardBody, model, stream: true, stream_options: { ...(forwardBody.stream_options || {}), include_usage: true }, max_tokens: effectiveMax })
-      : shapeBody({ ...forwardBody, model, stream: false, max_tokens: effectiveMax });
-    try {
-      const route = routeForModel(model);
-      upstream = await fetch(route.upstreamUrl, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${route.upstreamKey}` }, body: JSON.stringify(payload), redirect: 'error', signal: AbortSignal.timeout(600000) });
-      if (!upstream.ok || (wantStream && !upstream.body)) { const text = await upstream.text(); noteUpstream?.(model, upstream.status, text); finish(null, 'upstream_error'); return res.status(502).json({ error: 'Upstream failed; no usage debited', requestId }); }
-    } catch { finish(null, 'upstream_error'); return res.status(502).json({ error: 'Upstream failed; no usage debited', requestId }); }
+    const RETRYABLE = new Set([429, 500, 502, 503, 504]);
+    let connected = false;
+    for (let i = 0; i < candidates.length; i++) {
+      const candidate = candidates[i];
+      const route = routeForModel(candidate);
+      const actualModel = route.model ?? candidate;
+      const payload = wantStream
+        ? shapeBody({ ...forwardBody, model: actualModel, stream: true, stream_options: { ...(forwardBody.stream_options || {}), include_usage: true }, max_tokens: effectiveMax })
+        : shapeBody({ ...forwardBody, model: actualModel, stream: false, max_tokens: effectiveMax });
+      try {
+        upstream = await fetch(route.upstreamUrl, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${route.upstreamKey}` }, body: JSON.stringify(payload), redirect: 'error', signal: AbortSignal.timeout(600000) });
+        if (!upstream.ok || (wantStream && !upstream.body)) {
+          const text = await upstream.text();
+          noteUpstream?.(actualModel, upstream.status, text);
+          if (RETRYABLE.has(upstream.status) && i + 1 < candidates.length) continue;
+          break;
+        }
+        servedModel = actualModel;
+        connected = true;
+        break;
+      } catch {
+        noteUpstream?.(actualModel, 502, '');
+        if (i + 1 < candidates.length) continue;
+      }
+    }
+    if (!connected) { finish(null, 'upstream_error'); return res.status(502).json({ error: 'Upstream failed; no usage debited', requestId }); }
+    const routerHeaders = { 'X-Router-Model': servedModel, ...(servedModel !== requestedModel ? { 'X-Router-Fallback-From': requestedModel } : {}) };
     if (!wantStream) {
       let text, parsed;
-      try { text = await upstream.text(); parsed = JSON.parse(text); } catch { noteUpstream?.(model, 502, ''); finish(null, 'upstream_error'); return res.status(502).json({ error: 'Upstream returned invalid JSON; no usage debited', requestId }); }
+      try { text = await upstream.text(); parsed = JSON.parse(text); } catch { noteUpstream?.(servedModel, 502, ''); finish(null, 'upstream_error'); return res.status(502).json({ error: 'Upstream returned invalid JSON; no usage debited', requestId }); }
       let usage = null;
       try { if (parsed?.usage) usage = readUsage(parsed); } catch {}
-      noteUpstream?.(model, upstream.status, text);
+      noteUpstream?.(servedModel, upstream.status, text);
       const result = finish(usage, usage ? 'completed' : 'incomplete');
-      res.status(200).set({ 'X-Request-ID': requestId, 'X-Credit-Charged-USDC': formatAtomic(result.charged), 'X-Credit-Balance-USDC': formatAtomic(result.remainder) }).type('application/json').send(text);
+      res.status(200).set({ 'X-Request-ID': requestId, 'X-Credit-Charged-USDC': formatAtomic(result.charged), 'X-Credit-Balance-USDC': formatAtomic(result.remainder), ...routerHeaders }).type('application/json').send(text);
       return;
     }
-    res.status(200).set({ 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-store', 'X-Accel-Buffering': 'no', 'X-Request-ID': requestId }).flushHeaders();
+    res.status(200).set({ 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-store', 'X-Accel-Buffering': 'no', 'X-Request-ID': requestId, ...routerHeaders }).flushHeaders();
     source = Readable.fromWeb(upstream.body);
     let buffer = '', done = false, gotData = false;
     const keepAlive = setInterval(() => { if (!gotData && !res.destroyed && !res.writableEnded) res.write(': keep-alive\n\n'); }, 15000);
@@ -202,7 +227,7 @@ export function mountPrepaidStreaming({ app, db, facilitator, sellerAddress, end
     source.on('end', () => {
       stopKeepAlive();
       const result = finish(finalUsage, done && finalUsage ? 'completed' : 'incomplete');
-      if (!res.destroyed && !res.writableEnded) { res.write(`event: credit\ndata: ${JSON.stringify({ request_id: requestId, charged_atomic: result.charged.toString(), charged_usdc: formatAtomic(result.charged), balance_atomic: result.remainder.toString(), balance_usdc: formatAtomic(result.remainder), status: result.state })}\n\n`); res.end(); }
+      if (!res.destroyed && !res.writableEnded) { res.write(`event: credit\ndata: ${JSON.stringify({ request_id: requestId, model: servedModel, charged_atomic: result.charged.toString(), charged_usdc: formatAtomic(result.charged), balance_atomic: result.remainder.toString(), balance_usdc: formatAtomic(result.remainder), status: result.state })}\n\n`); res.end(); }
     });
     res.on('close', () => { stopKeepAlive(); if (!source.readableEnded) { source.destroy(); finish(finalUsage, finalUsage ? 'client_disconnected' : 'client_disconnected_no_usage'); } });
     source.pipe(res);

@@ -8,7 +8,7 @@
 flowchart LR
   A[Coding Harness / Agent] -->|x402 USDC / L402 / MPP| R[router.nuri.com<br/>router.paymentrequired.com]
   W[wallet.nuri.com] -.->|pays 402s| A
-  R --> CPA[CLIProxyAPI :8317<br/>Antigravity + allmodels]
+  R --> CPA[CLIProxyAPI :8317<br/>Antigravity + Z.ai Coding + allmodels]
   R --> KIMI[Kimi Coding API<br/>k3.1-pro, k3, kimi-for-coding]
   R -->|/v1/orbs| O[orbd Goose Sandboxes]
 ```
@@ -32,7 +32,8 @@ export OPENAI_API_KEY="<credit_key>"
 
 - Debits **exact reported input/output tokens** from the 1 USDC remainder on BOTH `stream: true` (realtime SSE + trailing `event: credit`) and `stream: false` (JSON + `X-Credit-Charged-USDC` / `X-Credit-Balance-USDC` headers).
 - Check remaining balance anytime: `GET https://router.nuri.com/v1/credits` with `Authorization: Bearer <credit_key>`.
-- **Thinking levels work identically to OpenRouter / OpenAI / Anthropic:** pass `reasoning_effort` (`low|medium|high|max|xhigh`), OpenRouter `reasoning: {"effort":"high"}`, or Anthropic `thinking: {"type":"enabled","budget_tokens":8192}`, plus `max_tokens` or `max_completion_tokens`. Reasoning streams verbatim in `delta.reasoning_content`.
+- **Thinking levels work identically to OpenRouter / OpenAI / Anthropic:** defaults to `reasoning_effort: "max"` and full context (`1M` on frontier models, `65536` max output tokens) unless you pass `reasoning_effort`, OpenRouter `reasoning: {"effort":"..."}`, or Anthropic `thinking: {"type":"enabled","budget_tokens":...}`.
+- **Auto-tier fallback (`model: "auto"` + `fallbackOnQuota: true`):** request `auto` for the highest available model tier (`gemini-4-hydrogen-xhigh` -> `gemini-4-neon-xhigh` -> `claude-opus-5-5-high` -> `k3.1-pro` -> `glm-5.4` -> ... -> open-weights fallbacks), or request any model and it automatically downgrades on cooldown / 429 (`X-Router-Model` header reports which model served the request).
 
 ## Quickstart 2 — Connect MCP or dispatch a job (pay per call, no credit needed)
 
@@ -64,12 +65,14 @@ Spawn a fresh isolated Goose sandbox (no network, up to 600s / 100 steps) via x4
 
 | Pool | Models | Context | Price (USDC: in / out per 1M + req fee) |
 | --- | --- | --- | --- |
-| **Antigravity (Google + Vertex)** | `gemini-4-neon-xhigh`, `gemini-4-hydrogen-xhigh`, `gemini-4-argon-high`, `gemini-3.8-flash-high`, `gemini-3.8-flash-tiered`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-3-flash`, `gemini-3.1-flash-image`, `claude-opus-5-5-high`, `claude-sonnet-5-5-high`, `gpt-oss-120b-medium` | 1M (131K GPT-OSS, 65K image) | `$1 / $3 + $0.002` |
+| **Auto (highest available)** | `auto` (alias `router/auto`, `best`) — auto-downgrades across pools on quota cooldown | Active model max (up to 1M) | Active model tariff (`$1 / $3 + $0.002`) |
+| **Antigravity (Google + Vertex)** | `gemini-4-neon-xhigh`, `gemini-4-hydrogen-xhigh`, `gemini-4-argon-high`, `gemini-3.8-flash-high`, `gemini-3.8-flash-tiered`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-3-flash`, `gemini-3.1-flash-image`, `claude-opus-5-5-high`, `claude-sonnet-5-5-high`, `gpt-oss-120b-medium` | 1M (131K GPT-OSS) | `$1 / $3 + $0.002` |
+| **Z.ai Coding Plan** | `glm-5.4`, `glm-5.3`, `glm-5.3-flash`, `glm-5.3-flashx`, `glm-5.2`, `glm-5.1`, `glm-5-turbo`, `glm-5`, `glm-4.7`, `glm-4.6`, `glm-4.5`, `glm-4.5-air` | 1M | `$1 / $3 + $0.002` (`glm-5.3` pooled w/ AllModels) |
 | **Kimi Coding** | `k3.1-pro`, `k3.1-pro-highspeed`, `k3`, `kimi-for-coding`, `k3-256k`, `kimi-for-coding-highspeed` | 1M (256K on `-256k` / `-highspeed`) | `$1 / $3 + $0.002` |
 | **Allmodels (abliterated & open-weights)** | `deepseek-v4.1-flash-abliterated`, `deepseek-v4.1-flash-uncensored`, `glm-5.3-flash-abliterated`, `kimi-k3.1-pro` | 1M | `$1 / $3 + $0.002` |
 | **Allmodels (heavy abliterated & open-weights)** | `glm-5.3`, `glm-5.3-abliterated` (1M), `qwen3.8-27b-abliterated` (256K) | 1M / 256K | `$10 / $12.50` · `$6.70 / $20` (`+$0.002`) |
 
-No OpenRouter, direct Anthropic, or Codex accounts are used. Operators manage Google/Kimi auth on the server via `router-auth google|kimi|kimi-key|status`.
+No OpenRouter, direct Anthropic, or Codex accounts are used. Operators manage Google/Kimi/Z.ai auth on the server via `router-auth google|kimi|kimi-key|zai-key|status`.
 
 ## Logs
 

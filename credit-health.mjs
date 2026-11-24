@@ -131,7 +131,7 @@ export function classifyProbe({ httpStatus, payload }) {
         }
       }
       if (resetsAt === null && resetsIn === null && rawErr) {
-        const rem = /remaining=(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?/i.exec(rawErr);
+        const rem = /(?:remaining=|resets?\s+(?:in|after)\s+)(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?/i.exec(rawErr);
         if (rem && (rem[1] || rem[2] || rem[3])) {
           resetsIn = Number(rem[1] || 0) * 3600 + Number(rem[2] || 0) * 60 + Number(rem[3] || 0);
         }

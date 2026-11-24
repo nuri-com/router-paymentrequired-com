@@ -118,7 +118,8 @@ async function harness(t, options = {}) {
     sellerAddress: '0xb36322bF12b2d0260d2700fdDf7328774f88722E', endpoint: 'https://fixture.invalid/v1/chat/completions',
     upstreamUrl: upstream + '/v1/chat/completions', upstreamKey: 'fixture-cpa', dbPath: ':memory:',
     modelIds: options.modelIds ?? [PAID], kimiKey: options.kimiKey, expertModelIds: options.expertModelIds,
-    internalBearer: BEARER, openrouterFreeModelIds: [FREE], openrouterKey: 'sk-or-v1-fixture',
+    autoTierOrder: options.autoTierOrder, fallbackOnQuota: options.fallbackOnQuota,
+    internalBearer: BEARER, openrouterFreeModelIds: options.openrouterFreeModelIds ?? [FREE], openrouterKey: 'sk-or-v1-fixture',
     facilitator: { getSupported: async () => ({ kinds: [{ x402Version: 2, scheme: 'exact', network: 'eip155:8453' }] }),
       verify: () => assert.fail('no verification expected'), settle: () => assert.fail('no settlement expected') },
   });
@@ -403,4 +404,45 @@ test('/v1/internal/quota and /v1/internal/health report buckets, cooldown ISO re
     assert.equal(kimiRow.context_length, 1048576);
     assert.equal(kimiRow.max_completion_tokens, 65536);
   }
+});
+
+test('auto virtual tier and fallbackOnQuota downgrade to highest healthy model on cooldown or 429, and classify zai bucket', async t => {
+  const h = await harness(t, {
+    modelIds: ['auto', 'gemini-4-hydrogen-xhigh', 'glm-5.4', 'deepseek-v4.1-flash-abliterated'],
+    autoTierOrder: ['gemini-4-hydrogen-xhigh', 'glm-5.4', 'deepseek-v4.1-flash-abliterated'],
+    fallbackOnQuota: true,
+    openrouterFreeModelIds: [],
+  });
+  await h.probe();
+  // Auto picks top tier (gemini-4-hydrogen-xhigh) when all healthy.
+  const first = await fetch(h.url + '/v1/internal/chat/completions', {
+    method: 'POST', headers: h.headers,
+    body: JSON.stringify({ model: 'auto', messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(first.status, 200);
+  assert.equal(first.headers.get('x-router-model'), 'gemini-4-hydrogen-xhigh');
+
+  // Put hydrogen in cooldown -> auto & explicit hydrogen request seamlessly route to glm-5.4 (zai).
+  h.core.health.record({ model: 'gemini-4-hydrogen-xhigh', status: 'quota_cooldown', severity: 'warn', detail: 'cooldown', resets_in_seconds: 3600 });
+  const downgraded = await fetch(h.url + '/v1/internal/chat/completions', {
+    method: 'POST', headers: h.headers,
+    body: JSON.stringify({ model: 'gemini-4-hydrogen-xhigh', messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(downgraded.status, 200);
+  assert.equal(downgraded.headers.get('x-router-model'), 'glm-5.4');
+  assert.equal(downgraded.headers.get('x-router-fallback-from'), 'gemini-4-hydrogen-xhigh');
+
+  // Quota classifies glm-5.4 under zai bucket and reports active auto model while hydrogen is cooled down.
+  const q = await (await fetch(h.url + '/v1/internal/quota', { headers: h.headers })).json();
+  assert.equal(q.buckets.zai.status, 'ok');
+  assert.equal(q.auto.active_model, 'glm-5.4');
+  assert.ok(!q.models.some(m => m.id === 'auto'), 'virtual auto is not probed as a real upstream model');
+
+  // X-No-Fallback disables downgrade for diagnostic probes (and a 200 answer heals it back).
+  const strict = await fetch(h.url + '/v1/internal/chat/completions', {
+    method: 'POST', headers: { ...h.headers, 'X-No-Fallback': '1' },
+    body: JSON.stringify({ model: 'gemini-4-hydrogen-xhigh', messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(strict.status, 200);
+  assert.equal(strict.headers.get('x-router-model'), 'gemini-4-hydrogen-xhigh');
 });

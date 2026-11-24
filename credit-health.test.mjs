@@ -93,6 +93,8 @@ test('classifyProbe maps the model_cooldown 429 to a cooldown with the last upst
   assert.equal(got.status, PROBE_STATUSES.quota_cooldown);
   assert.equal(got.severity, 'warn');
   assert.equal(got.last_upstream_error, 'usage_limit_reached: plan pro');
+  const withDelay = classifyProbe({ httpStatus: 429, payload: { error: { code: 'model_cooldown', last_upstream_error: 'Individual quota reached. Resets in 2h30m15s.' } } });
+  assert.equal(withDelay.resets_in_seconds, 2 * 3600 + 30 * 60 + 15);
 });
 
 test('a bare 429 without a structured quota type is quota_unknown, never healthy', () => {

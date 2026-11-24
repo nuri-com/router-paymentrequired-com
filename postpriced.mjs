@@ -67,12 +67,21 @@ const MODEL_CONTEXT = {
   'gemini-4-argon-high': 1048576, 'gemini-4-hydrogen-xhigh': 1048576, 'gemini-4-neon-xhigh': 1048576,
   'claude-opus-5-5-high': 1048576, 'claude-sonnet-5-5-high': 1048576, 'gpt-oss-120b-medium': 131072,
   'muse-wonder-1.0': 1048576, 'muse-wonder-1.0-contributor': 1048576,
-  // allmodels.io via CPA, pinned to explicit providers (cliproxyapi payload override).
+  // Z.ai Coding Plan subscription models + AllModels fallbacks.
+  'glm-5.4': 1048576, 'glm-5.3': 1048576, 'glm-5.3-flash': 1048576, 'glm-5.3-flashx': 1048576,
+  'glm-5.2': 1048576, 'glm-5.1': 1048576, 'glm-5-turbo': 1048576, 'glm-5': 1048576,
+  'glm-4.7': 1048576, 'glm-4.6': 1048576, 'glm-4.5': 1048576, 'glm-4.5-air': 1048576,
   'deepseek-v4.1-flash-abliterated': 1048576, 'deepseek-v4.1-flash-uncensored': 1048576,
-  'glm-5.3-abliterated': 1048576, 'glm-5.3': 1048576, 'glm-5.3-flash-abliterated': 1048576,
+  'glm-5.3-abliterated': 1048576, 'glm-5.3-flash-abliterated': 1048576,
   'kimi-k3.1-pro': 1048576, 'qwen3.8-27b-abliterated': 262144,
   'abliterated-model-large-v2': 1000000,
 };
+const AUTO_MODEL = 'auto';
+const ZAI_MODELS = new Set([
+  'glm-5.4', 'glm-5.3-flash', 'glm-5.3-flashx', 'glm-5.2', 'glm-5.1',
+  'glm-5-turbo', 'glm-5', 'glm-4.7', 'glm-4.6', 'glm-4.5', 'glm-4.5-air',
+]);
+const RETRYABLE_UPSTREAM_STATUSES = new Set([429, 500, 502, 503, 504]);
 const maxOutputForModel = () => 65536;
 const formatPerToken = atomicPerMillion => {
   const s = BigInt(atomicPerMillion).toString().padStart(13, '0');
@@ -100,7 +109,7 @@ const limits = { requestBytes: null, outputTokens: null, messages: null, streami
  * Builds the exact-after-answer core. `validateBody`/`normalizeModelIds` are the
  * shared server.mjs validators passed in by createApp (no import cycle).
  */
-export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath = '.state/postpriced.sqlite', modelIds, network, facilitatorUrl = PAYAI_FACILITATOR, facilitator, revision = 'development', orbs, validateBody, normalizeModelIds, internalBearer, expertBearer, expertModelIds, probeTimeoutMs, openrouterKey, kimiKey, openrouterFreeModelIds, abliteratedKey, abliteratedModelIds, adaptiveThinkingModelIds, thinkingConsumingModelIds, answerableModelIds, l402: l402Options, endpointAliases = [], blockrunClient, blockrunModelIds = [] }) {
+export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath = '.state/postpriced.sqlite', modelIds, network, facilitatorUrl = PAYAI_FACILITATOR, facilitator, revision = 'development', orbs, validateBody, normalizeModelIds, internalBearer, expertBearer, expertModelIds, probeTimeoutMs, openrouterKey, kimiKey, openrouterFreeModelIds, abliteratedKey, abliteratedModelIds, adaptiveThinkingModelIds, thinkingConsumingModelIds, answerableModelIds, autoTierOrder = [], fallbackOnQuota = false, l402: l402Options, endpointAliases = [], blockrunClient, blockrunModelIds = [] }) {
   if (facilitatorUrl !== PAYAI_FACILITATOR || (network !== undefined && network !== BASE_NETWORK)) throw new Error('Unsupported or mismatched payment-network policy');
   if (!isAddress(sellerAddress) || !upstreamKey || typeof validateBody !== 'function' || typeof normalizeModelIds !== 'function') throw new Error('Seller, private upstream key and shared validators required');
   if (internalBearer != null && !INTERNAL_BEARER_PATTERN.test(internalBearer)) throw new Error('Internal bearer must be 16–256 letters, digits, dots, underscores or hyphens');
@@ -213,15 +222,20 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   if (openrouterFree.length && !openrouterEndpoint) throw new Error('OpenRouter free models require an upstream key');
   if (openrouterFree.some(id => !id.endsWith(':free') || pricedModels.some(p => p.toLowerCase() === id.toLowerCase()))) throw new Error('Free model ids must be :free and separate from priced models');
   const allModels = [...pricedModels, ...openrouterFree];
-  const routeForModel = model => isBlockrun(model)
-    ? { blockrun: true }
-    : abliteratedModels.includes(model)
-    ? { upstreamUrl: 'https://api.abliteration.ai/v1/chat/completions', upstreamKey: abliteratedKey }
-    : kimiModels.includes(model)
-    ? { upstreamUrl: 'https://api.kimi.com/coding/v1/chat/completions', upstreamKey: kimiKey }
-    : openrouterFree.includes(model)
-      ? { upstreamUrl: openrouterEndpoint, upstreamKey: openrouterKey }
-      : { upstreamUrl, upstreamKey };
+  const tierOrder = [...new Set((Array.isArray(autoTierOrder) && autoTierOrder.length ? autoTierOrder : pricedModels).filter(id => pricedModels.includes(id) && id !== AUTO_MODEL && !isBlockrun(id)))];
+  const concretePriced = pricedModels.filter(id => !isBlockrun(id) && id !== AUTO_MODEL);
+  const routeForModel = model => {
+    const resolved = model === AUTO_MODEL ? (resolveCandidates(AUTO_MODEL, { allowFallback: true, respectTariffCap: false })[0] ?? concretePriced[0]) : model;
+    return isBlockrun(resolved)
+      ? { blockrun: true, model: resolved }
+      : abliteratedModels.includes(resolved)
+      ? { upstreamUrl: 'https://api.abliteration.ai/v1/chat/completions', upstreamKey: abliteratedKey, model: resolved }
+      : kimiModels.includes(resolved)
+      ? { upstreamUrl: 'https://api.kimi.com/coding/v1/chat/completions', upstreamKey: kimiKey, model: resolved }
+      : openrouterFree.includes(resolved)
+        ? { upstreamUrl: openrouterEndpoint, upstreamKey: openrouterKey, model: resolved }
+        : { upstreamUrl, upstreamKey, model: resolved };
+  };
   const mcpEndpoint = new URL('/mcp', publicUrl).href;
   const scheme = new ExactEvmScheme();
   const baseline = await scheme.parsePrice('$0.001', BASE_NETWORK);
@@ -295,13 +309,51 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   const getPaymentRequired = (url = endpoint, model = pricedModels[0]) => ({ ...estimateQuote(model), x402Version: 2, resource: { url, description: 'non-payable estimate; the exact invoice is returned after the answer is generated and metered', mimeType: 'application/json' }, accepts: [] });
   // Builds the /v1/models catalog for the given ids. Used both for the static full
   // list and the credit-filtered "servable" list.
+  const isCooledDown = id => {
+    const entry = health.get(id);
+    if (!entry || entry.severity === 'ok' || entry.stale) return false;
+    if (entry.resets_at_ms != null && Date.now() >= entry.resets_at_ms) return false;
+    return true;
+  };
+  const sameOrCheaperTariff = (candidate, anchor) => {
+    if (!anchor || anchor === AUTO_MODEL) return true;
+    const baseRates = ratesForModel(anchor);
+    const candRates = ratesForModel(candidate);
+    return candRates.inputAtomicPerMillion <= baseRates.inputAtomicPerMillion
+      && candRates.outputAtomicPerMillion <= baseRates.outputAtomicPerMillion
+      && candRates.feeAtomic <= baseRates.feeAtomic;
+  };
+  const resolveCandidates = (requestedModel, { allowFallback = fallbackOnQuota, respectTariffCap = true } = {}) => {
+    if (requestedModel !== AUTO_MODEL && !allowFallback) return [requestedModel];
+    const basePool = tierOrder.length ? tierOrder : concretePriced;
+    const eligiblePool = basePool.filter(id => id !== requestedModel && (!respectTariffCap || sameOrCheaperTariff(id, requestedModel)));
+    const healthyFirst = [];
+    const unprobedNext = [];
+    const cooledLast = [];
+    for (const id of eligiblePool) {
+      const entry = health.get(id);
+      if (entry?.severity === 'ok' && !entry.stale) healthyFirst.push(id);
+      else if (!isCooledDown(id)) unprobedNext.push(id);
+      else cooledLast.push(id);
+    }
+    if (requestedModel === AUTO_MODEL) {
+      return [...healthyFirst, ...unprobedNext, ...cooledLast];
+    }
+    if (!isCooledDown(requestedModel)) {
+      return [requestedModel, ...healthyFirst, ...unprobedNext];
+    }
+    return [...healthyFirst, ...unprobedNext, requestedModel];
+  };
+  const activeAutoModel = () => resolveCandidates(AUTO_MODEL, { allowFallback: true, respectTariffCap: false })[0] ?? concretePriced[0];
   const buildCatalog = ids => ({ object: 'list', pricing: { ...TARIFF }, tariffs: modelTariffMap(ids), data: ids.map(id => {
-    const contextLength = MODEL_CONTEXT[id] || 1048576;
-    const maxCompletionTokens = maxOutputForModel(id);
-    const tariff = tariffForModel(id);
-    const rates = ratesForModel(id);
+    const effective = id === AUTO_MODEL ? activeAutoModel() : id;
+    const contextLength = MODEL_CONTEXT[effective] || 1048576;
+    const maxCompletionTokens = maxOutputForModel(effective);
+    const tariff = tariffForModel(effective);
+    const rates = ratesForModel(effective);
     return {
       id, object: 'model', context_length: contextLength, max_completion_tokens: maxCompletionTokens,
+      ...(id === AUTO_MODEL && effective ? { active_model: effective } : {}),
       top_provider: { context_length: contextLength, max_completion_tokens: maxCompletionTokens, is_moderated: false },
       pricing: { prompt: formatPerToken(rates.inputAtomicPerMillion), completion: formatPerToken(rates.outputAtomicPerMillion), request: tariff.request_fee },
       supported_parameters: SUPPORTED_PARAMETERS,
@@ -324,8 +376,13 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     const entry = health.get(id);
     return !entry || entry.severity === 'ok';
   });
+  const servablePriced = () => {
+    const healthyConcrete = health.servable(concretePriced);
+    const withAuto = pricedModels.includes(AUTO_MODEL) && healthyConcrete.length > 0 ? [AUTO_MODEL, ...healthyConcrete] : healthyConcrete;
+    return [...withAuto, ...servableBlockrun()];
+  };
   const servableModels = () => {
-    const priced = buildCatalog([...health.servable(pricedModels.filter(id => !isBlockrun(id))), ...servableBlockrun()]);
+    const priced = buildCatalog(servablePriced());
     return { ...priced, data: [...priced.data, ...buildFreeCatalog(health.servable(openrouterFree)).data] };
   };
   if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
@@ -405,7 +462,8 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     generating++;
     if (pendingKey) pendingKeys.add(pendingKey);
     const requestId = randomUUID();
-    const previousSeq = health.get(body.model)?.probe_seq;
+    let servedModel = body.model;
+    let previousSeq = health.get(servedModel)?.probe_seq;
     try {
       let completion;
       let blockrunCharge;
@@ -413,16 +471,32 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
       try {
         if (generate) completion = await generate(body);
         else {
-        const route = routeForModel(body.model);
-        if (route.blockrun) {
-          const result = await blockrunClient.complete(withAnswerableBody({ ...body, stream: false }));
-          completion = result.completion;
-          blockrunCharge = result.chargeAtomic;
-        } else {
-        const response = await fetch(route.upstreamUrl, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${route.upstreamKey}` }, body: JSON.stringify(withAnswerableBody({ ...body, stream: false })), redirect: 'error', signal: AbortSignal.timeout((body.model||"").startsWith("devin-") ? 900000 : 600000) });
-        if (!response.ok) { const errText = await response.text().catch(() => ''); noteUpstream(body.model, response.status, errText); notedFailure = true; throw new Error('Upstream rejected'); }
-        completion = JSON.parse(await response.text());
-        }
+          const candidates = resolveCandidates(body.model, { allowFallback: fallbackOnQuota, respectTariffCap: true }).slice(0, 6);
+          if (!candidates.length) throw new Error('No healthy model available');
+          for (let i = 0; i < candidates.length; i++) {
+            const candidate = candidates[i];
+            const route = routeForModel(candidate);
+            const targetModel = route.model ?? candidate;
+            previousSeq = health.get(targetModel)?.probe_seq;
+            if (route.blockrun) {
+              const result = await blockrunClient.complete(withAnswerableBody({ ...body, model: targetModel, stream: false }));
+              completion = result.completion;
+              blockrunCharge = result.chargeAtomic;
+              servedModel = targetModel;
+              break;
+            }
+            const response = await fetch(route.upstreamUrl, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${route.upstreamKey}` }, body: JSON.stringify(withAnswerableBody({ ...body, model: targetModel, stream: false })), redirect: 'error', signal: AbortSignal.timeout((targetModel || '').startsWith('devin-') ? 900000 : 600000) });
+            if (!response.ok) {
+              const errText = await response.text().catch(() => '');
+              noteUpstream(targetModel, response.status, errText);
+              notedFailure = true;
+              if (RETRYABLE_UPSTREAM_STATUSES.has(response.status) && i + 1 < candidates.length) continue;
+              throw new Error('Upstream rejected');
+            }
+            completion = JSON.parse(await response.text());
+            servedModel = targetModel;
+            break;
+          }
         }
         const message = completion.choices?.[0]?.message;
         const hasContent = typeof message?.content === 'string' && message.content.length > 0;
@@ -432,17 +506,17 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
             || (call.function?.arguments && typeof call.function.arguments === 'object' && !Array.isArray(call.function.arguments))));
         if (completion.error || completion.choices?.length !== 1 || (!hasContent && !hasToolCalls)) throw new Error('No valid upstream answer');
       } catch {
-        if (!notedFailure) noteUpstream(body.model, 502, '');
+        if (!notedFailure) noteUpstream(servedModel, 502, '');
         return failure(502, 'Upstream failed or returned an incomplete answer; nothing was charged', requestId);
       }
       let usage, atomic;
-      try { usage = readUsage(completion); atomic = blockrunCharge ?? billUsageForModel(body.model, usage); } catch (error) { noteUpstream(body.model, 502, ''); return failure(502, `${error.message}; nothing was charged`, requestId); }
+      try { usage = readUsage(completion); atomic = blockrunCharge ?? billUsageForModel(servedModel, usage); } catch (error) { noteUpstream(servedModel, 502, ''); return failure(502, `${error.message}; nothing was charged`, requestId); }
       if (atomic > CEILING) return failure(502, `Reported usage bills ${formatAtomic(atomic)} USDC, above the ${TARIFF.max_authorized_usdc} USDC ceiling; nothing was charged`, requestId);
-      noteUpstream(body.model, 200, JSON.stringify(completion), previousSeq);
+      noteUpstream(servedModel, 200, JSON.stringify(completion), previousSeq);
       const token = randomBytes(24).toString('hex');
-      insertInvoice.run(token, hash(token), requestId, requestHash, keyHash, body.model, JSON.stringify(completion), JSON.stringify(usage), atomic.toString(), 'quoted', Date.now() + QUOTE_TTL_MS);
-      if (l402) await l402.issueFor({ base, model: body.model, atomic: atomic.toString(), usage, completion, requestId, requestHash, keyHash, x402Token: token });
-      return withL402Challenge(await challenge(base, body.model, atomic.toString(), token), token);
+      insertInvoice.run(token, hash(token), requestId, requestHash, keyHash, servedModel, JSON.stringify(completion), JSON.stringify(usage), atomic.toString(), 'quoted', Date.now() + QUOTE_TTL_MS);
+      if (l402) await l402.issueFor({ base, model: servedModel, atomic: atomic.toString(), usage, completion, requestId, requestHash, keyHash, x402Token: token });
+      return withL402Challenge(await challenge(base, servedModel, atomic.toString(), token), token);
     } finally {
       generating--;
       if (pendingKey) pendingKeys.delete(pendingKey);
@@ -654,14 +728,16 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     const ALLMODELS_FALLBACKS = new Set(['kimi-k3.1-pro', 'deepseek-v4.1-flash-uncensored', 'glm-5.3']);
     const bucketForModel = id => kimiModels.includes(id)
       ? 'kimi'
-      : (id.includes('abliterated') || ALLMODELS_FALLBACKS.has(id))
-        ? 'allmodels'
-        : openrouterFree.includes(id)
-          ? 'openrouter'
-          : 'antigravity';
+      : ZAI_MODELS.has(id)
+        ? 'zai'
+        : (id.includes('abliterated') || ALLMODELS_FALLBACKS.has(id))
+          ? 'allmodels'
+          : openrouterFree.includes(id)
+            ? 'openrouter'
+            : 'antigravity';
     const quotaHandler = (req, res) => {
       if (!bearerTokenMatches(readBearerToken(req), internalBearer)) return res.status(401).json({ error: 'Unauthorized' });
-      const snap = health.snapshot(allModels.filter(id => !isBlockrun(id)));
+      const snap = health.snapshot(allModels.filter(id => !isBlockrun(id) && id !== AUTO_MODEL));
       const buckets = {};
       const items = snap.map(entry => {
         const bucket = bucketForModel(entry.model);
@@ -697,7 +773,8 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
         b.remaining_pct = b.total > 0 ? Math.round((b.healthy / b.total) * 100) : null;
         b.status = b.healthy === b.total ? 'ok' : b.cooldown > 0 ? 'model_cooldown' : b.healthy > 0 ? 'degraded' : 'down';
       }
-      res.json({ status: 'ok', generated_at: new Date().toISOString(), buckets, models: items });
+      const autoActive = pricedModels.includes(AUTO_MODEL) ? activeAutoModel() : null;
+      res.json({ status: 'ok', generated_at: new Date().toISOString(), ...(autoActive ? { auto: { active_model: autoActive, tier_order: tierOrder } } : {}), buckets, models: items });
     };
     internal.get('/quota', quotaHandler);
     internal.get('/health', quotaHandler);
@@ -706,67 +783,84 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
       const body = req.body ?? {};
       if (!body || typeof body !== 'object') return res.status(404).json({ error: 'Unknown model' });
       if (abliterated && body.model === ABL_MODEL) return abliterated.complete(req, res);
-      // Match configured IDs case-insensitively, then use the same provider route
-      // as paid inference, expert calls and health probes.
-      const freeMatch = openrouterFree.find(id => typeof id === 'string' && id.toLowerCase() === String(body.model).toLowerCase());
-      const pricedMatch = pricedModels.find(id => typeof id === 'string' && id.toLowerCase() === String(body.model).toLowerCase());
+      // Match configured IDs case-insensitively, then resolve tiered fallback chain on quota/5xx.
+      const requestedRaw = String(body.model ?? '').toLowerCase();
+      const autoAlias = (requestedRaw === 'router/auto' || requestedRaw === 'best') && pricedModels.includes(AUTO_MODEL) ? AUTO_MODEL : null;
+      const freeMatch = openrouterFree.find(id => typeof id === 'string' && id.toLowerCase() === requestedRaw);
+      const pricedMatch = autoAlias ?? pricedModels.find(id => typeof id === 'string' && id.toLowerCase() === requestedRaw);
       const match = freeMatch ?? pricedMatch;
       if (!match) return res.status(404).json({ error: 'Unknown model' });
-      const { upstreamUrl: target, upstreamKey: targetKey } = routeForModel(match);
-      const routed = withAnswerableBody({ ...body, model: match });
-      const previousSeq = health.get(match)?.probe_seq;
-      try {
-        const response = await fetch(target, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${targetKey}` },
-          body: JSON.stringify(routed),
-          redirect: 'error',
-          signal: AbortSignal.timeout((routed.model||"").startsWith("devin-") ? 900000 : 600000),
-        });
-        // Live quota feedback fires on BOTH paths: a real non-2xx from the upstream
-        // reclassifies the model immediately so it leaves /v1/models. Error bodies are
-        // JSON (not SSE), so on failure we read the body and reply as JSON even when the
-        // client asked for a stream — the stream path only pipes when the upstream answered.
-        if (!response.ok) {
-          const text = await response.text();
-          noteUpstream(match, response.status, text);
-          res.status(response.status).type('application/json').send(text);
-          return;
-        }
-        if (body.stream) {
-          // Real streaming: pass the upstream SSE through unmodified (reasoning stays
-          // in `delta.reasoning_content`, the answer stays in `delta.content`).
-          res.status(response.status);
-          res.set('Content-Type', response.headers.get('content-type') || 'text/event-stream; charset=utf-8');
-          res.set('Cache-Control', 'no-cache, no-store');
-          res.set('X-Accel-Buffering', 'no');
-          res.flushHeaders();
-          const source = Readable.fromWeb(response.body);
-          const observer = observeSseHealth({
-            failure: () => noteUpstream(match, 502, ''),
-            success: () => {
-              if (health.get(match)?.probe_seq === previousSeq) health.record({ model: match, status: 'healthy', detail: 'complete upstream stream' });
-            },
+      const allowFallback = req.get('X-No-Fallback') === '1' ? false : fallbackOnQuota;
+      const candidates = freeMatch
+        ? [freeMatch]
+        : resolveCandidates(match, { allowFallback, respectTariffCap: false }).slice(0, 6);
+      if (!candidates.length) return res.status(503).json({ error: 'No healthy upstream model available' });
+      let lastStatus = 502, lastText = JSON.stringify({ error: 'Upstream unreachable' }), lastType = 'application/json';
+      for (let i = 0; i < candidates.length; i++) {
+        const candidate = candidates[i];
+        const { upstreamUrl: target, upstreamKey: targetKey, model: resolvedModel } = routeForModel(candidate);
+        const actualModel = resolvedModel ?? candidate;
+        const routed = withAnswerableBody({ ...body, model: actualModel });
+        const previousSeq = health.get(actualModel)?.probe_seq;
+        try {
+          const response = await fetch(target, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${targetKey}` },
+            body: JSON.stringify(routed),
+            redirect: 'error',
+            signal: AbortSignal.timeout((routed.model || '').startsWith('devin-') ? 900000 : 600000),
           });
-          source.on('error', error => { noteUpstream(match, 502, ''); observer.destroy(); res.destroy(error); });
-          observer.on('error', error => { noteUpstream(match, 502, ''); source.destroy(); res.destroy(error); });
-          res.on('close', () => { if (!source.readableEnded) source.destroy(); observer.destroy(); });
-          source.pipe(observer).pipe(res);
+          if (!response.ok) {
+            const text = await response.text();
+            noteUpstream(actualModel, response.status, text);
+            lastStatus = response.status;
+            lastText = text;
+            lastType = 'application/json';
+            if (RETRYABLE_UPSTREAM_STATUSES.has(response.status) && i + 1 < candidates.length) continue;
+            res.status(response.status).type('application/json').send(text);
+            return;
+          }
+          res.set('X-Router-Model', actualModel);
+          if (actualModel !== match) res.set('X-Router-Fallback-From', match);
+          if (body.stream) {
+            // Real streaming: pass the upstream SSE through unmodified (reasoning stays
+            // in `delta.reasoning_content`, the answer stays in `delta.content`).
+            res.status(response.status);
+            res.set('Content-Type', response.headers.get('content-type') || 'text/event-stream; charset=utf-8');
+            res.set('Cache-Control', 'no-cache, no-store');
+            res.set('X-Accel-Buffering', 'no');
+            res.flushHeaders();
+            const source = Readable.fromWeb(response.body);
+            const observer = observeSseHealth({
+              failure: () => noteUpstream(actualModel, 502, ''),
+              success: () => {
+                if (health.get(actualModel)?.probe_seq === previousSeq) health.record({ model: actualModel, status: 'healthy', detail: 'complete upstream stream' });
+              },
+            });
+            source.on('error', error => { noteUpstream(actualModel, 502, ''); observer.destroy(); res.destroy(error); });
+            observer.on('error', error => { noteUpstream(actualModel, 502, ''); source.destroy(); res.destroy(error); });
+            res.on('close', () => { if (!source.readableEnded) source.destroy(); observer.destroy(); });
+            source.pipe(observer).pipe(res);
+            return;
+          }
+          const text = await response.text();
+          noteUpstream(actualModel, response.status, text, previousSeq);
+          res.status(response.status).type(response.headers.get('content-type') || 'application/json').send(text);
           return;
+        } catch (error) {
+          noteUpstream(actualModel, 502, '');
+          lastStatus = 502;
+          lastText = JSON.stringify({ error: 'Upstream unreachable', detail: error.message });
+          if (i + 1 < candidates.length) continue;
         }
-        const text = await response.text();
-        noteUpstream(match, response.status, text, previousSeq);
-        res.status(response.status).type(response.headers.get('content-type') || 'application/json').send(text);
-      } catch (error) {
-        noteUpstream(match, 502, '');
-        res.status(502).json({ error: 'Upstream unreachable', detail: error.message });
       }
+      res.status(lastStatus).type(lastType).send(lastText);
     });
     app.use('/v1/internal', internal);
   }
 
   app.use('/mcp/expert', express.json({ limit: '256kb', strict: true }));
-  mountPublicModelTests(app, { db, models: { ...models, data: models.data.filter(row => !isBlockrun(row.id)), tariffs: models.tariffs.filter(row => !isBlockrun(row.model)) }, displayModels: { ...models, data: [...models.data, ...buildFreeCatalog(openrouterFree).data] }, health, routeForModel, adaptiveThinking, answerable, origin: publicUrl.origin });
+  mountPublicModelTests(app, { db, models: { ...models, data: models.data.filter(row => !isBlockrun(row.id) && row.id !== AUTO_MODEL), tariffs: models.tariffs.filter(row => !isBlockrun(row.model) && row.model !== AUTO_MODEL) }, displayModels: { ...models, data: [...models.data.filter(row => row.id !== AUTO_MODEL), ...buildFreeCatalog(openrouterFree).data] }, health, routeForModel, adaptiveThinking, answerable, origin: publicUrl.origin });
   app.use(express.json({ limit: '100mb', strict: true }));
   app.get('/healthz', (_req, res) => res.json({ status: 'ok', version: APP_VERSION, built_at: process.env.BUILT_AT || null, built_by: process.env.BUILT_BY || null, revision, network: BASE_NETWORK, mode: POSTPRICED_MODE, streaming: 'prepaid-realtime-sse', rails: ['x402', ...(l402 ? ['l402'] : [])], ...(orbsContract ? { orbs: true } : {}) }));
   app.get('/v1/models', (_req, res) => res.json(servableModels()));
@@ -776,16 +870,17 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     if (!found) return res.status(404).json({ error: 'Model unavailable' });
     res.json(found);
   });
-  mountPrepaidStreaming({ app, db, facilitator, sellerAddress, endpoint, endpoints: paidEndpoints, modelIds: pricedModels.filter(id => !isBlockrun(id)), routeForModel, shapeBody: withAnswerableBody, maxOutputFor: maxOutputForModel, noteUpstream, health, l402: l402Options });
+  mountPrepaidStreaming({ app, db, facilitator, sellerAddress, endpoint, endpoints: paidEndpoints, modelIds: pricedModels.filter(id => !isBlockrun(id)), routeForModel, resolveCandidates: id => resolveCandidates(id, { allowFallback: fallbackOnQuota, respectTariffCap: true }), shapeBody: withAnswerableBody, maxOutputFor: maxOutputForModel, noteUpstream, health, l402: l402Options });
   app.post(PATH, async (req, res) => {
     const result = await executePaid({ body: req.body, paymentHeader: req.get('PAYMENT-SIGNATURE'), authorization: /^(?:L402|Payment)(?:\s|$)/i.test(req.get('Authorization') || '') ? req.get('Authorization') : undefined, resourceUrl: endpointForHost(req), idempotencyKey: req.get('Idempotency-Key') });
     res.status(result.status).set(result.headers).send(result.body);
   });
-  const core = { probeDue, app, db, l402, version: APP_VERSION, executePaid, askExpert, authorizeExpert, askAbliterated, gpuStatus, authorizeGpuOwner, gpuStart: abliterated?.arm, gpuStop: abliterated?.stop, getPaymentRequired, estimateQuote, models, availableModels: () => buildCatalog([...health.servable(pricedModels.filter(id => !isBlockrun(id))), ...servableBlockrun()]), mcpEndpoint, modelIds: pricedModels, pricing: { ...TARIFF }, tariffs: modelTariffMap(pricedModels), health, limits, paymentMode: POSTPRICED_MODE, network: BASE_NETWORK, asset: BASE_USDC, facilitatorUrl, orbs: orbsContract };
+  const core = { probeDue, app, db, l402, version: APP_VERSION, executePaid, askExpert, authorizeExpert, askAbliterated, gpuStatus, authorizeGpuOwner, gpuStart: abliterated?.arm, gpuStop: abliterated?.stop, getPaymentRequired, estimateQuote, models, availableModels: () => buildCatalog(servablePriced()), mcpEndpoint, modelIds: pricedModels, pricing: { ...TARIFF }, tariffs: modelTariffMap(pricedModels), health, limits, paymentMode: POSTPRICED_MODE, network: BASE_NETWORK, asset: BASE_USDC, facilitatorUrl, orbs: orbsContract };
   mountMcp(app, core);
   // The internal credit-health endpoint is only mounted with a bearer, and never on
   // the payment path: it answers no 402, journals nothing and settles nothing.
-  if (internalBearer != null) mountCreditHealth(app, { catalog: health, modelIds: allModels.filter(id => !isBlockrun(id)), internalBearer, upstreamUrl, upstreamKey, probeTimeoutMs, routeForModel, adaptiveThinking, thinkingConsuming, answerable });
+  const probableModels = allModels.filter(id => !isBlockrun(id) && id !== AUTO_MODEL);
+  if (internalBearer != null) mountCreditHealth(app, { catalog: health, modelIds: probableModels, internalBearer, upstreamUrl, upstreamKey, probeTimeoutMs, routeForModel, adaptiveThinking, thinkingConsuming, answerable });
   // Background credit prober: keeps the catalog warm so /v1/models only ever lists
   // models that still have credit. Opt-in via CREDIT_PROBE_INTERVAL_MS (production);
   // off by default so tests and bare deployments never fire background upstream calls.
@@ -795,7 +890,14 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     const warmCredits = async () => {
       if (warming) return;
       warming = true;
-      try { await health.probeAll(allModels.filter(model => probeDue(model) && !isBlockrun(model)), probeCtx); } catch {} finally { warming = false; }
+      try {
+        const due = probableModels.filter(model => probeDue(model));
+        await health.probeAll(due.filter(model => !ZAI_MODELS.has(model)), probeCtx);
+        // Probe Z.ai sequentially so its per-key concurrency limit never triggers false 429s.
+        for (const zModel of due.filter(model => ZAI_MODELS.has(model))) {
+          await health.probe(zModel, probeCtx);
+        }
+      } catch {} finally { warming = false; }
     };
     warmCredits();
     const creditTimer = setInterval(warmCredits, creditProbeIntervalMs);
