@@ -9,6 +9,7 @@ import { formatL402Challenge, formatMppChallenge, parseL402Authorization, parseM
 
 export const CREDIT_ATOMIC = 1000000n;
 const PATH = '/v1/chat/completions';
+const AUTO_PATH = '/v1/auto/chat/completions';
 const NETWORK = 'eip155:8453';
 const USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
 const KEY = /^[0-9a-f]{48}$/;
@@ -122,8 +123,10 @@ export function mountPrepaidStreaming({ app, db, facilitator, sellerAddress, end
     const wantStream = !!body?.stream;
     const rawModel = String(body?.model ?? '').toLowerCase();
     const autoAlias = (rawModel === 'router/auto' || rawModel === 'best') && modelIds.includes('auto') ? 'auto' : null;
-    const requestedModel = autoAlias ?? modelIds.find(id => id.toLowerCase() === rawModel);
-    const rawCandidates = requestedModel ? (resolveCandidates ? resolveCandidates(requestedModel) : [requestedModel]) : [];
+    const requestedModel = req.autoSmart ? 'auto' : (autoAlias ?? modelIds.find(id => id.toLowerCase() === rawModel));
+    const rawCandidates = req.autoSmart?.candidates
+      ? req.autoSmart.candidates
+      : (requestedModel ? (resolveCandidates ? resolveCandidates(requestedModel) : [requestedModel]) : []);
     const candidates = rawCandidates.filter(id => !health?.servable || health.servable([id]).length > 0).slice(0, 6);
     const model = candidates[0];
     if (!requestedModel || !model) return res.status(404).json({ error: 'Model unavailable' });
@@ -144,7 +147,7 @@ export function mountPrepaidStreaming({ app, db, facilitator, sellerAddress, end
     const requested = rawMax === undefined ? cap : BigInt(rawMax);
     if (requested < 1n || cap < 1n) return res.status(402).json({ error: 'insufficient_credit', ...balance(account) });
     const effectiveMax = Number(requested < cap ? requested : cap);
-    const { max_completion_tokens: _dropMaxCompletion, ...forwardBody } = body;
+    const { max_completion_tokens: _dropMaxCompletion, routing_mode: _dropRoutingMode, ...forwardBody } = body;
     const requestId = randomUUID();
     let servedModel = model;
     db.exec('BEGIN IMMEDIATE');
@@ -238,11 +241,11 @@ export function mountPrepaidStreaming({ app, db, facilitator, sellerAddress, end
     res.json(balance(account));
   });
   const purchaseHandler = async (req, res, next) => {
-    try { const credential = auth(req); if (credential && accountFor(credential)) return next(); const result = await purchase(req, credential); if (result.account && req.path === PATH && req.body?.stream) return runPrepaid(req, res, result.account); res.status(result.status).set(result.httpHeaders).json(result.error ? { error: result.error, ...result.body } : result.body); }
+    try { const credential = auth(req); if (credential && accountFor(credential)) return next(); const result = await purchase(req, credential); if (result.account && (req.path === PATH || req.path === AUTO_PATH) && req.body?.stream) return runPrepaid(req, res, result.account); res.status(result.status).set(result.httpHeaders).json(result.error ? { error: result.error, ...result.body } : result.body); }
     catch { res.status(503).json({ error: 'Credit purchase temporarily unavailable; do not pay again' }); }
   };
   app.post('/v1/credits', purchaseHandler);
-  app.post(PATH, async (req, res, next) => {
+  app.post([PATH, AUTO_PATH], async (req, res, next) => {
     const credential = auth(req), account = credential && accountFor(credential);
     if (account) return runPrepaid(req, res, account);
     if (!req.body?.stream) return next(); // Existing post-priced non-stream flow remains compatible.

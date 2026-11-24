@@ -38,6 +38,8 @@ import { mountOrbs } from './orbs-gate.mjs';
 import { createL402Rail } from './l402.mjs';
 import { mountPrepaidStreaming } from './prepaid-streaming.mjs';
 import { BLOCKRUN_PREFIX } from './blockrun-upstream.mjs';
+import { createApiKeysStore, isApiKeyCandidate } from './api-keys.mjs';
+import { selectAutoCandidates } from './auto-router.mjs';
 
 export const POSTPRICED_MODE = 'exact-after-answer';
 export const PAYAI_FACILITATOR = 'https://facilitator.payai.network';
@@ -47,6 +49,7 @@ export const QUOTE_TTL_MS = 10 * 60 * 1000;
 export const MAX_OUTSTANDING_QUOTES = 8;
 export const MAX_CONCURRENT_GENERATIONS = 2;
 const PATH = '/v1/chat/completions';
+const AUTO_PATH = '/v1/auto/chat/completions';
 const CEILING = BigInt(MAX_AUTHORIZED_ATOMIC);
 const IDEMPOTENCY_KEY = /^[A-Za-z0-9._-]{8,128}$/;
 const INVOICE_TOKEN = /^[0-9a-f]{48}$/;
@@ -78,7 +81,7 @@ const MODEL_CONTEXT = {
 };
 const AUTO_MODEL = 'auto';
 const ZAI_MODELS = new Set([
-  'glm-5.4', 'glm-5.3-flash', 'glm-5.2', 'glm-5.1',
+  'glm-5.4', 'glm-5.3', 'glm-5.3-flash', 'glm-5.2', 'glm-5.1',
   'glm-5-turbo', 'glm-5', 'glm-4.7', 'glm-4.6', 'glm-4.5', 'glm-4.5-air',
 ]);
 const RETRYABLE_UPSTREAM_STATUSES = new Set([429, 500, 502, 503, 504]);
@@ -117,7 +120,9 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   if (publicUrl.protocol !== 'https:' || publicUrl.pathname !== PATH || publicUrl.search || publicUrl.hash || publicUrl.username || publicUrl.password) throw new Error('Canonical HTTPS inference endpoint required');
   const paidEndpoints = [endpoint, ...endpointAliases];
   for (const candidate of paidEndpoints) { const url = new URL(candidate); if (url.protocol !== 'https:' || url.pathname !== PATH || url.search || url.hash) throw new Error('Invalid prepaid public endpoint'); }
+  const autoPaidEndpoints = paidEndpoints.map(candidate => candidate.replace(/\/v1\/chat\/completions$/, AUTO_PATH));
   const endpointForHost = req => paidEndpoints.find(candidate => new URL(candidate).host === req.get('host')) ?? endpoint;
+  const autoEndpointForHost = req => autoPaidEndpoints.find(candidate => new URL(candidate).host === req.get('host')) ?? autoPaidEndpoints[0];
   const upstream = new URL(upstreamUrl);
   if (upstream.protocol !== 'http:' || upstream.hostname !== '127.0.0.1' || upstream.pathname !== PATH) throw new Error('Upstream must be loopback inference endpoint');
   const pricedModels = normalizeModelIds(modelIds);
@@ -144,7 +149,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   const expertModels = expertModelIds === undefined
     ? ['k3.1-pro'].filter(id => pricedModels.includes(id))
     : normalizeModelIds(expertModelIds);
-  if (expertModels.length > 2 || expertModels.some(id => !pricedModels.includes(id))) throw new Error('Configure one or two priced expert model IDs');
+  if (expertModels.length > 8 || expertModels.some(id => !pricedModels.includes(id))) throw new Error('Configure 1–8 priced expert model IDs');
   // Optional second upstream: OpenRouter free models, served ONLY through the free
   // internal path (never billed). A model id in `openrouterFreeModelIds` routes to
   // OpenRouter instead of the loopback CPA. Present only when a key is configured.
@@ -237,6 +242,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
         : { upstreamUrl, upstreamKey, model: resolved };
   };
   const mcpEndpoint = new URL('/mcp', publicUrl).href;
+  const allPaidEndpoints = [...paidEndpoints, ...autoPaidEndpoints, mcpEndpoint];
   const scheme = new ExactEvmScheme();
   const baseline = await scheme.parsePrice('$0.001', BASE_NETWORK);
   if (!sameAddress(baseline.asset, BASE_USDC) || baseline.extra?.name !== 'USD Coin' || baseline.extra?.version !== '2') throw new Error('Unexpected direct-USDC policy');
@@ -288,6 +294,9 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   const probeDue = (model, now = Date.now()) => {
     const entry = health.get(model);
     if (!entry?.observed_at) return true;
+    if (entry.severity !== 'ok' && entry.resets_at_ms != null && now >= entry.resets_at_ms) {
+      return now - entry.observed_at >= 60_000;
+    }
     const free = freeIds.has(model);
     const every = entry.severity === 'ok' ? (free ? PROBE_EVERY_MS.freeOk : PROBE_EVERY_MS.paidOk) : (free ? PROBE_EVERY_MS.freeFailed : PROBE_EVERY_MS.paidFailed);
     return now - entry.observed_at >= every;
@@ -392,6 +401,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     CREATE TABLE IF NOT EXISTS postpriced_nonces (nonce TEXT PRIMARY KEY, invoice_hash TEXT NOT NULL, request_id TEXT NOT NULL, state TEXT NOT NULL, receipt TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
     CREATE UNIQUE INDEX IF NOT EXISTS postpriced_key ON postpriced_invoices(key_hash, request_hash) WHERE key_hash IS NOT NULL;
     CREATE INDEX IF NOT EXISTS postpriced_expiry ON postpriced_invoices(state, expires_at)`);
+  const apiKeys = createApiKeysStore(db);
   const l402 = l402Options ? createL402Rail({ db, ...l402Options, invoiceTtlMs: QUOTE_TTL_MS, endpoint, mcpEndpoint, modelIds: pricedModels, revision }) : null;
   const l402AnswerState = l402 ? db.prepare('SELECT state FROM l402_invoices WHERE answer_token_hash=?') : null;
   const byToken = db.prepare('SELECT * FROM postpriced_invoices WHERE token_hash=?');
@@ -471,6 +481,14 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
       try {
         if (generate) completion = await generate(body);
         else {
+          if (body.model !== AUTO_MODEL && !fallbackOnQuota) {
+            const entry = health.get(body.model);
+            if (entry && entry.severity !== 'ok' && !entry.stale) {
+              const status = entry.status?.startsWith('quota_') ? 429 : 503;
+              const resetAt = entry.resets_at_ms ? new Date(entry.resets_at_ms).toISOString() : null;
+              return { status, headers: {}, body: { error: 'Model temporarily unavailable', model: body.model, status: entry.status, ...(resetAt ? { reset_at: resetAt } : {}), requestId } };
+            }
+          }
           const candidates = resolveCandidates(body.model, { allowFallback: fallbackOnQuota, respectTariffCap: true }).slice(0, 6);
           if (!candidates.length) throw new Error('No healthy model available');
           for (let i = 0; i < candidates.length; i++) {
@@ -532,7 +550,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
       payment = decodePaymentSignatureHeader(paymentHeader);
       if (payment.x402Version !== 2) throw new Error('Invalid payment envelope');
       const paid = new URL(payment.resource?.url);
-      if (![...paidEndpoints, mcpEndpoint].some(candidate => paid.href.startsWith(`${candidate}?`)) || paid.searchParams.size !== 1 || !paid.searchParams.has('invoice')) throw new Error('Unknown paid resource');
+      if (!allPaidEndpoints.some(candidate => paid.href.startsWith(`${candidate}?`)) || paid.searchParams.size !== 1 || !paid.searchParams.has('invoice')) throw new Error('Unknown paid resource');
       token = paid.searchParams.get('invoice');
       if (!INVOICE_TOKEN.test(token)) throw new Error('Malformed invoice token');
     } catch { return failure(402, 'invalid_invoice'); }
@@ -625,7 +643,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
       // Only the internal GPU service supplies this callback. HTTP/MCP input cannot select it.
       if (generate && (typeof generate !== 'function' || input?.model !== ABL_MODEL)) throw new Error('Invalid GPU billing route');
       body = validateBody(input, generate ? [ABL_MODEL] : pricedModels);
-      if (![...paidEndpoints, mcpEndpoint].includes(resourceUrl)) throw new Error('Unknown paid resource');
+      if (!allPaidEndpoints.includes(resourceUrl)) throw new Error('Unknown paid resource');
       if (idempotencyKey !== undefined && (typeof idempotencyKey !== 'string' || !IDEMPOTENCY_KEY.test(idempotencyKey))) throw new Error('Idempotency-Key must be 8–128 letters, digits, dots, underscores or hyphens');
     } catch (error) { return failure(400, error.message); }
     const requestHash = hash(JSON.stringify(body));
@@ -664,7 +682,172 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     }
   };
   const askExpert = createExpert({ db, modelIds: expertModels, health, executePaid, executeFree: executeFreeExpert, mcpEndpoint, endpoint });
-  const authorizeExpert = token => bearerTokenMatches(token, expertBearer ?? internalBearer);
+  const authorizeApiKey = token => (token && isApiKeyCandidate(token) ? apiKeys.verify(token) : null);
+  const authorizeExpert = token => bearerTokenMatches(token, expertBearer ?? internalBearer) || !!authorizeApiKey(token);
+  const resolveSmartAuto = (body, overrideTier) => selectAutoCandidates(body, { servable: health.servable(concretePriced), tierOrder, contextMap: MODEL_CONTEXT, overrideTier });
+  const stripInternalFields = body => {
+    if (!body || typeof body !== 'object' || !Object.hasOwn(body, 'routing_mode')) return body;
+    const { routing_mode: _dropRoutingMode, ...rest } = body;
+    return rest;
+  };
+  const executeFreeChat = async (inputBody, { apiKey = null } = {}) => {
+    if (!inputBody || typeof inputBody !== 'object' || Array.isArray(inputBody)) return failure(400, 'JSON object required');
+    if (!Array.isArray(inputBody.messages) || inputBody.messages.length < 1) return failure(400, 'Supply at least one message');
+    const cleanBody = stripInternalFields(inputBody);
+    const requestedRaw = String(cleanBody.model ?? '').toLowerCase();
+    const autoAlias = (requestedRaw === 'router/auto' || requestedRaw === 'best') && pricedModels.includes(AUTO_MODEL) ? AUTO_MODEL : null;
+    const freeMatch = openrouterFree.find(id => typeof id === 'string' && id.toLowerCase() === requestedRaw);
+    const pricedMatch = autoAlias ?? pricedModels.find(id => typeof id === 'string' && id.toLowerCase() === requestedRaw);
+    const match = freeMatch ?? pricedMatch;
+    if (!match) return failure(404, 'Unknown model');
+    let candidates;
+    if (freeMatch) {
+      if (health.servable([freeMatch]).length === 0) return failure(503, 'Model temporarily unavailable');
+      candidates = [freeMatch];
+    } else if (match === AUTO_MODEL) {
+      candidates = resolveCandidates(AUTO_MODEL, { allowFallback: true, respectTariffCap: false }).filter(id => health.servable([id]).length > 0).slice(0, 6);
+      if (!candidates.length) return failure(503, 'No healthy upstream model available');
+    } else {
+      if (health.servable([match]).length === 0) {
+        const entry = health.get(match);
+        return {
+          status: entry?.status?.startsWith('quota_') ? 429 : 503,
+          headers: {},
+          body: { error: 'Model temporarily unavailable', model: match, status: entry?.status ?? 'never_probed', ...(entry?.resets_at_ms ? { reset_at: new Date(entry.resets_at_ms).toISOString() } : {}) },
+        };
+      }
+      candidates = [match];
+    }
+    for (let i = 0; i < candidates.length; i++) {
+      const candidate = candidates[i];
+      const { upstreamUrl: target, upstreamKey: targetKey, model: resolvedModel } = routeForModel(candidate);
+      const actualModel = resolvedModel ?? candidate;
+      const routed = withAnswerableBody({ ...cleanBody, model: actualModel, stream: false });
+      const previousSeq = health.get(actualModel)?.probe_seq;
+      try {
+        const response = await fetch(target, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${targetKey}` },
+          body: JSON.stringify(routed),
+          redirect: 'error',
+          signal: AbortSignal.timeout((actualModel || '').startsWith('devin-') ? 900000 : 600000),
+        });
+        const text = await response.text();
+        noteUpstream(actualModel, response.status, text, previousSeq);
+        if (!response.ok) {
+          if (RETRYABLE_UPSTREAM_STATUSES.has(response.status) && i + 1 < candidates.length) continue;
+          return { status: response.status, headers: {}, body: (() => { try { return JSON.parse(text); } catch { return { error: text || 'Upstream rejected' }; } })() };
+        }
+        const completion = JSON.parse(text);
+        if (apiKey) {
+          let usage = null;
+          try { usage = readUsage(completion); } catch {}
+          apiKeys.recordUsage(apiKey.id, usage ?? {});
+        }
+        return { status: 200, headers: { 'X-Charged-USDC': '0', 'X-Request-ID': randomUUID(), 'X-Router-Model': actualModel }, body: completion };
+      } catch {
+        noteUpstream(actualModel, 502, '');
+        if (i + 1 < candidates.length) continue;
+      }
+    }
+    return failure(502, 'Upstream unreachable');
+  };
+  async function proxyFreeChat(req, res, { candidates, requestedModel, apiKey = null, extraHeaders = {} }) {
+    const cleanBody = stripInternalFields(req.body ?? {});
+    let lastStatus = 502, lastText = JSON.stringify({ error: 'Upstream unreachable' }), lastType = 'application/json';
+    for (let i = 0; i < candidates.length; i++) {
+      const candidate = candidates[i];
+      const { upstreamUrl: target, upstreamKey: targetKey, model: resolvedModel } = routeForModel(candidate);
+      const actualModel = resolvedModel ?? candidate;
+      const baseForward = cleanBody.stream && apiKey
+        ? { ...cleanBody, stream_options: { ...(cleanBody.stream_options || {}), include_usage: true } }
+        : cleanBody;
+      const routed = withAnswerableBody({ ...baseForward, model: actualModel });
+      const previousSeq = health.get(actualModel)?.probe_seq;
+      try {
+        const response = await fetch(target, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${targetKey}` },
+          body: JSON.stringify(routed),
+          redirect: 'error',
+          signal: AbortSignal.timeout((routed.model || '').startsWith('devin-') ? 900000 : 600000),
+        });
+        if (!response.ok) {
+          const text = await response.text();
+          noteUpstream(actualModel, response.status, text);
+          lastStatus = response.status;
+          lastText = text;
+          lastType = 'application/json';
+          if (RETRYABLE_UPSTREAM_STATUSES.has(response.status) && i + 1 < candidates.length) continue;
+          res.status(response.status).set(extraHeaders).type('application/json').send(text);
+          return;
+        }
+        res.set('X-Router-Model', actualModel);
+        if (actualModel !== requestedModel) res.set('X-Router-Fallback-From', requestedModel);
+        if (apiKey) res.set('X-Router-Auth', 'api_key');
+        for (const [k, v] of Object.entries(extraHeaders)) res.set(k, v);
+        if (cleanBody.stream) {
+          // Real streaming: pass the upstream SSE through unmodified (reasoning stays
+          // in `delta.reasoning_content`, the answer stays in `delta.content`).
+          res.status(response.status);
+          res.set('Content-Type', response.headers.get('content-type') || 'text/event-stream; charset=utf-8');
+          res.set('Cache-Control', 'no-cache, no-store');
+          res.set('X-Accel-Buffering', 'no');
+          res.flushHeaders();
+          const source = Readable.fromWeb(response.body);
+          let sseBuffer = '', finalUsage = null, usageRecorded = false;
+          const finishKeyUsage = () => {
+            if (!apiKey || usageRecorded) return;
+            usageRecorded = true;
+            apiKeys.recordUsage(apiKey.id, finalUsage ?? {});
+          };
+          const observer = observeSseHealth({
+            failure: () => noteUpstream(actualModel, 502, ''),
+            success: () => {
+              finishKeyUsage();
+              if (health.get(actualModel)?.probe_seq === previousSeq) health.record({ model: actualModel, status: 'healthy', detail: 'complete upstream stream' });
+            },
+          });
+          if (apiKey) {
+            source.on('data', chunk => {
+              sseBuffer += chunk.toString('utf8');
+              const events = sseBuffer.split(/\r?\n\r?\n/);
+              sseBuffer = events.pop() ?? '';
+              for (const event of events) {
+                for (const line of event.split(/\r?\n/)) {
+                  if (!line.startsWith('data:')) continue;
+                  const payload = line.slice(5).trim();
+                  if (!payload || payload === '[DONE]') continue;
+                  try { const parsed = JSON.parse(payload); if (parsed.usage) finalUsage = readUsage(parsed); } catch {}
+                }
+              }
+            });
+          }
+          source.on('end', finishKeyUsage);
+          source.on('error', error => { noteUpstream(actualModel, 502, ''); observer.destroy(); res.destroy(error); });
+          observer.on('error', error => { noteUpstream(actualModel, 502, ''); source.destroy(); res.destroy(error); });
+          res.on('close', () => { finishKeyUsage(); if (!source.readableEnded) source.destroy(); observer.destroy(); });
+          source.pipe(observer).pipe(res);
+          return;
+        }
+        const text = await response.text();
+        noteUpstream(actualModel, response.status, text, previousSeq);
+        if (apiKey) {
+          let usage = null;
+          try { usage = readUsage(JSON.parse(text)); } catch {}
+          apiKeys.recordUsage(apiKey.id, usage ?? {});
+        }
+        res.status(response.status).type(response.headers.get('content-type') || 'application/json').send(text);
+        return;
+      } catch (error) {
+        noteUpstream(actualModel, 502, '');
+        lastStatus = 502;
+        lastText = JSON.stringify({ error: 'Upstream unreachable', detail: error.message });
+        if (i + 1 < candidates.length) continue;
+      }
+    }
+    res.status(lastStatus).set(extraHeaders).type(lastType).send(lastText);
+  }
 
   const app = express();
   app.disable('x-powered-by');
@@ -675,8 +858,8 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
       'Cache-Control': 'no-store',
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Authorization, Content-Type, Idempotency-Key, PAYMENT-SIGNATURE, HTTP-Referer, X-Title',
-      'Access-Control-Expose-Headers': 'PAYMENT-REQUIRED, PAYMENT-RESPONSE, WWW-Authenticate, X-Request-ID, X-Charged-USDC, X-Idempotent-Replay, X-Invoice, X-Usage-Input-Tokens, X-Usage-Output-Tokens, X-Credit-Charged-USDC, X-Credit-Balance-USDC',
+      'Access-Control-Allow-Headers': 'Authorization, Content-Type, Idempotency-Key, PAYMENT-SIGNATURE, HTTP-Referer, X-Title, X-Router-Tier',
+      'Access-Control-Expose-Headers': 'PAYMENT-REQUIRED, PAYMENT-RESPONSE, WWW-Authenticate, X-Request-ID, X-Charged-USDC, X-Idempotent-Replay, X-Invoice, X-Usage-Input-Tokens, X-Usage-Output-Tokens, X-Credit-Charged-USDC, X-Credit-Balance-USDC, X-Router-Model, X-Router-Fallback-From, X-Router-Auth, X-Router-Auto-Tier, X-Router-Auto-Reason',
     });
     if (req.method === 'OPTIONS') return res.status(204).end();
     next();
@@ -725,7 +908,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
       if (abliterated?.status().enabled) catalog.data.push({ ...abliterated.catalog, availability: abliterated.status().state });
       res.json(catalog);
     });
-    const ALLMODELS_FALLBACKS = new Set(['kimi-k3.1-pro', 'deepseek-v4.1-flash-uncensored', 'glm-5.3']);
+    const ALLMODELS_FALLBACKS = new Set(['kimi-k3.1-pro', 'deepseek-v4.1-flash-uncensored']);
     const bucketForModel = id => kimiModels.includes(id)
       ? 'kimi'
       : ZAI_MODELS.has(id)
@@ -778,6 +961,25 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     };
     internal.get('/quota', quotaHandler);
     internal.get('/health', quotaHandler);
+    internal.post('/keys', (req, res) => {
+      if (!bearerTokenMatches(readBearerToken(req), internalBearer)) return res.status(401).json({ error: 'Unauthorized' });
+      try {
+        const created = apiKeys.create(req.body?.name);
+        return res.status(201).json(created);
+      } catch (error) {
+        return res.status(400).json({ error: error.message });
+      }
+    });
+    internal.get('/keys', (req, res) => {
+      if (!bearerTokenMatches(readBearerToken(req), internalBearer)) return res.status(401).json({ error: 'Unauthorized' });
+      return res.json({ object: 'list', data: apiKeys.list() });
+    });
+    internal.delete('/keys/:id', (req, res) => {
+      if (!bearerTokenMatches(readBearerToken(req), internalBearer)) return res.status(401).json({ error: 'Unauthorized' });
+      const revoked = apiKeys.revoke(req.params.id);
+      if (!revoked) return res.status(404).json({ error: 'API key not found' });
+      return res.json(revoked);
+    });
     internal.post('/chat/completions', async (req, res) => {
       if (!bearerTokenMatches(readBearerToken(req), internalBearer)) return res.status(401).json({ error: 'Unauthorized' });
       const body = req.body ?? {};
@@ -795,66 +997,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
         ? [freeMatch]
         : resolveCandidates(match, { allowFallback, respectTariffCap: false }).slice(0, 6);
       if (!candidates.length) return res.status(503).json({ error: 'No healthy upstream model available' });
-      let lastStatus = 502, lastText = JSON.stringify({ error: 'Upstream unreachable' }), lastType = 'application/json';
-      for (let i = 0; i < candidates.length; i++) {
-        const candidate = candidates[i];
-        const { upstreamUrl: target, upstreamKey: targetKey, model: resolvedModel } = routeForModel(candidate);
-        const actualModel = resolvedModel ?? candidate;
-        const routed = withAnswerableBody({ ...body, model: actualModel });
-        const previousSeq = health.get(actualModel)?.probe_seq;
-        try {
-          const response = await fetch(target, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${targetKey}` },
-            body: JSON.stringify(routed),
-            redirect: 'error',
-            signal: AbortSignal.timeout((routed.model || '').startsWith('devin-') ? 900000 : 600000),
-          });
-          if (!response.ok) {
-            const text = await response.text();
-            noteUpstream(actualModel, response.status, text);
-            lastStatus = response.status;
-            lastText = text;
-            lastType = 'application/json';
-            if (RETRYABLE_UPSTREAM_STATUSES.has(response.status) && i + 1 < candidates.length) continue;
-            res.status(response.status).type('application/json').send(text);
-            return;
-          }
-          res.set('X-Router-Model', actualModel);
-          if (actualModel !== match) res.set('X-Router-Fallback-From', match);
-          if (body.stream) {
-            // Real streaming: pass the upstream SSE through unmodified (reasoning stays
-            // in `delta.reasoning_content`, the answer stays in `delta.content`).
-            res.status(response.status);
-            res.set('Content-Type', response.headers.get('content-type') || 'text/event-stream; charset=utf-8');
-            res.set('Cache-Control', 'no-cache, no-store');
-            res.set('X-Accel-Buffering', 'no');
-            res.flushHeaders();
-            const source = Readable.fromWeb(response.body);
-            const observer = observeSseHealth({
-              failure: () => noteUpstream(actualModel, 502, ''),
-              success: () => {
-                if (health.get(actualModel)?.probe_seq === previousSeq) health.record({ model: actualModel, status: 'healthy', detail: 'complete upstream stream' });
-              },
-            });
-            source.on('error', error => { noteUpstream(actualModel, 502, ''); observer.destroy(); res.destroy(error); });
-            observer.on('error', error => { noteUpstream(actualModel, 502, ''); source.destroy(); res.destroy(error); });
-            res.on('close', () => { if (!source.readableEnded) source.destroy(); observer.destroy(); });
-            source.pipe(observer).pipe(res);
-            return;
-          }
-          const text = await response.text();
-          noteUpstream(actualModel, response.status, text, previousSeq);
-          res.status(response.status).type(response.headers.get('content-type') || 'application/json').send(text);
-          return;
-        } catch (error) {
-          noteUpstream(actualModel, 502, '');
-          lastStatus = 502;
-          lastText = JSON.stringify({ error: 'Upstream unreachable', detail: error.message });
-          if (i + 1 < candidates.length) continue;
-        }
-      }
-      res.status(lastStatus).type(lastType).send(lastText);
+      return proxyFreeChat(req, res, { candidates, requestedModel: match });
     });
     app.use('/v1/internal', internal);
   }
@@ -862,7 +1005,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   app.use('/mcp/expert', express.json({ limit: '256kb', strict: true }));
   mountPublicModelTests(app, { db, models: { ...models, data: models.data.filter(row => !isBlockrun(row.id) && row.id !== AUTO_MODEL), tariffs: models.tariffs.filter(row => !isBlockrun(row.model) && row.model !== AUTO_MODEL) }, displayModels: { ...models, data: [...models.data.filter(row => row.id !== AUTO_MODEL), ...buildFreeCatalog(openrouterFree).data] }, health, routeForModel, adaptiveThinking, answerable, origin: publicUrl.origin });
   app.use(express.json({ limit: '100mb', strict: true }));
-  app.get('/healthz', (_req, res) => res.json({ status: 'ok', version: APP_VERSION, built_at: process.env.BUILT_AT || null, built_by: process.env.BUILT_BY || null, revision, network: BASE_NETWORK, mode: POSTPRICED_MODE, streaming: 'prepaid-realtime-sse', rails: ['x402', ...(l402 ? ['l402'] : [])], ...(orbsContract ? { orbs: true } : {}) }));
+  app.get('/healthz', (_req, res) => res.json({ status: 'ok', version: APP_VERSION, built_at: process.env.BUILT_AT || null, built_by: process.env.BUILT_BY || null, revision, network: BASE_NETWORK, mode: POSTPRICED_MODE, streaming: 'prepaid-realtime-sse', rails: ['x402', ...(l402 ? ['l402'] : [])], ...(orbsContract ? { orbs: true, orbs_healthy: orbsContract.healthStatus().healthy } : {}) }));
   app.get('/v1/models', (_req, res) => res.json(servableModels()));
   app.get(/^\/v1\/models\/(.+)$/, (req, res) => {
     const requested = decodeURIComponent(req.params[0] || '').toLowerCase();
@@ -870,12 +1013,97 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     if (!found) return res.status(404).json({ error: 'Model unavailable' });
     res.json(found);
   });
+  app.post(PATH, async (req, res, next) => {
+    const token = readBearerToken(req);
+    if (!isApiKeyCandidate(token)) return next();
+    const apiKey = apiKeys.verify(token);
+    if (!apiKey) return res.status(401).json({ error: 'Invalid or revoked API key' });
+    const body = req.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body) || !Array.isArray(body.messages) || body.messages.length < 1) {
+      return res.status(400).json({ error: 'Supply at least one message' });
+    }
+    const requestedRaw = String(body.model ?? '').toLowerCase();
+    const autoAlias = (requestedRaw === 'router/auto' || requestedRaw === 'best') && pricedModels.includes(AUTO_MODEL) ? AUTO_MODEL : null;
+    const freeMatch = openrouterFree.find(id => typeof id === 'string' && id.toLowerCase() === requestedRaw);
+    const pricedMatch = autoAlias ?? pricedModels.find(id => typeof id === 'string' && id.toLowerCase() === requestedRaw);
+    const match = freeMatch ?? pricedMatch;
+    if (!match) return res.status(404).json({ error: 'Unknown model' });
+    if (freeMatch) {
+      if (health.servable([freeMatch]).length === 0) return res.status(503).json({ error: 'Model temporarily unavailable', model: freeMatch });
+      return proxyFreeChat(req, res, { candidates: [freeMatch], requestedModel: freeMatch, apiKey });
+    }
+    if (match === AUTO_MODEL) {
+      const candidates = resolveCandidates(AUTO_MODEL, { allowFallback: true, respectTariffCap: false }).filter(id => health.servable([id]).length > 0).slice(0, 6);
+      if (!candidates.length) return res.status(503).json({ error: 'No healthy upstream model available' });
+      return proxyFreeChat(req, res, { candidates, requestedModel: AUTO_MODEL, apiKey });
+    }
+    if (health.servable([match]).length === 0) {
+      const entry = health.get(match);
+      const status = entry?.status?.startsWith('quota_') ? 429 : 503;
+      const resetAt = entry?.resets_at_ms ? new Date(entry.resets_at_ms).toISOString() : null;
+      return res.status(status).json({ error: 'Model temporarily unavailable', model: match, status: entry?.status ?? 'never_probed', ...(resetAt ? { reset_at: resetAt } : {}) });
+    }
+    return proxyFreeChat(req, res, { candidates: [match], requestedModel: match, apiKey });
+  });
+  app.post(AUTO_PATH, async (req, res, next) => {
+    const body = req.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body) || !Array.isArray(body.messages) || body.messages.length < 1) {
+      return res.status(400).json({ error: 'Supply at least one message' });
+    }
+    const token = readBearerToken(req);
+    const isInternal = internalBearer != null && bearerTokenMatches(token, internalBearer);
+    const isApiCand = !isInternal && isApiKeyCandidate(token);
+    const apiKey = isApiCand ? apiKeys.verify(token) : null;
+    if (isApiCand && !apiKey) return res.status(401).json({ error: 'Invalid or revoked API key' });
+
+    const cleanBody = stripInternalFields(body);
+    const overrideTier = req.get('X-Router-Tier') || body.routing_mode;
+    const { decision, candidates } = resolveSmartAuto(cleanBody, overrideTier);
+    const autoHeaders = { 'X-Router-Auto-Tier': decision.tier, 'X-Router-Auto-Reason': decision.reason };
+    res.set(autoHeaders);
+
+    if (isInternal || apiKey) {
+      if (!candidates.length) return res.status(503).json({ error: 'No healthy upstream model available' });
+      return proxyFreeChat(req, res, { candidates: candidates.slice(0, 6), requestedModel: AUTO_MODEL, apiKey, extraHeaders: autoHeaders });
+    }
+
+    // Paid retry recovery on /v1/auto/chat/completions must preserve the originally
+    // invoiced model even if live availability shifted between challenge and settle.
+    let pinnedModel = null;
+    const paymentHeader = req.get('PAYMENT-SIGNATURE');
+    if (paymentHeader) {
+      try {
+        const payment = decodePaymentSignatureHeader(paymentHeader);
+        const paid = new URL(payment.resource?.url);
+        const invToken = paid.searchParams.get('invoice');
+        if (INVOICE_TOKEN.test(invToken ?? '')) pinnedModel = byToken.get(hash(invToken))?.model ?? null;
+      } catch { /* let settlePaid handle invalid payment */ }
+    }
+    if (!pinnedModel) {
+      const idempotencyKey = req.get('Idempotency-Key');
+      if (idempotencyKey && IDEMPOTENCY_KEY.test(idempotencyKey)) {
+        const rows = db.prepare('SELECT model, request_hash FROM postpriced_invoices WHERE key_hash=?').all(hash(idempotencyKey));
+        for (const row of rows) {
+          if (hash(JSON.stringify({ ...cleanBody, model: row.model })) === row.request_hash) { pinnedModel = row.model; break; }
+        }
+      }
+    }
+    if (pinnedModel) {
+      req.autoSmart = { decision, candidates: [pinnedModel] };
+      req.body = { ...cleanBody, model: pinnedModel };
+      return next();
+    }
+    if (!candidates.length) return res.status(503).json({ error: 'No healthy upstream model available' });
+    req.autoSmart = { decision, candidates };
+    req.body = { ...cleanBody, model: candidates[0] };
+    return next();
+  });
   mountPrepaidStreaming({ app, db, facilitator, sellerAddress, endpoint, endpoints: paidEndpoints, modelIds: pricedModels.filter(id => !isBlockrun(id)), routeForModel, resolveCandidates: id => resolveCandidates(id, { allowFallback: fallbackOnQuota, respectTariffCap: true }), shapeBody: withAnswerableBody, maxOutputFor: maxOutputForModel, noteUpstream, health, l402: l402Options });
-  app.post(PATH, async (req, res) => {
-    const result = await executePaid({ body: req.body, paymentHeader: req.get('PAYMENT-SIGNATURE'), authorization: /^(?:L402|Payment)(?:\s|$)/i.test(req.get('Authorization') || '') ? req.get('Authorization') : undefined, resourceUrl: endpointForHost(req), idempotencyKey: req.get('Idempotency-Key') });
+  app.post([PATH, AUTO_PATH], async (req, res) => {
+    const result = await executePaid({ body: req.body, paymentHeader: req.get('PAYMENT-SIGNATURE'), authorization: /^(?:L402|Payment)(?:\s|$)/i.test(req.get('Authorization') || '') ? req.get('Authorization') : undefined, resourceUrl: req.path === AUTO_PATH ? autoEndpointForHost(req) : endpointForHost(req), idempotencyKey: req.get('Idempotency-Key') });
     res.status(result.status).set(result.headers).send(result.body);
   });
-  const core = { probeDue, app, db, l402, version: APP_VERSION, executePaid, askExpert, authorizeExpert, askAbliterated, gpuStatus, authorizeGpuOwner, gpuStart: abliterated?.arm, gpuStop: abliterated?.stop, getPaymentRequired, estimateQuote, models, availableModels: () => buildCatalog(servablePriced()), mcpEndpoint, modelIds: pricedModels, pricing: { ...TARIFF }, tariffs: modelTariffMap(pricedModels), health, limits, paymentMode: POSTPRICED_MODE, network: BASE_NETWORK, asset: BASE_USDC, facilitatorUrl, orbs: orbsContract };
+  const core = { probeDue, app, db, l402, apiKeys, authorizeApiKey, executeFreeChat, version: APP_VERSION, executePaid, askExpert, authorizeExpert, askAbliterated, gpuStatus, authorizeGpuOwner, gpuStart: abliterated?.arm, gpuStop: abliterated?.stop, getPaymentRequired, estimateQuote, models, availableModels: () => buildCatalog(servablePriced()), mcpEndpoint, modelIds: pricedModels, pricing: { ...TARIFF }, tariffs: modelTariffMap(pricedModels), health, limits, paymentMode: POSTPRICED_MODE, network: BASE_NETWORK, asset: BASE_USDC, facilitatorUrl, orbs: orbsContract };
   mountMcp(app, core);
   // The internal credit-health endpoint is only mounted with a bearer, and never on
   // the payment path: it answers no 402, journals nothing and settles nothing.
@@ -887,26 +1115,48 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   if (internalBearer != null && Number.isFinite(creditProbeIntervalMs) && creditProbeIntervalMs > 0) {
     const probeCtx = { routeForModel, timeoutMs: probeTimeoutMs, background: true, adaptiveThinking, thinkingConsuming, answerable };
     let warming = false;
+    const probeModelGroup = async list => {
+      if (!list.length) return;
+      await Promise.all([
+        health.probeAll(list.filter(model => !ZAI_MODELS.has(model)), probeCtx),
+        // Probe Z.ai sequentially alongside non-Z.ai probes so its per-key concurrency
+        // limit never triggers false 429s and never waits behind slow AllModels timeouts.
+        (async () => {
+          for (const zModel of list.filter(model => ZAI_MODELS.has(model))) {
+            await health.probe(zModel, probeCtx);
+          }
+        })(),
+      ]);
+    };
     const warmCredits = async () => {
       if (warming) return;
       warming = true;
       try {
         const due = probableModels.filter(model => probeDue(model));
         await Promise.all([
-          health.probeAll(due.filter(model => !ZAI_MODELS.has(model)), probeCtx),
-          // Probe Z.ai sequentially alongside non-Z.ai probes so its per-key concurrency
-          // limit never triggers false 429s and never waits behind slow AllModels timeouts.
-          (async () => {
-            for (const zModel of due.filter(model => ZAI_MODELS.has(model))) {
-              await health.probe(zModel, probeCtx);
-            }
-          })(),
+          probeModelGroup(due),
+          orbsContract?.checkHealth?.().catch(() => {}),
         ]);
+      } catch {} finally { warming = false; }
+    };
+    const warmDueResets = async () => {
+      if (warming) return;
+      const now = Date.now();
+      const dueResets = probableModels.filter(model => {
+        const entry = health.get(model);
+        return entry && entry.severity !== 'ok' && entry.resets_at_ms != null && now >= entry.resets_at_ms && probeDue(model, now);
+      });
+      if (!dueResets.length) return;
+      warming = true;
+      try {
+        await probeModelGroup(dueResets);
       } catch {} finally { warming = false; }
     };
     warmCredits();
     const creditTimer = setInterval(warmCredits, creditProbeIntervalMs);
     creditTimer.unref?.();
+    const resetTimer = setInterval(warmDueResets, 60_000);
+    resetTimer.unref?.();
   }
   app.use(express.static(fileURLToPath(new URL('./public', import.meta.url)), { dotfiles: 'deny', index: 'index.html', maxAge: 0 }));
   app.use((_req, res) => res.status(404).json({ error: 'Not found' }));

@@ -84,7 +84,7 @@ const jsonText = value => [{ type: 'text', text: JSON.stringify(value) }];
  * Arguments are validated against the declared schemas by the SDK before the
  * handler runs, so an invalid call can never reach a settlement.
  */
-export function createMcpServer(core, { expertOnly = false, tokenAccess = false, ownerAccess = false } = {}) {
+export function createMcpServer(core, { expertOnly = false, tokenAccess = false, ownerAccess = false, apiKey = null } = {}) {
   for (const member of ['executePaid', 'getPaymentRequired', 'models', 'mcpEndpoint']) {
     if (!core?.[member]) throw new Error(`createMcpServer requires core.${member}`);
   }
@@ -181,6 +181,9 @@ export function createMcpServer(core, { expertOnly = false, tokenAccess = false,
     };
     const payment = extractPaymentFromMeta(extra);
     const lightningAuthorization = extra?._meta?.['l402/authorization'];
+    if ((tokenAccess || apiKey) && !payment && !lightningAuthorization && typeof core.executeFreeChat === 'function') {
+      return toToolResult(await core.executeFreeChat(body, { apiKey }));
+    }
     // Always delegate to the shared core. With no payment it returns the native
     // PaymentRequired; in the exact-after-answer mode that call also prepares the
     // bounded answer and quotes the ACTUAL metered amount, so the retry below must
@@ -255,10 +258,12 @@ export function createMcpServer(core, { expertOnly = false, tokenAccess = false,
  */
 export function mountMcp(app, core) {
   const handler = async (req, res) => {
-    const ownerAccess = !!core.authorizeGpuOwner?.(readBearerToken(req));
-    const tokenAccess = ownerAccess || !!core.authorizeExpert?.(readBearerToken(req));
+    const token = readBearerToken(req);
+    const ownerAccess = !!core.authorizeGpuOwner?.(token);
+    const apiKey = ownerAccess ? null : (core.authorizeApiKey?.(token) ?? null);
+    const tokenAccess = ownerAccess || !!core.authorizeExpert?.(token) || !!apiKey;
     if ((core.askExpert || core.askAbliterated) && req.get('Authorization') && !tokenAccess) return res.status(401).json({ error: 'Invalid access token; no paid fallback' });
-    const server = createMcpServer(core, { expertOnly: req.path === '/mcp/expert' || req.path === '/mcp/expert/', tokenAccess, ownerAccess });
+    const server = createMcpServer(core, { expertOnly: req.path === '/mcp/expert' || req.path === '/mcp/expert/', tokenAccess, ownerAccess, apiKey });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on('close', () => {
       transport.close().catch(() => {});

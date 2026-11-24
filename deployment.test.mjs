@@ -8,7 +8,7 @@ test('the live deployment catalog starts, excludes direct Codex/Claude and OpenR
   const config = JSON.parse(readFileSync(new URL('./deployment-direct.json', import.meta.url), 'utf8'));
   assert.deepEqual(normalizeModelIds(config.modelIds), config.modelIds);
   assert.equal(config.modelIds.length, 36, 'auto + 12 Antigravity + 10 Z.ai + 7 allmodels/open-weights + 6 Kimi models are configured');
-  assert.ok(config.modelIds.includes('auto') && config.fallbackOnQuota === true, 'tiered auto-fallback is enabled');
+  assert.ok(config.modelIds.includes('auto') && config.fallbackOnQuota === false, 'strict availability is enforced for explicit models; auto uses tiered fallback');
   assert.ok(config.modelIds.includes('glm-5.4') && config.modelIds.includes('glm-5.3-flash'), 'Z.ai Coding Plan GLM 5.4 family is configured');
   assert.equal(config.autoTierOrder[0], 'gemini-4-hydrogen-xhigh');
   assert.ok(config.autoTierOrder.every(id => config.modelIds.includes(id) && id !== 'auto'));
@@ -20,7 +20,8 @@ test('the live deployment catalog starts, excludes direct Codex/Claude and OpenR
     assert.ok(!config.modelIds.includes(model), `${model} stays retired`);
   }
   assert.deepEqual(config.openrouterFreeModelIds, [], 'OpenRouter free models are removed completely');
-  assert.deepEqual(config.expertModelIds, ['k3.1-pro'], 'the expert slot routes through Kimi');
+  assert.deepEqual(config.expertModelIds, ['gemini-4-hydrogen-xhigh', 'claude-opus-5-5-high', 'k3.1-pro', 'glm-5.4', 'gemini-4-neon-xhigh'], 'multi-expert failover chain across healthy pools');
+  assert.ok(config.expertModelIds.every(id => config.modelIds.includes(id)));
   assert.deepEqual(config.modelIds.filter(model => model.startsWith('muse-')), []);
   for (const model of ['gemini-4-argon-high', 'gemini-4-hydrogen-xhigh', 'gemini-3-flash', 'gpt-oss-120b-medium', 'claude-opus-5-5-high', 'claude-sonnet-5-5-high', 'deepseek-v4.1-flash-abliterated', 'deepseek-v4.1-flash-uncensored', 'glm-5.3', 'kimi-k3.1-pro']) {
     assert.ok(config.modelIds.includes(model), `${model} is exposed`);

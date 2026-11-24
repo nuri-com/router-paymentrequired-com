@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import express from 'express';
+import { once } from 'node:events';
 import { VISION_MODELS, TIER_PREFERENCES, classifyTask, selectAutoCandidates } from './auto-router.mjs';
+import { createApp } from './server.mjs';
+import deploymentConfig from './deployment-direct.json' with { type: 'json' };
 
 test('classifyTask selects fast for short simple prompts', () => {
   const res = classifyTask({
@@ -203,4 +207,139 @@ test('selectAutoCandidates filters by 1.2x context window and sorts descending w
   });
   assert.deepEqual(noneFit.candidates, ['ctx-8k-a', 'ctx-8k-b', 'ctx-4k']);
   assert.ok(TIER_PREFERENCES.balanced.length > 0);
+});
+
+async function listen(t, app) {
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); return new Promise(r => server.close(r)); });
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+test('POST /v1/auto/chat/completions, strict explicit model 429s, probeDue reset recovery, and /healthz orbs_healthy', async t => {
+  const INTERNAL = 'fixture-auto-router-bearer';
+  const MODELS = ['gemini-4-hydrogen-xhigh', 'glm-5.4', 'gemini-3-flash'];
+  const seenModels = [];
+  let orbdStatus = 500;
+
+  const upstream = express();
+  upstream.use(express.json());
+  upstream.post('/v1/chat/completions', (req, res) => {
+    seenModels.push(req.body.model);
+    res.json({
+      id: 'chatcmpl-auto-test',
+      model: req.body.model,
+      choices: [{ message: { role: 'assistant', content: `served by ${req.body.model}` } }],
+      usage: { prompt_tokens: 10, completion_tokens: 6 },
+    });
+  });
+  const upstreamUrl = await listen(t, upstream);
+
+  const orbd = express();
+  orbd.get('/healthz', (_req, res) => (orbdStatus === 200 ? res.json({ status: 'ok', counts: {} }) : res.status(orbdStatus).end()));
+  const orbdUrl = await listen(t, orbd);
+
+  const core = await createApp({
+    paymentMode: 'exact-after-answer',
+    network: 'eip155:8453',
+    sellerAddress: '0xd353663587c3eFbeF566cbA5527D755D624E0205',
+    endpoint: 'https://router.paymentrequired.com/v1/chat/completions',
+    upstreamUrl: upstreamUrl + '/v1/chat/completions',
+    upstreamKey: 'fixture-upstream-key',
+    dbPath: ':memory:',
+    modelIds: ['auto', ...MODELS],
+    autoTierOrder: MODELS,
+    expertModelIds: ['gemini-4-hydrogen-xhigh', 'glm-5.4'],
+    fallbackOnQuota: false,
+    internalBearer: INTERNAL,
+    orbs: { orbdUrl, ownerBearer: INTERNAL, config: deploymentConfig.orbs },
+    facilitator: { getSupported: async () => ({ kinds: [{ x402Version: 2, scheme: 'exact', network: 'eip155:8453' }] }) },
+  });
+  t.after(() => core.db.close());
+  for (const m of MODELS) core.health.record({ model: m, status: 'healthy' });
+  const url = await listen(t, core.app);
+
+  // /healthz orbs_healthy reflects orbd.checkHealth()
+  assert.equal((await (await fetch(url + '/healthz')).json()).orbs_healthy, null);
+  await core.orbs.checkHealth();
+  assert.equal((await (await fetch(url + '/healthz')).json()).orbs_healthy, false);
+  orbdStatus = 200;
+  await core.orbs.checkHealth();
+  const hz = await (await fetch(url + '/healthz')).json();
+  assert.equal(hz.orbs, true);
+  assert.equal(hz.orbs_healthy, true);
+
+  // Smart auto-router picks fast for short simple prompt, frontier for tools/reasoning
+  const fastRes = await fetch(url + '/v1/auto/chat/completions', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${INTERNAL}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messages: [{ role: 'user', content: 'Say hi' }] }),
+  });
+  assert.equal(fastRes.status, 200);
+  assert.equal(fastRes.headers.get('x-router-auto-tier'), 'fast');
+  assert.equal(fastRes.headers.get('x-router-auto-reason'), 'short_simple_prompt');
+  assert.equal(fastRes.headers.get('x-router-model'), 'gemini-3-flash');
+
+  const frontierRes = await fetch(url + '/v1/auto/chat/completions', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${INTERNAL}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      messages: [{ role: 'user', content: 'Check weather' }],
+      tools: [{ type: 'function', function: { name: 'weather' } }],
+    }),
+  });
+  assert.equal(frontierRes.status, 200);
+  assert.equal(frontierRes.headers.get('x-router-auto-tier'), 'frontier');
+  assert.equal(frontierRes.headers.get('x-router-auto-reason'), 'tool_use');
+  assert.equal(frontierRes.headers.get('x-router-model'), 'gemini-4-hydrogen-xhigh');
+
+  // Unpaid public /v1/auto/chat/completions returns 402 with auto headers & auto invoice URL
+  const unpaidAuto = await fetch(url + '/v1/auto/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'auto-unpaid-key-1' },
+    body: JSON.stringify({ messages: [{ role: 'user', content: 'Ping' }] }),
+  });
+  assert.equal(unpaidAuto.status, 402);
+  assert.equal(unpaidAuto.headers.get('x-router-auto-tier'), 'fast');
+  const payReq = JSON.parse(Buffer.from(unpaidAuto.headers.get('payment-required'), 'base64').toString('utf8'));
+  assert.match(payReq.resource.url, /^https:\/\/router\.paymentrequired\.com\/v1\/auto\/chat\/completions\?invoice=/);
+
+  // Strict availability: putting gemini-4-hydrogen-xhigh in cooldown hides it and rejects explicit requests without swapping
+  const friendKey = core.apiKeys.create('Strict Tester').api_key;
+  const resetSeconds = 3600;
+  core.health.record({ model: 'gemini-4-hydrogen-xhigh', status: 'quota_cooldown', severity: 'warn', detail: 'cooldown', resets_in_seconds: resetSeconds });
+  assert.ok(!core.availableModels().data.some(m => m.id === 'gemini-4-hydrogen-xhigh'));
+
+  const strictFriend = await fetch(url + '/v1/chat/completions', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${friendKey}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'gemini-4-hydrogen-xhigh', messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(strictFriend.status, 429);
+  const strictBody = await strictFriend.json();
+  assert.equal(strictBody.model, 'gemini-4-hydrogen-xhigh');
+  assert.ok(typeof strictBody.reset_at === 'string' && strictBody.reset_at.includes('T'));
+
+  const strictPaid = await core.executePaid({ body: { model: 'gemini-4-hydrogen-xhigh', messages: [{ role: 'user', content: 'hi' }] } });
+  assert.equal(strictPaid.status, 429);
+  assert.equal(strictPaid.body.model, 'gemini-4-hydrogen-xhigh');
+
+  // Auto-router still works seamlessly by picking next healthy frontier model (glm-5.4)
+  const autoAfterCooldown = await fetch(url + '/v1/auto/chat/completions', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${friendKey}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messages: [{ role: 'user', content: 'Call tool' }], tools: [{ type: 'function', function: { name: 'x' } }] }),
+  });
+  assert.equal(autoAfterCooldown.status, 200);
+  assert.equal(autoAfterCooldown.headers.get('x-router-model'), 'glm-5.4');
+
+  // probeDue becomes true once resets_at_ms passes (after 60s guard), even before 15m failed backoff
+  const entry = core.health.get('gemini-4-hydrogen-xhigh');
+  assert.ok(entry.resets_at_ms > entry.observed_at);
+  assert.equal(core.probeDue('gemini-4-hydrogen-xhigh', entry.observed_at + 120_000), false, 'still in cooldown before reset');
+  core.health.record({ model: 'gemini-4-hydrogen-xhigh', status: 'quota_cooldown', severity: 'warn', detail: 'short cooldown', resets_in_seconds: 10 });
+  const shortEntry = core.health.get('gemini-4-hydrogen-xhigh');
+  assert.equal(core.probeDue('gemini-4-hydrogen-xhigh', shortEntry.observed_at + 59_000), false, 'respects 60s guard');
+  assert.equal(core.probeDue('gemini-4-hydrogen-xhigh', shortEntry.observed_at + 61_000), true, 're-probes immediately once reset elapsed');
+  assert.ok(!seenModels.includes('gemini-4-hydrogen-xhigh-unexpected'));
 });

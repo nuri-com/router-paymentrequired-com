@@ -82,9 +82,13 @@
     "glm-4.5-air",
     "qwen3.8-27b-abliterated"
   ],
-  "fallbackOnQuota": true,
+  "fallbackOnQuota": false,
   "expertModelIds": [
-    "k3.1-pro"
+    "gemini-4-hydrogen-xhigh",
+    "claude-opus-5-5-high",
+    "k3.1-pro",
+    "glm-5.4",
+    "gemini-4-neon-xhigh"
   ],
   "adaptiveThinkingModelIds": [],
   "openrouterFreeModelIds": [],

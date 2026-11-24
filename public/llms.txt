@@ -1,9 +1,10 @@
 # Nuri Router (router.nuri.com / router.paymentrequired.com)
 
-> Registration-free, OpenRouter-compatible LLM router for coding harnesses and AI agents. Pay on the go with Base USDC (x402 v2), Bitcoin Lightning (L402), or MPP — best paired with Agent Wallet (`https://wallet.nuri.com`, MCP `https://wallet.nuri.com/mcp`). No signup, no router account, no user API keys.
+> Registration-free, OpenRouter-compatible LLM router for coding harnesses and AI agents. Pay on the go with Base USDC (x402 v2), Bitcoin Lightning (L402), or MPP — best paired with Agent Wallet (`https://wallet.nuri.com`, MCP `https://wallet.nuri.com/mcp`) — or use owner-issued API keys (`Authorization: Bearer nuri_sk_...`).
 
 Origins: `https://router.nuri.com` (alias: `https://router.paymentrequired.com`)
 Models & live pricing: `GET https://router.nuri.com/v1/models`
+Smart auto-router: `POST https://router.nuri.com/v1/auto/chat/completions`
 MCP: `POST https://router.nuri.com/mcp` (or `/mcp/`) · Expert-only MCP: `POST https://router.nuri.com/mcp/expert`
 
 ## 1. Fastest harness setup (drop-in OpenAI / OpenRouter with wallet.nuri.com)
@@ -45,7 +46,7 @@ MCP tools:
 - `list_models` (free) — live health-filtered models with `context_length`, `max_completion_tokens`, `pricing`, `supported_parameters`, and payment metadata.
 - `quote` (free) — non-payable pricing estimate for any model.
 - `chat` (paid x402 / L402) — explicit `model`, `messages`, optional `max_tokens`/`max_completion_tokens`, `reasoning_effort` (`minimal|low|medium|high|max|xhigh`), `reasoning`, `thinking`, `temperature`, `top_p`, and private `request_id`. Unsigned call prepares the answer and returns an exact invoice (`isError: true`); retry with `params._meta["x402/payment"]` or `params._meta["l402/authorization"]`.
-- `ask_expert` (paid x402 or owner token on `/mcp/expert`) — send `{"question":"..."}` with task + context (never secrets); router picks the best available expert (`k3.1-pro`).
+- `ask_expert` (paid x402 or owner/API-key token on `/mcp` or `/mcp/expert`) — send `{"question":"..."}` with task + context (never secrets); router selects the first healthy expert (`gemini-4-hydrogen-xhigh`, `claude-opus-5-5-high`, `k3.1-pro`, `glm-5.4`, `gemini-4-neon-xhigh`).
 
 ### Dispatch an autonomous sandbox job (`POST /v1/orbs`, 0.05 USDC)
 
@@ -70,14 +71,15 @@ Pass thinking controls the same way as OpenRouter, OpenAI, or Anthropic — all 
 - Output cap: both `max_tokens` and `max_completion_tokens` work identically and clamp safely to each model's max output.
 - Reasoning streams verbatim in `delta.reasoning_content` (answer stays in `delta.content`).
 
-## 4. Models & pricing (`GET /v1/models`)
+## 4. Smart auto-router, strict availability & pricing (`beta-3`)
 
-Always read `GET /v1/models` for live availability (health-filtered). Use `"model": "auto"` (or any explicit ID — automatic quota fallback downgrades cleanly across pools and sets `X-Router-Model`):
-- **Auto tier:** `auto` (`router/auto`, `best`) — picks the highest healthy tier (`gemini-4-hydrogen-xhigh` -> `gemini-4-neon-xhigh` -> `claude-opus-5-5-high` -> `k3.1-pro` -> `glm-5.4` -> ... -> open-weights fallbacks).
-- **Antigravity (Google Gemini + Vertex Claude + GPT-OSS):** `gemini-4-neon-xhigh`, `gemini-4-hydrogen-xhigh`, `gemini-4-argon-high`, `gemini-3.8-flash-high`, `gemini-3.8-flash-tiered`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-3-flash`, `gemini-3.1-flash-image`, `claude-opus-5-5-high`, `claude-sonnet-5-5-high`, `gpt-oss-120b-medium` — **$1/M input, $3/M output, $0.002/req** (1M context on Gemini/Claude, 131K on GPT-OSS).
-- **Z.ai Coding Plan:** `glm-5.4`, `glm-5.3-flash`, `glm-5.2`, `glm-5.1`, `glm-5-turbo`, `glm-5`, `glm-4.7`, `glm-4.6`, `glm-4.5`, `glm-4.5-air` (1M context, max thinking by default) — **$1/M input, $3/M output, $0.002/req**.
-- **Kimi Coding subscription:** `k3.1-pro`, `k3.1-pro-highspeed`, `k3`, `kimi-for-coding` (1M context), `k3-256k`, `kimi-for-coding-highspeed` (256K context) — **$1/M input, $3/M output, $0.002/req**.
-- **Allmodels (abliterated & open-weights fallbacks):** `deepseek-v4.1-flash-abliterated`, `deepseek-v4.1-flash-uncensored`, `glm-5.3-flash-abliterated`, `kimi-k3.1-pro` ($1/$3, 1M), `glm-5.3` & `glm-5.3-abliterated` ($10/$12.50, 1M), `qwen3.8-27b-abliterated` ($6.70/$20, 256K) + $0.002/req.
+Explicit model requests on `/v1/chat/completions` enforce strict availability (`fallbackOnQuota: false`): cooled-down or broken models are hidden from `/v1/models` and return `429`/`503` with `reset_at` instead of silently downgrading, and auto-reappear within 60s of reset. Use **`POST /v1/auto/chat/completions`** (optional `X-Router-Tier` header or `routing_mode`: `fast` | `balanced` | `frontier`) or `"model": "auto"` to select the best healthy model automatically (`X-Router-Model`, `X-Router-Auto-Tier`, `X-Router-Auto-Reason`).
+
+- **Tier 1 — Ultra ($5/M in, $20/M out, $0.003/req):** `gemini-4-hydrogen-xhigh`, `gemini-4-neon-xhigh`, `claude-opus-5-5-high`.
+- **Tier 2 — Pro / Coding ($2/M in, $8/M out, $0.002/req):** `glm-5.4`, `k3.1-pro`, `k3.1-pro-highspeed`, `claude-sonnet-5-5-high`, `gemini-4-argon-high`.
+- **Tier 3 — Workhorse ($0.80/M in, $2.50/M out, $0.002/req):** `k3`, `k3-256k`, `kimi-for-coding`, `kimi-for-coding-highspeed`, `glm-5.3`..`glm-5-turbo`, `gemini-3.8-flash-high`, `gemini-3.8-flash-tiered`.
+- **Tier 4 — Fast / Economy ($0.20/M in, $0.60/M out, $0.001/req):** `gemini-3-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-3.1-flash-image`, `gpt-oss-120b-medium`, `glm-5.3-flash`, `glm-4.7`..`glm-4.5-air`.
+- **AllModels (+2% margin over upstream cost):** `glm-5.3-flash-abliterated` (`$0.161415/$0.53805 + $0.001`), `deepseek-v4.1-flash-abliterated` & `deepseek-v4.1-flash-uncensored` (`$0.32283/$1.29132 + $0.001`), `kimi-k3.1-pro` (`$1.61415/$3.2283 + $0.002`), `glm-5.3-abliterated` (`$3.2283/$5.3805 + $0.002`), `qwen3.8-27b-abliterated` (`$2.1522/$8.6088 + $0.002`, 256K).
 
 ## 5. Recovery & safety
 
