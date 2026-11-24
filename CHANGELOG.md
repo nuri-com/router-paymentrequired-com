@@ -1,3 +1,9 @@
+## 2026-11-25 — Tool-call health classification fix, nginx `/v1/orbs` header buffers, CPA DeepSeek order — eminmahrt
+
+- Fixed `classifyProbe` in `credit-health.mjs` so HTTP 200 responses returning valid `choices[0].message.tool_calls` (with empty/`null` `content`) classify as `healthy` (`ok`) instead of `upstream_error` (`down`).
+- Increased nginx proxy header buffers (`proxy_buffer_size 32k; proxy_buffers 8 32k; proxy_busy_buffers_size 64k;`) in `/etc/nginx/sites-enabled/router.paymentrequired.com` so `/v1/orbs` 12-chain `PAYMENT-REQUIRED` headers return `402` instead of `502`.
+- Reordered CPA `deepseek-v4.1-flash-abliterated` & `deepseek-v4.1-flash-uncensored` provider priority to `["experiential", "lyber", "hopper", "refuseless"]` after live audit exposed >90s `hopper` stalls.
+
 ## 2026-11-24 — Manageable API keys (`nuri_sk_*`), `beta-3` +2% AllModels & tiered pricing, strict availability, and `POST /v1/auto/chat/completions` — eminmahrt
 
 - **Manageable API keys (`api-keys.mjs`, `/v1/internal/keys`, `router-auth key add|list|revoke`):** SQLite `api_keys` table storing only SHA-256 hashes (plaintext `nuri_sk_<48-hex>` returned once at creation), per-key request/token counters, immediate revocation, and zero-402 auth on `/v1/chat/completions` (JSON + realtime SSE), `/v1/auto/chat/completions`, and `/mcp` (`chat` + `ask_expert`); invalid/revoked `nuri_sk_*` keys fail closed with `401`.

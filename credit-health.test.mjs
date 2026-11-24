@@ -550,3 +550,28 @@ test('the app catalog exposes the per-model tariff map alongside the shared ceil
   assert.equal(estimate.pricing.input_per_million, MODEL_TARIFFS[LOOPBACK_TARIFF_MODELS[1]].input_per_million);
   assert.equal(estimate.max_cost_usdc, TARIFF.max_authorized_usdc);
 });
+
+test('classifyProbe marks 200 tool-call answers healthy and rejects empty or malformed tool_calls', () => {
+  const validToolCall = classifyProbe({
+    httpStatus: 200,
+    payload: {
+      choices: [{
+        finish_reason: 'tool_calls',
+        message: {
+          role: 'assistant',
+          content: null,
+          tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'get_weather', arguments: '{"city":"Berlin"}' } }],
+        },
+      }],
+    },
+  });
+  assert.equal(validToolCall.status, PROBE_STATUSES.healthy);
+  assert.equal(validToolCall.severity, 'ok');
+
+  for (const bad of [
+    { choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', content: null, tool_calls: [] } }] },
+    { choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', content: '', tool_calls: [{ type: 'function', function: { name: '' } }] } }] },
+  ]) {
+    assert.equal(classifyProbe({ httpStatus: 200, payload: bad }).severity, 'down');
+  }
+});

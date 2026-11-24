@@ -93,9 +93,12 @@ export function readProbeError(payload) {
 export function classifyProbe({ httpStatus, payload }) {
   const status = typeof httpStatus === 'number' ? Math.trunc(httpStatus) : 0;
   const error = readProbeError(payload);
-  const content = payload?.choices?.[0]?.message?.content;
-  if (status >= 200 && status < 300 && !error && typeof content === 'string' && content.trim()) {
-    return { status: PROBE_STATUSES.healthy, severity: SEVERITY.healthy, detail: 'upstream answered the probe' };
+  const message = payload?.choices?.[0]?.message;
+  const content = message?.content;
+  const hasToolCalls = Array.isArray(message?.tool_calls) && message.tool_calls.some(call =>
+    call?.type === 'function' && typeof call.function?.name === 'string' && call.function.name.length > 0);
+  if (status >= 200 && status < 300 && !error && ((typeof content === 'string' && content.trim()) || hasToolCalls)) {
+    return { status: PROBE_STATUSES.healthy, severity: SEVERITY.healthy, detail: hasToolCalls && !(typeof content === 'string' && content.trim()) ? 'upstream returned valid tool calls' : 'upstream answered the probe' };
   }
   const finishReason = payload?.choices?.[0]?.finish_reason;
   const completionTokens = Number(payload?.usage?.completion_tokens);
