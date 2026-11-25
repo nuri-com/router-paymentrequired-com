@@ -1,3 +1,7 @@
+## 2026-11-25 — Agent delegation & council discovery docs — eminmahrt
+
+- Added `## 0. One-line task delegation & multi-model councils` to `public/llms.txt` and `## Quickstart 0` to `README.md`, showing exact `wallet.nuri.com` `POST /v1/chat/completions` delegation, parallel multi-model council patterns, and `blockrun/*` +2% router-of-routers forwarding.
+
 ## 2026-11-25 — Tool-call health classification fix, nginx `/v1/orbs` header buffers, CPA DeepSeek order — eminmahrt
 
 - Fixed `classifyProbe` in `credit-health.mjs` so HTTP 200 responses returning valid `choices[0].message.tool_calls` (with empty/`null` `content`) classify as `healthy` (`ok`) instead of `upstream_error` (`down`).

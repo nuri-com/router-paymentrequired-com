@@ -7,6 +7,17 @@ Models & live pricing: `GET https://router.nuri.com/v1/models`
 Smart auto-router: `POST https://router.nuri.com/v1/auto/chat/completions`
 MCP: `POST https://router.nuri.com/mcp` (or `/mcp/`) · Expert-only MCP: `POST https://router.nuri.com/mcp/expert`
 
+## 0. One-line task delegation & multi-model councils (via wallet.nuri.com)
+
+Any agent connected to `https://wallet.nuri.com/mcp` (or `POST https://wallet.nuri.com/v1/pay`) can delegate to any model with zero setup or API keys:
+
+```json
+{"action":"pay","wallet_key":"npw1_...","to":"https://router.nuri.com/v1/chat/completions","method":"POST","body":{"model":"claude-opus-5-5-high","messages":[{"role":"user","content":"Review issue X"}],"stream":false},"max_amount":"0.25","request_id":"review-opus-1"}
+```
+
+- **5-model parallel councils:** Fan out concurrent `wallet pay` calls with distinct `request_id`s (`review-1`..`review-5`) across models like `claude-opus-5-5-high`, `claude-sonnet-5-5-high`, `gemini-4-hydrogen-xhigh`, `glm-5.4`, and `kimi-k3.1-pro` (or use `nuri_sk_*` API keys in parallel; note a single prepaid `/v1/credits` key serializes 1 in-flight request at a time).
+- **Router-of-routers (`blockrun/*`):** Deployment config can also forward `blockrun/*` non-stream calls via `l402.space` → BlockRun at verified upstream x402 receipt cost + **2%**.
+
 ## 1. Fastest harness setup (drop-in OpenAI / OpenRouter with wallet.nuri.com)
 
 Works with **Codex CLI, OpenCode, Cline, Roo Code, Goose, Hermes, Aider, Cursor, OpenAI SDK, curl** — realtime SSE streaming, non-streaming JSON, tool calls, up to 1M context, and full thinking levels.

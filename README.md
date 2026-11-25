@@ -13,6 +13,14 @@ flowchart LR
   R -->|/v1/orbs| O[orbd Goose Sandboxes]
 ```
 
+## Quickstart 0 — One-line agent delegation & 5-model councils (`wallet.nuri.com`)
+
+Any agent with [`wallet.nuri.com`](https://wallet.nuri.com/) (`https://wallet.nuri.com/mcp` or `POST https://wallet.nuri.com/v1/pay`) can delegate directly without API keys — and fan out parallel multi-model councils using distinct `request_id`s:
+
+```json
+{"action":"pay","wallet_key":"npw1_...","to":"https://router.nuri.com/v1/chat/completions","method":"POST","body":{"model":"claude-opus-5-5-high","messages":[{"role":"user","content":"Review issue X"}],"stream":false},"max_amount":"0.25","request_id":"review-1"}
+```
+
 ## Quickstart 1 — Drop-in OpenAI / OpenRouter (streaming, tools, 1M context, thinking levels)
 
 Works out of the box with **Codex CLI, OpenCode, Cline, Roo Code, Goose, Hermes, Aider, Cursor, OpenAI SDK, and curl**.
