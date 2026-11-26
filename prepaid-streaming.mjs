@@ -252,6 +252,6 @@ export function mountPrepaidStreaming({ app, db, facilitator, sellerAddress, end
     if (credential?.scheme === 'bearer') return res.status(402).json({ error: 'invalid_credit_credential' });
     return purchaseHandler(req, res, next);
   });
-  return { auth, accountFor, balance };
+  return { auth, authHeader: value => auth({ get: key => (key.toLowerCase() === 'authorization' ? value : undefined) }), accountFor, balance };
 }
 const requirementsResource = endpoint => new URL('../credits', endpoint).href;

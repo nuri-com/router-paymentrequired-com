@@ -1,3 +1,8 @@
+## 2026-11-26 — Hardened `$0.05` Orbs & Pure-402 Recurring `/v1/jobs` — eminmahrt
+
+- **Hardened `$0.05` flat Orbs (`deployment-direct.json`):** Tightened `orbs` to `maxTtlS: 300`, `maxCalls: 25`, and `["gemini-3.5-flash-lite", "gemini-3-flash"]` (removing expensive Ultra/Pro and AllModels cash-burn models from flat `$0.05` exposure), with matching coverage in `deployment.test.mjs` and `orbs-gate.test.mjs`.
+- **Pure-402 recurring jobs (`jobs.mjs`, `jobs.test.mjs`, `mcp.mjs`, `postpriced.mjs`):** Added SQLite `jobs` & `job_runs` with a 5-field UTC cron scheduler (`runDueJobs`, crash-safe lease recovery, busy-credit skipping, and auto-pause on `paused_insufficient_credit`), billing per completed run from `prepaid_accounts` (`Bearer <credit_key>` or `L402 <token>:<preimage>`), optional EOA / Safe `isOwner` / ERC-1271 `owner_address` signature verification & `/v1/jobs/:id/rebind`, and matching MCP tools (`create_job`, `list_jobs`, `get_job_runs`, `delete_job`).
+
 ## 2026-11-25 — Agent delegation & council discovery docs — eminmahrt
 
 - Added `## 0. One-line task delegation & multi-model councils` to `public/llms.txt` and `## Quickstart 0` to `README.md`, showing exact `wallet.nuri.com` `POST /v1/chat/completions` delegation, parallel multi-model council patterns, and `blockrun/*` +2% router-of-routers forwarding.

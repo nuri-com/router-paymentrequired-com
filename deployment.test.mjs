@@ -36,6 +36,9 @@ test('the live deployment catalog starts, excludes direct Codex/Claude and OpenR
   ], 'all four configured abliterated allmodels IDs ride the CPA route');
   assert.ok(config.orbs.models.every(model => config.modelIds.includes(model)));
   assert.ok(config.orbs.models.every(model => !model.startsWith('muse-')), 'quota-exhausted Muse must not be sold as an orb');
+  for (const risky of ['gemini-4-neon-xhigh', 'claude-sonnet-5-5-high', 'deepseek-v4.1-flash-abliterated', 'k3.1-pro']) {
+    assert.ok(!config.orbs.models.includes(risky), `expensive or cash-burn model ${risky} must not ride $0.05 flat orbs`);
+  }
   for (const model of ['k3', 'k3-256k', 'k3.1-pro', 'k3.1-pro-highspeed', 'kimi-for-coding', 'kimi-for-coding-highspeed']) assert.ok(config.modelIds.includes(model));
   assert.equal(config.kimiKey, undefined, 'the provider credential must not be stored in public configuration');
   assert.equal(config.ceilingAtomic, MAX_AUTHORIZED_ATOMIC);

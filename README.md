@@ -64,11 +64,12 @@ Or add to any Streamable HTTP MCP client (`Claude Code`, `Goose`, `OpenCode`, `C
 }
 ```
 
-Tools exposed on `/mcp` (and `/mcp/`): `list_models` (free), `quote` (free), `chat` (paid x402/L402, supports `reasoning_effort`, `reasoning`, `thinking`, `max_completion_tokens`), `ask_expert` (paid x402 or owner token on `/mcp/expert`).
+Tools exposed on `/mcp` (and `/mcp/`): `list_models` (free), `quote` (free), `chat` (paid x402/L402, supports `reasoning_effort`, `reasoning`, `thinking`, `max_completion_tokens`), `ask_expert` (paid x402 or owner token on `/mcp/expert`), plus `create_job`, `list_jobs`, `get_job_runs`, and `delete_job` (for prepaid credits).
 
-### Dispatch an autonomous coding job (`POST /v1/orbs`, 0.05 USDC)
+### Recurring scheduled jobs (`POST /v1/jobs`) & autonomous sandboxes (`POST /v1/orbs`, 0.05 USDC)
 
-Spawn a fresh isolated Goose sandbox (no network, up to 600s / 100 steps) via x402 (`wallet.nuri.com` pays the 402 automatically), then poll `GET /v1/orbs/{id}/result` with the returned per-orb token.
+- **Recurring jobs (`jobs.mjs`, `/v1/jobs`):** Schedule 5-field UTC cron jobs billed per run from your `prepaid_accounts` balance (`Bearer <credit_key>` or `L402 <token>:<preimage>`), with optional `owner_address` EOA / Safe `isOwner` / ERC-1271 signature listing, run inspection (`/v1/jobs/{id}/runs`), `/v1/jobs/{id}/rebind` top-up recovery, and automatic `paused_insufficient_credit` pause when balance runs low.
+- **Flat `$0.05` Orbs (`/v1/orbs`):** Hardened to `300s` / `25` steps on fast models (`gemini-3.5-flash-lite`, `gemini-3-flash`); poll `GET /v1/orbs/{id}/result` with the returned per-orb token.
 
 ## Current models & pricing (`GET /v1/models`, tariff `beta-3`)
 

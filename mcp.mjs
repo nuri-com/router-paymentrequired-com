@@ -84,7 +84,7 @@ const jsonText = value => [{ type: 'text', text: JSON.stringify(value) }];
  * Arguments are validated against the declared schemas by the SDK before the
  * handler runs, so an invalid call can never reach a settlement.
  */
-export function createMcpServer(core, { expertOnly = false, tokenAccess = false, ownerAccess = false, apiKey = null } = {}) {
+export function createMcpServer(core, { expertOnly = false, tokenAccess = false, ownerAccess = false, apiKey = null, prepaidCred = null, prepaidAccount = null } = {}) {
   for (const member of ['executePaid', 'getPaymentRequired', 'models', 'mcpEndpoint']) {
     if (!core?.[member]) throw new Error(`createMcpServer requires core.${member}`);
   }
@@ -198,6 +198,51 @@ export function createMcpServer(core, { expertOnly = false, tokenAccess = false,
     });
     return toToolResult(result);
   });
+  if (core.jobs) {
+    const resolveJobCaller = extra => {
+      const header = extra?._meta?.['prepaid/authorization'];
+      if (typeof header === 'string' && core.prepaid?.authHeader) {
+        const cred = core.prepaid.authHeader(header);
+        const account = cred ? core.prepaid.accountFor(cred) : null;
+        if (account) return { account, cred };
+      }
+      return prepaidAccount && prepaidCred ? { account: prepaidAccount, cred: prepaidCred } : null;
+    };
+    const jobRes = out => (out.status >= 400 ? errorResult(JSON.stringify(out.body)) : { content: jsonText(out.body), structuredContent: out.body });
+    server.registerTool('create_job', {
+      title: 'Create recurring scheduled job',
+      description: 'Create a recurring UTC cron job billed per run from your prepaid credit. Supply Authorization: Bearer <credit_key> / L402 or _meta["prepaid/authorization"].',
+      inputSchema: z.object({
+        schedule_cron: z.string().min(9).max(128),
+        payload: z.object({ model: z.string().min(1), messages: z.array(z.object({ role: z.enum(['system', 'user', 'assistant']), content: z.string().min(1) }).strict()).min(1), max_tokens: z.number().int().min(1).optional() }).passthrough(),
+        name: z.string().max(80).optional(),
+        owner_address: z.string().regex(/^0x[0-9a-fA-F]{40}$/).optional(),
+        max_cost_usdc: z.string().optional(),
+      }).strict(),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    }, (args, extra) => {
+      const caller = resolveJobCaller(extra);
+      return jobRes(core.jobs.createJob({ account: caller?.account, credHash: caller?.cred?.hash, body: args }));
+    });
+    server.registerTool('list_jobs', {
+      title: 'List recurring jobs',
+      description: 'List recurring jobs owned by your prepaid credit.',
+      inputSchema: z.object({}).strict(),
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    }, (_args, extra) => jobRes(core.jobs.listJobs(resolveJobCaller(extra))));
+    server.registerTool('get_job_runs', {
+      title: 'Get recurring job run history',
+      description: 'Read execution history, token usage, and debit amounts for a recurring job.',
+      inputSchema: z.object({ job_id: z.string().min(1) }).strict(),
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    }, (args, extra) => jobRes(core.jobs.getJobRuns(args.job_id, resolveJobCaller(extra))));
+    server.registerTool('delete_job', {
+      title: 'Delete recurring job',
+      description: 'Cancel and stop a recurring job.',
+      inputSchema: z.object({ job_id: z.string().min(1) }).strict(),
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    }, (args, extra) => jobRes(core.jobs.deleteJob(args.job_id, resolveJobCaller(extra))));
+  }
   }
 
   if (core.askExpert) server.registerTool('ask_expert', {
@@ -262,8 +307,10 @@ export function mountMcp(app, core) {
     const ownerAccess = !!core.authorizeGpuOwner?.(token);
     const apiKey = ownerAccess ? null : (core.authorizeApiKey?.(token) ?? null);
     const tokenAccess = ownerAccess || !!core.authorizeExpert?.(token) || !!apiKey;
-    if ((core.askExpert || core.askAbliterated) && req.get('Authorization') && !tokenAccess) return res.status(401).json({ error: 'Invalid access token; no paid fallback' });
-    const server = createMcpServer(core, { expertOnly: req.path === '/mcp/expert' || req.path === '/mcp/expert/', tokenAccess, ownerAccess, apiKey });
+    const prepaidCred = !tokenAccess && core.prepaid ? core.prepaid.auth(req) : null;
+    const prepaidAccount = prepaidCred ? core.prepaid.accountFor(prepaidCred) : null;
+    if ((core.askExpert || core.askAbliterated) && req.get('Authorization') && !tokenAccess && !prepaidAccount) return res.status(401).json({ error: 'Invalid access token; no paid fallback' });
+    const server = createMcpServer(core, { expertOnly: req.path === '/mcp/expert' || req.path === '/mcp/expert/', tokenAccess, ownerAccess, apiKey, prepaidCred, prepaidAccount });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on('close', () => {
       transport.close().catch(() => {});

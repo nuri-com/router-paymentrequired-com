@@ -40,6 +40,7 @@ import { mountPrepaidStreaming } from './prepaid-streaming.mjs';
 import { BLOCKRUN_PREFIX } from './blockrun-upstream.mjs';
 import { createApiKeysStore, isApiKeyCandidate } from './api-keys.mjs';
 import { selectAutoCandidates } from './auto-router.mjs';
+import { mountJobs } from './jobs.mjs';
 
 export const POSTPRICED_MODE = 'exact-after-answer';
 export const PAYAI_FACILITATOR = 'https://facilitator.payai.network';
@@ -1098,12 +1099,14 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     req.body = { ...cleanBody, model: candidates[0] };
     return next();
   });
-  mountPrepaidStreaming({ app, db, facilitator, sellerAddress, endpoint, endpoints: paidEndpoints, modelIds: pricedModels.filter(id => !isBlockrun(id)), routeForModel, resolveCandidates: id => resolveCandidates(id, { allowFallback: fallbackOnQuota, respectTariffCap: true }), shapeBody: withAnswerableBody, maxOutputFor: maxOutputForModel, noteUpstream, health, l402: l402Options });
+  const prepaid = mountPrepaidStreaming({ app, db, facilitator, sellerAddress, endpoint, endpoints: paidEndpoints, modelIds: pricedModels.filter(id => !isBlockrun(id)), routeForModel, resolveCandidates: id => resolveCandidates(id, { allowFallback: fallbackOnQuota, respectTariffCap: true }), shapeBody: withAnswerableBody, maxOutputFor: maxOutputForModel, noteUpstream, health, l402: l402Options });
+  const schedulerIntervalMs = internalBearer != null && Number.isFinite(creditProbeIntervalMs) && creditProbeIntervalMs > 0 ? 15_000 : 0;
+  const jobs = mountJobs({ app, db, prepaid, modelIds: pricedModels, isBlockedModel: id => isBlockrun(id) || id === AUTO_MODEL, routeForModel, shapeBody: withAnswerableBody, maxOutputFor: maxOutputForModel, noteUpstream, health, tickIntervalMs: schedulerIntervalMs });
   app.post([PATH, AUTO_PATH], async (req, res) => {
     const result = await executePaid({ body: req.body, paymentHeader: req.get('PAYMENT-SIGNATURE'), authorization: /^(?:L402|Payment)(?:\s|$)/i.test(req.get('Authorization') || '') ? req.get('Authorization') : undefined, resourceUrl: req.path === AUTO_PATH ? autoEndpointForHost(req) : endpointForHost(req), idempotencyKey: req.get('Idempotency-Key') });
     res.status(result.status).set(result.headers).send(result.body);
   });
-  const core = { probeDue, app, db, l402, apiKeys, authorizeApiKey, executeFreeChat, version: APP_VERSION, executePaid, askExpert, authorizeExpert, askAbliterated, gpuStatus, authorizeGpuOwner, gpuStart: abliterated?.arm, gpuStop: abliterated?.stop, getPaymentRequired, estimateQuote, models, availableModels: () => buildCatalog(servablePriced()), mcpEndpoint, modelIds: pricedModels, pricing: { ...TARIFF }, tariffs: modelTariffMap(pricedModels), health, limits, paymentMode: POSTPRICED_MODE, network: BASE_NETWORK, asset: BASE_USDC, facilitatorUrl, orbs: orbsContract };
+  const core = { probeDue, app, db, l402, prepaid, jobs, apiKeys, authorizeApiKey, executeFreeChat, version: APP_VERSION, executePaid, askExpert, authorizeExpert, askAbliterated, gpuStatus, authorizeGpuOwner, gpuStart: abliterated?.arm, gpuStop: abliterated?.stop, getPaymentRequired, estimateQuote, models, availableModels: () => buildCatalog(servablePriced()), mcpEndpoint, modelIds: pricedModels, pricing: { ...TARIFF }, tariffs: modelTariffMap(pricedModels), health, limits, paymentMode: POSTPRICED_MODE, network: BASE_NETWORK, asset: BASE_USDC, facilitatorUrl, orbs: orbsContract };
   mountMcp(app, core);
   // The internal credit-health endpoint is only mounted with a bearer, and never on
   // the payment path: it answers no 402, journals nothing and settles nothing.

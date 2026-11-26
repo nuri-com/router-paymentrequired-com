@@ -58,12 +58,20 @@ MCP tools:
 - `quote` (free) — non-payable pricing estimate for any model.
 - `chat` (paid x402 / L402) — explicit `model`, `messages`, optional `max_tokens`/`max_completion_tokens`, `reasoning_effort` (`minimal|low|medium|high|max|xhigh`), `reasoning`, `thinking`, `temperature`, `top_p`, and private `request_id`. Unsigned call prepares the answer and returns an exact invoice (`isError: true`); retry with `params._meta["x402/payment"]` or `params._meta["l402/authorization"]`.
 - `ask_expert` (paid x402 or owner/API-key token on `/mcp` or `/mcp/expert`) — send `{"question":"..."}` with task + context (never secrets); router selects the first healthy expert (`gemini-4-hydrogen-xhigh`, `claude-opus-5-5-high`, `k3.1-pro`, `glm-5.4`, `gemini-4-neon-xhigh`).
+- `create_job`, `list_jobs`, `get_job_runs`, `delete_job` (prepaid `Authorization` / `_meta["prepaid/authorization"]`) — manage durable UTC cron jobs billed from `/v1/credits` and auto-paused if balance runs low.
+
+### Recurring scheduled jobs (`POST /v1/jobs`, prepaid-billed)
+
+Schedule durable UTC cron tasks billed per completed run from your `/v1/credits` balance (`Bearer <credit_key>` or `L402 <token>:<preimage>`), with optional `owner_address` EOA / Safe `isOwner` / ERC-1271 signature management & `POST /v1/jobs/{id}/rebind` top-up recovery:
+
+1. `POST https://router.nuri.com/v1/jobs` with `{"schedule_cron":"0 */6 * * *","owner_address":"0x...","max_cost_usdc":"0.05","payload":{"model":"gemini-3-flash","messages":[{"role":"user","content":"..."}]}}` -> `201`.
+2. `GET /v1/jobs`, `GET /v1/jobs/{id}/runs`, `DELETE /v1/jobs/{id}`. Auto-pauses (`paused_insufficient_credit`) when credit drops below the model's request fee.
 
 ### Dispatch an autonomous sandbox job (`POST /v1/orbs`, 0.05 USDC)
 
-Spawn a fresh isolated Goose CLI sandbox (no network, up to 600s and 100 steps) via x402:
+Spawn a fresh isolated Goose CLI sandbox (no network, up to 300s and 25 steps on fast models `gemini-3.5-flash-lite` / `gemini-3-flash`) via x402:
 
-1. `POST https://router.nuri.com/v1/orbs` with `Idempotency-Key: <uuid>` and `{"task":"...","model":"deepseek-v4.1-flash-abliterated","ttl_s":600}` -> returns `402` (`0.05 USDC`).
+1. `POST https://router.nuri.com/v1/orbs` with `Idempotency-Key: <uuid>` and `{"task":"...","model":"gemini-3.5-flash-lite","ttl_s":300}` -> returns `402` (`0.05 USDC`).
 2. Pay via `wallet.nuri.com`, retry -> returns `orb_id` + per-orb bearer token.
 3. Poll `GET /v1/orbs/{id}` and read `GET /v1/orbs/{id}/result` with `Authorization: Bearer <orb_token>` (`DELETE /v1/orbs/{id}` to stop).
 

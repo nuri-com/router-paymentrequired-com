@@ -128,9 +128,10 @@ test('the deployment JSON carries the orbs price and caps, not code', () => {
   const config = JSON.parse(readFileSync(new URL('./deployment-direct.json', import.meta.url), 'utf8'));
   const p = normalizeOrbsConfig(config.orbs);
   assert.equal(p.priceUSDC, '0.05');
-  assert.equal(p.maxCalls, 100);
-  assert.equal(p.maxTtlS, 600);
+  assert.equal(p.maxCalls, 25);
+  assert.equal(p.maxTtlS, 300);
   assert.equal(p.maxQueued, 4);
+  assert.deepEqual([...p.models], ['gemini-3.5-flash-lite', 'gemini-3-flash']);
   assert.equal(config.orbs.maxQueued, 4, 'maxQueued is set explicitly in the deployment JSON');
 });
 
@@ -302,7 +303,8 @@ test('the deployed postpriced app mounts orbs only when configured; healthz unch
   t.after(async () => { await new Promise(r => server.close(r)); on.db.close(); off.db.close(); });
   const origin = `http://127.0.0.1:${server.address().port}`;
   const limits = await (await fetch(origin + '/v1/orbs/limits')).json();
-  assert.equal(limits.max_model_steps, 100);
+  assert.equal(limits.max_model_steps, 25);
+  assert.equal(limits.max_ttl_s, 300);
   assert.equal((await fetch(origin + '/v1/internal/orbs')).status, 401);
   // No unsigned POST here: it would ask the real Circle facilitator. The no-compute
   // 402 path is proven above against the loopback facilitator.
