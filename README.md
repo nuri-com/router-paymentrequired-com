@@ -10,6 +10,7 @@ flowchart LR
   W[wallet.nuri.com] -.->|pays 402s| A
   R --> CPA[CLIProxyAPI :8317<br/>Antigravity + Z.ai Coding + allmodels]
   R --> KIMI[Kimi Coding API<br/>k3.1-pro, k3, kimi-for-coding]
+  R --> NUMES[Numes AI API<br/>numes/* float + 2%]
   R -->|/v1/orbs| O[orbd Goose Sandboxes]
 ```
 
@@ -361,7 +362,11 @@ To start the actual router, supply `UPSTREAM_KEY` through your runtime secret st
 CONFIG_FILE=./deployment-direct.json node server.mjs
 ```
 
-Additional environment names: `DB_PATH`, `BUILD_SHA`, `BUILT_AT`, `BUILT_BY`, `INTERNAL_BEARER`, `EXPERT_BEARER`, `PROBE_TIMEOUT_MS`, `CREDIT_PROBE_INTERVAL_MS`, `KIMI_API_KEY`, `UPSTREAM_KEY`, `ORBD_URL`. Background probing is opt-in and uses provider compute. Without fresh health evidence the public catalog starts empty.
+Additional environment names: `DB_PATH`, `BUILD_SHA`, `BUILT_AT`, `BUILT_BY`, `INTERNAL_BEARER`, `EXPERT_BEARER`, `PROBE_TIMEOUT_MS`, `CREDIT_PROBE_INTERVAL_MS`, `KIMI_API_KEY`, `UPSTREAM_KEY`, `ORBD_URL`, `NUMES_API_KEY`, `NUMES_MODELS`, `NUMES_CURRENCY`, `NUMES_MANAGEMENT_KEY`, `NUMES_MARGIN_BPS`, `NUMES_LOW_BALANCE_WARN`. Background probing is opt-in and uses provider compute. Without fresh health evidence the public catalog starts empty (except configured pay-per-call routes such as `numes/*`, which stay out of background probes and track live upstream health instead).
+
+### Numes AI upstream (optional prepaid float)
+
+Set `NUMES_API_KEY` (`sk-*`) and comma-separated `NUMES_MODELS` (prefixed with `numes/`, e.g. `numes/openai/gpt-6-luna`) to expose Numes models over post-priced `exact-after-answer` and prepaid SSE streaming. Calls fund from your Numes prepaid USD or Bitcoin/sats float and bill callers `usage.cost` + margin (`NUMES_MARGIN_BPS`, default `10200` = `+2%`, rounded up to atomic USDC; set `NUMES_CURRENCY=btc` to convert Numes satoshi costs via the BTC/USD oracle). Optional owner-only endpoints under `INTERNAL_BEARER`: `GET /v1/internal/numes/credits` (uses `NUMES_MANAGEMENT_KEY` `mk-*` on `/credits` or falls back to `/key`, comparing against `NUMES_LOW_BALANCE_WARN`, default `5` USD / `5000` sats) and `GET /v1/internal/numes/models`.
 
 The owner can set a separate `EXPERT_BEARER` for expert-only token access. If omitted, the existing internal bearer is accepted for trusted operator clients. Do not distribute the broader internal bearer to untrusted clients. Configure one or two `expertModelIds` in the deployment JSON. The additive `expert_requests` table pins model selection and stores free-answer recovery; existing payment hashes/tables remain unchanged.
 

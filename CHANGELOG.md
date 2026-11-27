@@ -1,3 +1,8 @@
+## 2026-11-27 — Opt-in Numes AI (`numes/*`) prepaid-float upstream — eminmahrt
+
+- **Numes upstream adapter (`numes-upstream.mjs`, `numes-upstream.test.mjs`):** Added `createNumesClient`, `usdCostToAtomic`, `satsCostToAtomic` (ceil-rounded atomic USDC from USD or satoshi `usage.cost`), and `addNumesMargin` (default `+2%`, configurable via `NUMES_MARGIN_BPS`).
+- **Router integration (`prepaid-streaming.mjs`, `postpriced.mjs`, `server.mjs`, `deployment-direct.json`):** Added `NUMES_API_KEY`, `NUMES_MODELS`, `NUMES_CURRENCY` (`usd` / `btc`), `NUMES_MANAGEMENT_KEY`, `NUMES_MARGIN_BPS`, and `NUMES_LOW_BALANCE_WARN` wiring. `numes/*` routes strip the prefix upstream, preserve caller parameters without injecting `reasoning_effort: "max"`, skip background probes/jobs/`auto` tiering/public mini-tests, auto-hide on live upstream failure (`402`/`429`/`5xx`), support realtime prepaid SSE streaming, and expose internal owner routes `GET /v1/internal/numes/credits` and `GET /v1/internal/numes/models` plus `numes` metadata on `/healthz`.
+
 ## 2026-11-26 — Hardened `$0.05` Orbs & Pure-402 Recurring `/v1/jobs` — eminmahrt
 
 - **Hardened `$0.05` flat Orbs (`deployment-direct.json`):** Tightened `orbs` to `maxTtlS: 300`, `maxCalls: 25`, and `["gemini-3.5-flash-lite", "gemini-3-flash"]` (removing expensive Ultra/Pro and AllModels cash-burn models from flat `$0.05` exposure), with matching coverage in `deployment.test.mjs` and `orbs-gate.test.mjs`.

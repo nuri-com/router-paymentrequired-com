@@ -19,8 +19,10 @@ const secretFor = (scheme, token, preimage = '') => sha256(`${scheme}:${token}:$
 const balance = row => ({ credit_id: row.id, balance_atomic: row.balance_atomic, balance_usdc: formatAtomic(row.balance_atomic) });
 
 /** Mount prepaid inference before the legacy post-priced route. */
-export function mountPrepaidStreaming({ app, db, facilitator, sellerAddress, endpoint, endpoints = [endpoint], modelIds, routeForModel, resolveCandidates, shapeBody, maxOutputFor = () => 65536, noteUpstream, health, l402 }) {
+export function mountPrepaidStreaming({ app, db, facilitator, sellerAddress, endpoint, endpoints = [endpoint], modelIds, routeForModel, resolveCandidates, shapeBody, maxOutputFor = () => 65536, noteUpstream, health, l402, isModelServable, prepareUpstream, billRequest }) {
   if (!isAddress(sellerAddress)) throw new Error('Valid seller required');
+  const checkServable = isModelServable ?? (id => !health?.servable || health.servable([id]).length > 0);
+  const computeCharge = billRequest ?? ((model, usage) => billUsageForModel(model, usage));
   const scheme = new ExactEvmScheme();
   const requirementsFor = async () => ({ scheme: 'exact', network: NETWORK, ...(await scheme.parsePrice('$1', NETWORK)), payTo: sellerAddress, maxTimeoutSeconds: 600, extra: { name: 'USD Coin', version: '2', assetTransferMethod: 'eip3009' } });
   db.exec(`CREATE TABLE IF NOT EXISTS prepaid_accounts (id TEXT PRIMARY KEY, secret_hash TEXT UNIQUE NOT NULL, balance_atomic TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'ready', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
@@ -127,7 +129,7 @@ export function mountPrepaidStreaming({ app, db, facilitator, sellerAddress, end
     const rawCandidates = req.autoSmart?.candidates
       ? req.autoSmart.candidates
       : (requestedModel ? (resolveCandidates ? resolveCandidates(requestedModel) : [requestedModel]) : []);
-    const candidates = rawCandidates.filter(id => !health?.servable || health.servable([id]).length > 0).slice(0, 6);
+    const candidates = rawCandidates.filter(checkServable).slice(0, 6);
     const model = candidates[0];
     if (!requestedModel || !model) return res.status(404).json({ error: 'Model unavailable' });
     if (!Array.isArray(body?.messages) || body.messages.length < 1) return res.status(400).json({ error: 'Supply at least one message' });
@@ -156,21 +158,34 @@ export function mountPrepaidStreaming({ app, db, facilitator, sellerAddress, end
       db.prepare("INSERT INTO prepaid_usage(request_id,account_id,model,state) VALUES(?,?,?,'streaming')").run(requestId, account.id, servedModel);
       db.exec('COMMIT');
     } catch { db.exec('ROLLBACK'); return res.status(409).json({ error: 'Credit is busy' }); }
-    let upstream, source, finalUsage, finalized = false;
-    const finish = (usage, state = 'completed') => {
+    let upstream, source, finalUsage, finalRawUsage = null, finalized = false;
+    const finish = (usage, state = 'completed', rawUsage = null) => {
       if (finalized) return { charged: 0n, remainder: BigInt(db.prepare('SELECT balance_atomic FROM prepaid_accounts WHERE id=?').get(account.id).balance_atomic), state: 'already_finalized' };
       finalized = true;
-      let charged = 0n, remainder = 0n;
+      let charged = 0n, remainder = 0n, billingFailed = false;
+      if (usage) {
+        try {
+          charged = BigInt(computeCharge(servedModel, usage, rawUsage));
+        } catch {
+          charged = 0n;
+          state = 'billing_error';
+          billingFailed = true;
+        }
+      }
+      let inTx = false;
       try {
-        if (usage) charged = billUsageForModel(servedModel, usage);
         db.exec('BEGIN IMMEDIATE');
+        inTx = true;
         const current = db.prepare('SELECT balance_atomic FROM prepaid_accounts WHERE id=?').get(account.id);
         remainder = BigInt(current.balance_atomic) - charged;
-        if (remainder < 0n) { charged += remainder; remainder = 0n; state = 'usage_exceeded_credit'; }
+        if (remainder < 0n) { charged += remainder; remainder = 0n; if (!billingFailed) state = 'usage_exceeded_credit'; }
         db.prepare('UPDATE prepaid_accounts SET balance_atomic=?,state=\'ready\' WHERE id=?').run(remainder.toString(), account.id);
         db.prepare('UPDATE prepaid_usage SET model=?,usage=?,atomic=?,balance_atomic=?,state=? WHERE request_id=?').run(servedModel, usage ? JSON.stringify(usage) : null, charged.toString(), remainder.toString(), state, requestId);
         db.exec('COMMIT');
-      } catch { db.exec('ROLLBACK'); }
+        inTx = false;
+      } catch {
+        if (inTx) try { db.exec('ROLLBACK'); } catch {}
+      }
       return { charged, remainder, state };
     };
     const RETRYABLE = new Set([429, 500, 502, 503, 504]);
@@ -179,10 +194,12 @@ export function mountPrepaidStreaming({ app, db, facilitator, sellerAddress, end
       const candidate = candidates[i];
       const route = routeForModel(candidate);
       const actualModel = route.model ?? candidate;
-      const payload = wantStream
-        ? shapeBody({ ...forwardBody, model: actualModel, stream: true, stream_options: { ...(forwardBody.stream_options || {}), include_usage: true }, max_tokens: effectiveMax })
-        : shapeBody({ ...forwardBody, model: actualModel, stream: false, max_tokens: effectiveMax });
       try {
+        if (prepareUpstream) await prepareUpstream(route);
+        const shaped = wantStream
+          ? shapeBody({ ...forwardBody, model: actualModel, stream: true, stream_options: { ...(forwardBody.stream_options || {}), include_usage: true }, max_tokens: effectiveMax })
+          : shapeBody({ ...forwardBody, model: actualModel, stream: false, max_tokens: effectiveMax });
+        const payload = route.upstreamModel ? { ...shaped, model: route.upstreamModel } : shaped;
         upstream = await fetch(route.upstreamUrl, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${route.upstreamKey}` }, body: JSON.stringify(payload), redirect: 'error', signal: AbortSignal.timeout(600000) });
         if (!upstream.ok || (wantStream && !upstream.body)) {
           const text = await upstream.text();
@@ -203,10 +220,10 @@ export function mountPrepaidStreaming({ app, db, facilitator, sellerAddress, end
     if (!wantStream) {
       let text, parsed;
       try { text = await upstream.text(); parsed = JSON.parse(text); } catch { noteUpstream?.(servedModel, 502, ''); finish(null, 'upstream_error'); return res.status(502).json({ error: 'Upstream returned invalid JSON; no usage debited', requestId }); }
-      let usage = null;
-      try { if (parsed?.usage) usage = readUsage(parsed); } catch {}
+      let usage = null, rawUsage = null;
+      try { if (parsed?.usage) { rawUsage = parsed.usage; usage = readUsage(parsed); } } catch {}
       noteUpstream?.(servedModel, upstream.status, text);
-      const result = finish(usage, usage ? 'completed' : 'incomplete');
+      const result = finish(usage, usage ? 'completed' : 'incomplete', rawUsage);
       res.status(200).set({ 'X-Request-ID': requestId, 'X-Credit-Charged-USDC': formatAtomic(result.charged), 'X-Credit-Balance-USDC': formatAtomic(result.remainder), ...routerHeaders }).type('application/json').send(text);
       return;
     }
@@ -223,16 +240,16 @@ export function mountPrepaidStreaming({ app, db, facilitator, sellerAddress, end
       for (const event of events) for (const line of event.split(/\r?\n/)) if (line.startsWith('data:')) {
         const data = line.slice(5).trim();
         if (data === '[DONE]') done = true;
-        else try { const parsed = JSON.parse(data); if (parsed.usage) finalUsage = readUsage(parsed); } catch {}
+        else try { const parsed = JSON.parse(data); if (parsed.usage) { finalRawUsage = parsed.usage; finalUsage = readUsage(parsed); } } catch {}
       }
     });
-    source.on('error', () => { stopKeepAlive(); finish(finalUsage, finalUsage ? 'interrupted' : 'stream_error'); if (!res.destroyed) res.destroy(); });
+    source.on('error', () => { stopKeepAlive(); finish(finalUsage, finalUsage ? 'interrupted' : 'stream_error', finalRawUsage); if (!res.destroyed) res.destroy(); });
     source.on('end', () => {
       stopKeepAlive();
-      const result = finish(finalUsage, done && finalUsage ? 'completed' : 'incomplete');
+      const result = finish(finalUsage, done && finalUsage ? 'completed' : 'incomplete', finalRawUsage);
       if (!res.destroyed && !res.writableEnded) { res.write(`event: credit\ndata: ${JSON.stringify({ request_id: requestId, model: servedModel, charged_atomic: result.charged.toString(), charged_usdc: formatAtomic(result.charged), balance_atomic: result.remainder.toString(), balance_usdc: formatAtomic(result.remainder), status: result.state })}\n\n`); res.end(); }
     });
-    res.on('close', () => { stopKeepAlive(); if (!source.readableEnded) { source.destroy(); finish(finalUsage, finalUsage ? 'client_disconnected' : 'client_disconnected_no_usage'); } });
+    res.on('close', () => { stopKeepAlive(); if (!source.readableEnded) { source.destroy(); finish(finalUsage, finalUsage ? 'client_disconnected' : 'client_disconnected_no_usage', finalRawUsage); } });
     source.pipe(res);
   }
   app.get('/v1/credits', (req, res) => {

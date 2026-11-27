@@ -134,5 +134,6 @@
   "abliteratedModelIds": [],
   "l402IssuerModule": "./l402-issuer-nuri.mjs",
   "l402MinSats": 340,
-  "blockrunModelIds": []
+  "blockrunModelIds": [],
+  "numesModelIds": []
 }
