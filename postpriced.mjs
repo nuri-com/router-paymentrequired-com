@@ -52,9 +52,11 @@ export const MAX_OUTSTANDING_QUOTES = 8;
 export const MAX_CONCURRENT_GENERATIONS = 2;
 const PATH = '/v1/chat/completions';
 const AUTO_PATH = '/v1/auto/chat/completions';
-// Older code.emin.de agents fail over on 429, but not on an unknown-model 404.
-// Keep retired IDs out of the catalog while letting those agents reach DeepSeek.
+// Keep retired IDs out of the catalog. Legacy Neon orchestrators move directly to
+// Kimi K3.1 Pro; other retired IDs return 429 so older clients reach DeepSeek failover.
 const RETIRED_ANTIGRAVITY_MODEL = /^(?:gemini-|claude-(?:opus|sonnet)-5-5-high$|gpt-oss-120b-medium$)/;
+const LEGACY_NEON_MODEL = 'gemini-4-neon-xhigh';
+const LEGACY_ORCHESTRATOR_MODEL = 'kimi-k3.1-pro';
 const CEILING = BigInt(MAX_AUTHORIZED_ATOMIC);
 const IDEMPOTENCY_KEY = /^[A-Za-z0-9._-]{8,128}$/;
 const INVOICE_TOKEN = /^[0-9a-f]{48}$/;
@@ -1036,7 +1038,8 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
       const autoAlias = (requestedRaw === 'router/auto' || requestedRaw === 'best') && pricedModels.includes(AUTO_MODEL) ? AUTO_MODEL : null;
       const freeMatch = openrouterFree.find(id => typeof id === 'string' && id.toLowerCase() === requestedRaw);
       const pricedMatch = autoAlias ?? pricedModels.find(id => typeof id === 'string' && id.toLowerCase() === requestedRaw);
-      const match = freeMatch ?? pricedMatch;
+      const legacyOrchestratorMatch = requestedRaw === LEGACY_NEON_MODEL && pricedModels.includes(LEGACY_ORCHESTRATOR_MODEL) ? LEGACY_ORCHESTRATOR_MODEL : null;
+      const match = freeMatch ?? pricedMatch ?? legacyOrchestratorMatch;
       if (!match && RETIRED_ANTIGRAVITY_MODEL.test(requestedRaw)) {
         return res.status(429).json({ error: 'Model retired: Antigravity upstream removed', model: requestedRaw });
       }

@@ -218,7 +218,7 @@ async function listen(t, app) {
 
 test('POST /v1/auto/chat/completions, strict explicit model 429s, probeDue reset recovery, and /healthz orbs_healthy', async t => {
   const INTERNAL = 'fixture-auto-router-bearer';
-  const MODELS = ['deepseek-v4.1-flash-uncensored', 'glm-5.4', 'glm-5.3-flash'];
+  const MODELS = ['deepseek-v4.1-flash-uncensored', 'glm-5.4', 'glm-5.3-flash', 'kimi-k3.1-pro'];
   const seenModels = [];
   let orbdStatus = 500;
 
@@ -280,11 +280,22 @@ test('POST /v1/auto/chat/completions, strict explicit model 429s, probeDue reset
   assert.equal(fastRes.headers.get('x-router-auto-reason'), 'short_simple_prompt');
   assert.equal(fastRes.headers.get('x-router-model'), 'glm-5.3-flash');
 
-  // Retired Antigravity IDs stay hidden but return 429 so legacy clients fail over.
+  // Legacy Neon orchestrators execute on Kimi K3.1 Pro without touching Antigravity.
+  const legacyNeon = await fetch(url + '/v1/internal/chat/completions', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${INTERNAL}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'gemini-4-neon-xhigh', messages: [{ role: 'user', content: 'hi' }], reasoning_effort: 'max' }),
+  });
+  assert.equal(legacyNeon.status, 200);
+  assert.equal(legacyNeon.headers.get('x-router-model'), 'kimi-k3.1-pro');
+  assert.equal((await legacyNeon.json()).model, 'kimi-k3.1-pro');
+  assert.ok(seenModels.includes('kimi-k3.1-pro'));
+
+  // Other retired Antigravity IDs stay hidden but return 429 so legacy clients fail over.
   const retired = await fetch(url + '/v1/internal/chat/completions', {
     method: 'POST',
     headers: { Authorization: `Bearer ${INTERNAL}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: 'gemini-4-neon-xhigh', messages: [{ role: 'user', content: 'hi' }] }),
+    body: JSON.stringify({ model: 'gemini-4-hydrogen-xhigh', messages: [{ role: 'user', content: 'hi' }] }),
   });
   assert.equal(retired.status, 429);
   assert.match((await retired.json()).error, /Antigravity upstream removed/);
