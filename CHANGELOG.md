@@ -1,7 +1,7 @@
 ## 2026-11-30 — Removed suspended Google Antigravity upstream — eminmahrt
 
 - **Proxy disabled:** Quarantined the suspended Antigravity OAuth credential outside CLIProxyAPI's watched auth directory, retaining a root-only backup for the provider appeal. This stops the recurring upstream probes and all Antigravity-backed inference without disrupting Kimi, Z.ai, or AllModels on the same proxy.
-- **Catalog and routing:** Removed all 12 dependent IDs: nine Gemini models, two Antigravity-hosted Claude models, and GPT-OSS 120B. Removed them from the paid catalog, automatic routing, expert failover, thinking hints, context metadata, tariffs, public documentation, and model search. Smart Auto now starts with `k3.1-pro`; experts fail over between `k3.1-pro` and `glm-5.4`.
+- **Catalog and routing:** Removed all 12 dependent IDs: nine Gemini models, two Antigravity-hosted Claude models, and GPT-OSS 120B. Removed them from the paid catalog, automatic routing, expert failover, thinking hints, context metadata, tariffs, public documentation, and model search. Smart Auto now starts with `k3.1-pro`; experts fail over between `k3.1-pro` and `glm-5.4`. Internal retired-ID requests return HTTP 429 tombstones instead of 404 so legacy code.emin.de failover reaches DeepSeek while its source deployment awaits smartcard access.
 - **Orbs and regression coverage:** Moved flat-price Orbs to subscription-backed `glm-5.3-flash` and `glm-4.5-air`. Deployment tests reject every retired ID across the catalog and routing lists; the full offline suite passes 345/345.
 
 ## 2026-11-27 — Opt-in Numes AI (`numes/*`) prepaid-float upstream — eminmahrt

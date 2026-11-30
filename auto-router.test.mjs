@@ -280,6 +280,21 @@ test('POST /v1/auto/chat/completions, strict explicit model 429s, probeDue reset
   assert.equal(fastRes.headers.get('x-router-auto-reason'), 'short_simple_prompt');
   assert.equal(fastRes.headers.get('x-router-model'), 'glm-5.3-flash');
 
+  // Retired Antigravity IDs stay hidden but return 429 so legacy clients fail over.
+  const retired = await fetch(url + '/v1/internal/chat/completions', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${INTERNAL}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'gemini-4-neon-xhigh', messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(retired.status, 429);
+  assert.match((await retired.json()).error, /Antigravity upstream removed/);
+  const unknown = await fetch(url + '/v1/internal/chat/completions', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${INTERNAL}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'not-a-model', messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(unknown.status, 404);
+
   const frontierRes = await fetch(url + '/v1/auto/chat/completions', {
     method: 'POST',
     headers: { Authorization: `Bearer ${INTERNAL}`, 'Content-Type': 'application/json' },
