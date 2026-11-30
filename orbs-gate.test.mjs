@@ -131,7 +131,7 @@ test('the deployment JSON carries the orbs price and caps, not code', () => {
   assert.equal(p.maxCalls, 25);
   assert.equal(p.maxTtlS, 300);
   assert.equal(p.maxQueued, 4);
-  assert.deepEqual([...p.models], ['gemini-3.5-flash-lite', 'gemini-3-flash']);
+  assert.deepEqual([...p.models], ['glm-5.3-flash', 'glm-4.5-air']);
   assert.equal(config.orbs.maxQueued, 4, 'maxQueued is set explicitly in the deployment JSON');
 });
 

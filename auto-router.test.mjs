@@ -134,12 +134,12 @@ test('selectAutoCandidates intersects with servable, preserves order, and falls 
   const { decision, candidates } = selectAutoCandidates(
     { messages: [{ role: 'user', content: 'Hello' }] },
     {
-      servable: ['custom-a', 'glm-5.4', 'gemini-3-flash', 'gemini-3.5-flash-lite'],
+      servable: ['custom-a', 'glm-5.4', 'glm-5.3-flash', 'glm-4.5-air'],
       tierOrder: ['tier-top', 'custom-a'],
     },
   );
   assert.equal(decision.tier, 'fast');
-  assert.deepEqual(candidates, ['gemini-3-flash', 'gemini-3.5-flash-lite', 'glm-5.4', 'custom-a']);
+  assert.deepEqual(candidates, ['glm-5.3-flash', 'glm-4.5-air', 'glm-5.4', 'custom-a']);
 
   // All fast models cooled down -> falls back to balanced, then tierOrder, then remaining servable
   const cooledFast = selectAutoCandidates(
@@ -156,12 +156,12 @@ test('selectAutoCandidates intersects with servable, preserves order, and falls 
   const frontier = selectAutoCandidates(
     { messages: [{ role: 'user', content: 'Hi' }], reasoning_effort: 'max' },
     {
-      servable: ['glm-5.4', 'claude-opus-5-5-high', 'gemini-4-hydrogen-xhigh'],
-      tierOrder: ['claude-opus-5-5-high', 'not-servable', 'glm-5.4'],
+      servable: ['glm-5.4', 'kimi-k3.1-pro', 'k3.1-pro'],
+      tierOrder: ['kimi-k3.1-pro', 'not-servable', 'glm-5.4'],
     },
   );
   assert.equal(frontier.decision.tier, 'frontier');
-  assert.deepEqual(frontier.candidates, ['claude-opus-5-5-high', 'glm-5.4', 'gemini-4-hydrogen-xhigh']);
+  assert.deepEqual(frontier.candidates, ['kimi-k3.1-pro', 'glm-5.4', 'k3.1-pro']);
 });
 
 test('selectAutoCandidates prefers VISION_MODELS when needsVision and falls back if none match', () => {
@@ -176,10 +176,10 @@ test('selectAutoCandidates prefers VISION_MODELS when needsVision and falls back
   };
 
   const withVision = selectAutoCandidates(visionBody, {
-    servable: ['glm-5.4', 'gemini-3-flash', 'claude-sonnet-5-5-high'],
+    servable: ['glm-5.4', 'deepseek-v4.1-flash-abliterated', 'deepseek-v4.1-flash-uncensored'],
   });
   assert.equal(withVision.decision.needsVision, true);
-  assert.deepEqual(withVision.candidates, ['gemini-3-flash', 'claude-sonnet-5-5-high']);
+  assert.deepEqual(withVision.candidates, ['deepseek-v4.1-flash-abliterated', 'deepseek-v4.1-flash-uncensored']);
   assert.ok(withVision.candidates.every(id => VISION_MODELS.has(id)));
 
   const noVisionServable = selectAutoCandidates(visionBody, {
@@ -218,7 +218,7 @@ async function listen(t, app) {
 
 test('POST /v1/auto/chat/completions, strict explicit model 429s, probeDue reset recovery, and /healthz orbs_healthy', async t => {
   const INTERNAL = 'fixture-auto-router-bearer';
-  const MODELS = ['gemini-4-hydrogen-xhigh', 'glm-5.4', 'gemini-3-flash'];
+  const MODELS = ['deepseek-v4.1-flash-uncensored', 'glm-5.4', 'glm-5.3-flash'];
   const seenModels = [];
   let orbdStatus = 500;
 
@@ -249,7 +249,7 @@ test('POST /v1/auto/chat/completions, strict explicit model 429s, probeDue reset
     dbPath: ':memory:',
     modelIds: ['auto', ...MODELS],
     autoTierOrder: MODELS,
-    expertModelIds: ['gemini-4-hydrogen-xhigh', 'glm-5.4'],
+    expertModelIds: ['deepseek-v4.1-flash-uncensored', 'glm-5.4'],
     fallbackOnQuota: false,
     internalBearer: INTERNAL,
     orbs: { orbdUrl, ownerBearer: INTERNAL, config: deploymentConfig.orbs },
@@ -278,7 +278,7 @@ test('POST /v1/auto/chat/completions, strict explicit model 429s, probeDue reset
   assert.equal(fastRes.status, 200);
   assert.equal(fastRes.headers.get('x-router-auto-tier'), 'fast');
   assert.equal(fastRes.headers.get('x-router-auto-reason'), 'short_simple_prompt');
-  assert.equal(fastRes.headers.get('x-router-model'), 'gemini-3-flash');
+  assert.equal(fastRes.headers.get('x-router-model'), 'glm-5.3-flash');
 
   const frontierRes = await fetch(url + '/v1/auto/chat/completions', {
     method: 'POST',
@@ -291,7 +291,7 @@ test('POST /v1/auto/chat/completions, strict explicit model 429s, probeDue reset
   assert.equal(frontierRes.status, 200);
   assert.equal(frontierRes.headers.get('x-router-auto-tier'), 'frontier');
   assert.equal(frontierRes.headers.get('x-router-auto-reason'), 'tool_use');
-  assert.equal(frontierRes.headers.get('x-router-model'), 'gemini-4-hydrogen-xhigh');
+  assert.equal(frontierRes.headers.get('x-router-model'), 'deepseek-v4.1-flash-uncensored');
 
   // Unpaid public /v1/auto/chat/completions returns 402 with auto headers & auto invoice URL
   const unpaidAuto = await fetch(url + '/v1/auto/chat/completions', {
@@ -304,25 +304,25 @@ test('POST /v1/auto/chat/completions, strict explicit model 429s, probeDue reset
   const payReq = JSON.parse(Buffer.from(unpaidAuto.headers.get('payment-required'), 'base64').toString('utf8'));
   assert.match(payReq.resource.url, /^https:\/\/router\.paymentrequired\.com\/v1\/auto\/chat\/completions\?invoice=/);
 
-  // Strict availability: putting gemini-4-hydrogen-xhigh in cooldown hides it and rejects explicit requests without swapping
+  // Strict availability: putting k3.1-pro in cooldown hides it and rejects explicit requests without swapping
   const friendKey = core.apiKeys.create('Strict Tester').api_key;
   const resetSeconds = 3600;
-  core.health.record({ model: 'gemini-4-hydrogen-xhigh', status: 'quota_cooldown', severity: 'warn', detail: 'cooldown', resets_in_seconds: resetSeconds });
-  assert.ok(!core.availableModels().data.some(m => m.id === 'gemini-4-hydrogen-xhigh'));
+  core.health.record({ model: 'deepseek-v4.1-flash-uncensored', status: 'quota_cooldown', severity: 'warn', detail: 'cooldown', resets_in_seconds: resetSeconds });
+  assert.ok(!core.availableModels().data.some(m => m.id === 'deepseek-v4.1-flash-uncensored'));
 
   const strictFriend = await fetch(url + '/v1/chat/completions', {
     method: 'POST',
     headers: { Authorization: `Bearer ${friendKey}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: 'gemini-4-hydrogen-xhigh', messages: [{ role: 'user', content: 'hi' }] }),
+    body: JSON.stringify({ model: 'deepseek-v4.1-flash-uncensored', messages: [{ role: 'user', content: 'hi' }] }),
   });
   assert.equal(strictFriend.status, 429);
   const strictBody = await strictFriend.json();
-  assert.equal(strictBody.model, 'gemini-4-hydrogen-xhigh');
+  assert.equal(strictBody.model, 'deepseek-v4.1-flash-uncensored');
   assert.ok(typeof strictBody.reset_at === 'string' && strictBody.reset_at.includes('T'));
 
-  const strictPaid = await core.executePaid({ body: { model: 'gemini-4-hydrogen-xhigh', messages: [{ role: 'user', content: 'hi' }] } });
+  const strictPaid = await core.executePaid({ body: { model: 'deepseek-v4.1-flash-uncensored', messages: [{ role: 'user', content: 'hi' }] } });
   assert.equal(strictPaid.status, 429);
-  assert.equal(strictPaid.body.model, 'gemini-4-hydrogen-xhigh');
+  assert.equal(strictPaid.body.model, 'deepseek-v4.1-flash-uncensored');
 
   // Auto-router still works seamlessly by picking next healthy frontier model (glm-5.4)
   const autoAfterCooldown = await fetch(url + '/v1/auto/chat/completions', {
@@ -334,12 +334,12 @@ test('POST /v1/auto/chat/completions, strict explicit model 429s, probeDue reset
   assert.equal(autoAfterCooldown.headers.get('x-router-model'), 'glm-5.4');
 
   // probeDue becomes true once resets_at_ms passes (after 60s guard), even before 15m failed backoff
-  const entry = core.health.get('gemini-4-hydrogen-xhigh');
+  const entry = core.health.get('deepseek-v4.1-flash-uncensored');
   assert.ok(entry.resets_at_ms > entry.observed_at);
-  assert.equal(core.probeDue('gemini-4-hydrogen-xhigh', entry.observed_at + 120_000), false, 'still in cooldown before reset');
-  core.health.record({ model: 'gemini-4-hydrogen-xhigh', status: 'quota_cooldown', severity: 'warn', detail: 'short cooldown', resets_in_seconds: 10 });
-  const shortEntry = core.health.get('gemini-4-hydrogen-xhigh');
-  assert.equal(core.probeDue('gemini-4-hydrogen-xhigh', shortEntry.observed_at + 59_000), false, 'respects 60s guard');
-  assert.equal(core.probeDue('gemini-4-hydrogen-xhigh', shortEntry.observed_at + 61_000), true, 're-probes immediately once reset elapsed');
-  assert.ok(!seenModels.includes('gemini-4-hydrogen-xhigh-unexpected'));
+  assert.equal(core.probeDue('deepseek-v4.1-flash-uncensored', entry.observed_at + 120_000), false, 'still in cooldown before reset');
+  core.health.record({ model: 'deepseek-v4.1-flash-uncensored', status: 'quota_cooldown', severity: 'warn', detail: 'short cooldown', resets_in_seconds: 10 });
+  const shortEntry = core.health.get('deepseek-v4.1-flash-uncensored');
+  assert.equal(core.probeDue('deepseek-v4.1-flash-uncensored', shortEntry.observed_at + 59_000), false, 'respects 60s guard');
+  assert.equal(core.probeDue('deepseek-v4.1-flash-uncensored', shortEntry.observed_at + 61_000), true, 're-probes immediately once reset elapsed');
+  assert.ok(!seenModels.includes('k3.1-pro-unexpected'));
 });

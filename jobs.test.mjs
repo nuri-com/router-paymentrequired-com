@@ -51,7 +51,7 @@ function setupHarness(t, { balanceAtomic = '1000000', verifyOwnerSignature } = {
     facilitator,
     sellerAddress: SELLER,
     endpoint: 'https://router.example/v1/chat/completions',
-    modelIds: ['gemini-3-flash', 'claude-opus-5-5-high'],
+    modelIds: ['glm-5.3-flash', 'glm-5.4'],
     routeForModel: model => ({ upstreamUrl: 'http://127.0.0.1:1/v1/chat/completions', upstreamKey: 'k', model }),
   });
 
@@ -69,7 +69,7 @@ function setupHarness(t, { balanceAtomic = '1000000', verifyOwnerSignature } = {
     app,
     db,
     prepaid,
-    modelIds: ['gemini-3-flash', 'claude-opus-5-5-high', 'blockrun/openai/gpt-5'],
+    modelIds: ['glm-5.3-flash', 'glm-5.4', 'blockrun/openai/gpt-5'],
     isBlockedModel: id => id.startsWith('blockrun/'),
     routeForModel: model => ({ upstreamUrl: 'http://127.0.0.1:9999/v1/chat/completions', upstreamKey: 'uk', model }),
     verifyOwnerSignature,
@@ -78,7 +78,7 @@ function setupHarness(t, { balanceAtomic = '1000000', verifyOwnerSignature } = {
 
   const core = {
     models: {
-      data: [{ id: 'gemini-3-flash' }, { id: 'claude-opus-5-5-high' }],
+      data: [{ id: 'glm-5.3-flash' }, { id: 'glm-5.4' }],
       pricing: { currency: 'USDC', input_per_million: '0.2', output_per_million: '0.6', request_fee: '0.001', max_authorized_usdc: '1' },
     },
     mcpEndpoint: 'https://router.example/mcp',
@@ -128,7 +128,7 @@ test('pure-402 recurring jobs create, run, bill prepaid credit, skip busy, and a
   const createRes = await fetch(`${srv.base}/v1/jobs`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: bearerCred.header },
-    body: JSON.stringify({ name: 'hourly-check', schedule_cron: '* * * * *', max_cost_usdc: '0.01', payload: { model: 'gemini-3-flash', messages: [{ role: 'user', content: 'ping' }] } }),
+    body: JSON.stringify({ name: 'hourly-check', schedule_cron: '* * * * *', max_cost_usdc: '0.01', payload: { model: 'glm-5.3-flash', messages: [{ role: 'user', content: 'ping' }] } }),
   });
   assert.equal(createRes.status, 201);
   const created = await createRes.json();
@@ -138,7 +138,7 @@ test('pure-402 recurring jobs create, run, bill prepaid credit, skip busy, and a
   const l402Res = await fetch(`${srv.base}/v1/jobs`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: l402Cred.header },
-    body: JSON.stringify({ schedule_cron: '0 * * * *', payload: { model: 'gemini-3-flash', messages: [{ role: 'user', content: 'hi l402' }] } }),
+    body: JSON.stringify({ schedule_cron: '0 * * * *', payload: { model: 'glm-5.3-flash', messages: [{ role: 'user', content: 'hi l402' }] } }),
   });
   assert.equal(l402Res.status, 201);
   const l402Job = await l402Res.json();
@@ -200,7 +200,7 @@ test('EOA / Safe owner_address signature can list, inspect runs, rebind paused j
   const createRes = await fetch(`${srv.base}/v1/jobs`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: lowCred.header },
-    body: JSON.stringify({ name: 'wallet-owned', schedule_cron: '*/5 * * * *', owner_address: wallet.address, payload: { model: 'gemini-3-flash', messages: [{ role: 'user', content: 'hi' }] } }),
+    body: JSON.stringify({ name: 'wallet-owned', schedule_cron: '*/5 * * * *', owner_address: wallet.address, payload: { model: 'glm-5.3-flash', messages: [{ role: 'user', content: 'hi' }] } }),
   });
   assert.equal(createRes.status, 201);
   const job = await createRes.json();
@@ -245,7 +245,7 @@ test('EOA / Safe owner_address signature can list, inspect runs, rebind paused j
   const mcpCreate = await fetch(`${srv.base}/mcp`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: freshCred.header },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'create_job', arguments: { schedule_cron: '0 0 * * *', payload: { model: 'gemini-3-flash', messages: [{ role: 'user', content: 'mcp cron' }] } } } }),
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'create_job', arguments: { schedule_cron: '0 0 * * *', payload: { model: 'glm-5.3-flash', messages: [{ role: 'user', content: 'mcp cron' }] } } } }),
   });
   assert.equal(mcpCreate.status, 200);
   const mcpCreatedJson = await mcpCreate.json();
@@ -254,7 +254,7 @@ test('EOA / Safe owner_address signature can list, inspect runs, rebind paused j
   const mcpChatUnpaid = await fetch(`${srv.base}/mcp`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: freshCred.header },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'chat', arguments: { model: 'gemini-3-flash', messages: [{ role: 'user', content: 'must still charge' }] } } }),
+    body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'chat', arguments: { model: 'glm-5.3-flash', messages: [{ role: 'user', content: 'must still charge' }] } } }),
   });
   const mcpChatJson = await mcpChatUnpaid.json();
   assert.equal(mcpChatJson.result.isError, true, 'prepaid job auth must NOT grant free MCP chat');

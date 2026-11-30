@@ -514,10 +514,10 @@ test('tariffForModel exposes the public metadata and keeps one ceiling for all m
   assert.deepEqual(tariffForModel('subs/gpt-6-astra'), { currency: 'USDC', version: TARIFF_VERSION, input_per_million: '1', output_per_million: '3', request_fee: '0.002', max_authorized_usdc: '1' });
   assert.equal(usesBaseTariff('subs/gpt-6-astra'), true);
   assert.equal(usesBaseTariff('subs/gpt-5.6-luna'), false);
-  assert.equal(usesBaseTariff('claude-opus-5-5-high'), false);
-  assert.equal(usesBaseTariff('claude-sonnet-5-5-high'), false);
+  assert.equal(usesBaseTariff('k3.1-pro'), false);
+  assert.equal(usesBaseTariff('glm-5.4'), false);
   assert.equal(usesBaseTariff('glm-5.3'), false);
-  assert.equal(usesBaseTariff('gemini-3-flash'), false);
+  assert.equal(usesBaseTariff('glm-5.3-flash'), false);
   assert.equal(usesBaseTariff('unmapped-model'), true);
 });
 

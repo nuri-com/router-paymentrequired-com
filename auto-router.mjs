@@ -3,17 +3,6 @@
  */
 
 export const VISION_MODELS = new Set([
-  'gemini-4-hydrogen-xhigh',
-  'gemini-4-neon-xhigh',
-  'gemini-4-argon-high',
-  'gemini-3.8-flash-high',
-  'gemini-3.8-flash-tiered',
-  'gemini-3-flash',
-  'gemini-3.1-flash-image',
-  'gemini-3.5-flash-lite',
-  'gemini-3.1-flash-lite',
-  'claude-opus-5-5-high',
-  'claude-sonnet-5-5-high',
   'deepseek-v4.1-flash-abliterated',
   'deepseek-v4.1-flash-uncensored',
   'glm-5.3-flash-abliterated',
@@ -23,9 +12,6 @@ export const VISION_MODELS = new Set([
 export const TIER_PREFERENCES = Object.freeze({
   balanced: Object.freeze([
     'glm-5.4',
-    'claude-sonnet-5-5-high',
-    'gemini-4-argon-high',
-    'gemini-3.8-flash-high',
     'kimi-for-coding',
     'k3',
     'glm-5.3',
@@ -34,16 +20,11 @@ export const TIER_PREFERENCES = Object.freeze({
     'deepseek-v4.1-flash-abliterated',
   ]),
   fast: Object.freeze([
-    'gemini-3.8-flash-high',
-    'gemini-3-flash',
-    'gemini-3.5-flash-lite',
     'glm-5.3-flash',
     'glm-5-turbo',
     'deepseek-v4.1-flash-abliterated',
     'glm-5.3-flash-abliterated',
     'glm-4.5-air',
-    'gpt-oss-120b-medium',
-    'gemini-3.1-flash-lite',
   ]),
 });
 

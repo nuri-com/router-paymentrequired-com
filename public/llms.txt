@@ -12,10 +12,10 @@ MCP: `POST https://router.nuri.com/mcp` (or `/mcp/`) · Expert-only MCP: `POST h
 Any agent connected to `https://wallet.nuri.com/mcp` (or `POST https://wallet.nuri.com/v1/pay`) can delegate to any model with zero setup or API keys:
 
 ```json
-{"action":"pay","wallet_key":"npw1_...","to":"https://router.nuri.com/v1/chat/completions","method":"POST","body":{"model":"claude-opus-5-5-high","messages":[{"role":"user","content":"Review issue X"}],"stream":false},"max_amount":"0.25","request_id":"review-opus-1"}
+{"action":"pay","wallet_key":"npw1_...","to":"https://router.nuri.com/v1/chat/completions","method":"POST","body":{"model":"k3.1-pro","messages":[{"role":"user","content":"Review issue X"}],"stream":false},"max_amount":"0.25","request_id":"review-1"}
 ```
 
-- **5-model parallel councils:** Fan out concurrent `wallet pay` calls with distinct `request_id`s (`review-1`..`review-5`) across models like `claude-opus-5-5-high`, `claude-sonnet-5-5-high`, `gemini-4-hydrogen-xhigh`, `glm-5.4`, and `kimi-k3.1-pro` (or use `nuri_sk_*` API keys in parallel; note a single prepaid `/v1/credits` key serializes 1 in-flight request at a time).
+- **3-model parallel councils:** Fan out concurrent `wallet pay` calls with distinct `request_id`s (`review-1`..`review-3`) across models like `k3.1-pro`, `glm-5.4`, and `kimi-k3.1-pro` (or use `nuri_sk_*` API keys in parallel; note a single prepaid `/v1/credits` key serializes 1 in-flight request at a time).
 - **Router-of-routers (`blockrun/*`):** Deployment config can also forward `blockrun/*` non-stream calls via `l402.space` → BlockRun at verified upstream x402 receipt cost + **2%**.
 
 ## 1. Fastest harness setup (drop-in OpenAI / OpenRouter with wallet.nuri.com)
@@ -57,21 +57,21 @@ MCP tools:
 - `list_models` (free) — live health-filtered models with `context_length`, `max_completion_tokens`, `pricing`, `supported_parameters`, and payment metadata.
 - `quote` (free) — non-payable pricing estimate for any model.
 - `chat` (paid x402 / L402) — explicit `model`, `messages`, optional `max_tokens`/`max_completion_tokens`, `reasoning_effort` (`minimal|low|medium|high|max|xhigh`), `reasoning`, `thinking`, `temperature`, `top_p`, and private `request_id`. Unsigned call prepares the answer and returns an exact invoice (`isError: true`); retry with `params._meta["x402/payment"]` or `params._meta["l402/authorization"]`.
-- `ask_expert` (paid x402 or owner/API-key token on `/mcp` or `/mcp/expert`) — send `{"question":"..."}` with task + context (never secrets); router selects the first healthy expert (`gemini-4-hydrogen-xhigh`, `claude-opus-5-5-high`, `k3.1-pro`, `glm-5.4`, `gemini-4-neon-xhigh`).
+- `ask_expert` (paid x402 or owner/API-key token on `/mcp` or `/mcp/expert`) — send `{"question":"..."}` with task + context (never secrets); router selects the first healthy expert (`k3.1-pro`, `glm-5.4`).
 - `create_job`, `list_jobs`, `get_job_runs`, `delete_job` (prepaid `Authorization` / `_meta["prepaid/authorization"]`) — manage durable UTC cron jobs billed from `/v1/credits` and auto-paused if balance runs low.
 
 ### Recurring scheduled jobs (`POST /v1/jobs`, prepaid-billed)
 
 Schedule durable UTC cron tasks billed per completed run from your `/v1/credits` balance (`Bearer <credit_key>` or `L402 <token>:<preimage>`), with optional `owner_address` EOA / Safe `isOwner` / ERC-1271 signature management & `POST /v1/jobs/{id}/rebind` top-up recovery:
 
-1. `POST https://router.nuri.com/v1/jobs` with `{"schedule_cron":"0 */6 * * *","owner_address":"0x...","max_cost_usdc":"0.05","payload":{"model":"gemini-3-flash","messages":[{"role":"user","content":"..."}]}}` -> `201`.
+1. `POST https://router.nuri.com/v1/jobs` with `{"schedule_cron":"0 */6 * * *","owner_address":"0x...","max_cost_usdc":"0.05","payload":{"model":"glm-5.3-flash","messages":[{"role":"user","content":"..."}]}}` -> `201`.
 2. `GET /v1/jobs`, `GET /v1/jobs/{id}/runs`, `DELETE /v1/jobs/{id}`. Auto-pauses (`paused_insufficient_credit`) when credit drops below the model's request fee.
 
 ### Dispatch an autonomous sandbox job (`POST /v1/orbs`, 0.05 USDC)
 
-Spawn a fresh isolated Goose CLI sandbox (no network, up to 300s and 25 steps on fast models `gemini-3.5-flash-lite` / `gemini-3-flash`) via x402:
+Spawn a fresh isolated Goose CLI sandbox (no network, up to 300s and 25 steps on fast models `glm-5.3-flash` / `glm-4.5-air`) via x402:
 
-1. `POST https://router.nuri.com/v1/orbs` with `Idempotency-Key: <uuid>` and `{"task":"...","model":"gemini-3.5-flash-lite","ttl_s":300}` -> returns `402` (`0.05 USDC`).
+1. `POST https://router.nuri.com/v1/orbs` with `Idempotency-Key: <uuid>` and `{"task":"...","model":"glm-5.3-flash","ttl_s":300}` -> returns `402` (`0.05 USDC`).
 2. Pay via `wallet.nuri.com`, retry -> returns `orb_id` + per-orb bearer token.
 3. Poll `GET /v1/orbs/{id}` and read `GET /v1/orbs/{id}/result` with `Authorization: Bearer <orb_token>` (`DELETE /v1/orbs/{id}` to stop).
 
@@ -94,10 +94,9 @@ Pass thinking controls the same way as OpenRouter, OpenAI, or Anthropic — all 
 
 Explicit model requests on `/v1/chat/completions` enforce strict availability (`fallbackOnQuota: false`): cooled-down or broken models are hidden from `/v1/models` and return `429`/`503` with `reset_at` instead of silently downgrading, and auto-reappear within 60s of reset. Use **`POST /v1/auto/chat/completions`** (optional `X-Router-Tier` header or `routing_mode`: `fast` | `balanced` | `frontier`) or `"model": "auto"` to select the best healthy model automatically (`X-Router-Model`, `X-Router-Auto-Tier`, `X-Router-Auto-Reason`).
 
-- **Tier 1 — Ultra ($5/M in, $20/M out, $0.003/req):** `gemini-4-hydrogen-xhigh`, `gemini-4-neon-xhigh`, `claude-opus-5-5-high`.
-- **Tier 2 — Pro / Coding ($2/M in, $8/M out, $0.002/req):** `glm-5.4`, `k3.1-pro`, `k3.1-pro-highspeed`, `claude-sonnet-5-5-high`, `gemini-4-argon-high`.
-- **Tier 3 — Workhorse ($0.80/M in, $2.50/M out, $0.002/req):** `k3`, `k3-256k`, `kimi-for-coding`, `kimi-for-coding-highspeed`, `glm-5.3`..`glm-5-turbo`, `gemini-3.8-flash-high`, `gemini-3.8-flash-tiered`.
-- **Tier 4 — Fast / Economy ($0.20/M in, $0.60/M out, $0.001/req):** `gemini-3-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-3.1-flash-image`, `gpt-oss-120b-medium`, `glm-5.3-flash`, `glm-4.7`..`glm-4.5-air`.
+- **Pro / Coding ($2/M in, $8/M out, $0.002/req):** `glm-5.4`, `k3.1-pro`, `k3.1-pro-highspeed`.
+- **Workhorse ($0.80/M in, $2.50/M out, $0.002/req):** `k3`, `k3-256k`, `kimi-for-coding`, `kimi-for-coding-highspeed`, `glm-5.3`..`glm-5-turbo`.
+- **Fast / Economy ($0.20/M in, $0.60/M out, $0.001/req):** `glm-5.3-flash`, `glm-4.7`..`glm-4.5-air`.
 - **AllModels (+2% margin over upstream cost):** `glm-5.3-flash-abliterated` (`$0.161415/$0.53805 + $0.001`), `deepseek-v4.1-flash-abliterated` & `deepseek-v4.1-flash-uncensored` (`$0.32283/$1.29132 + $0.001`), `kimi-k3.1-pro` (`$1.61415/$3.2283 + $0.002`), `glm-5.3-abliterated` (`$3.2283/$5.3805 + $0.002`), `qwen3.8-27b-abliterated` (`$2.1522/$8.6088 + $0.002`, 256K).
 
 ## 5. Recovery & safety

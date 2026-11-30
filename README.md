@@ -8,7 +8,7 @@
 flowchart LR
   A[Coding Harness / Agent] -->|x402 USDC / L402 / MPP| R[router.nuri.com<br/>router.paymentrequired.com]
   W[wallet.nuri.com] -.->|pays 402s| A
-  R --> CPA[CLIProxyAPI :8317<br/>Antigravity + Z.ai Coding + allmodels]
+  R --> CPA[CLIProxyAPI :8317<br/>Z.ai Coding + Kimi + allmodels]
   R --> KIMI[Kimi Coding API<br/>k3.1-pro, k3, kimi-for-coding]
   R --> NUMES[Numes AI API<br/>numes/* float + 2%]
   R -->|/v1/orbs| O[orbd Goose Sandboxes]
@@ -19,7 +19,7 @@ flowchart LR
 Any agent with [`wallet.nuri.com`](https://wallet.nuri.com/) (`https://wallet.nuri.com/mcp` or `POST https://wallet.nuri.com/v1/pay`) can delegate directly without API keys — and fan out parallel multi-model councils using distinct `request_id`s:
 
 ```json
-{"action":"pay","wallet_key":"npw1_...","to":"https://router.nuri.com/v1/chat/completions","method":"POST","body":{"model":"claude-opus-5-5-high","messages":[{"role":"user","content":"Review issue X"}],"stream":false},"max_amount":"0.25","request_id":"review-1"}
+{"action":"pay","wallet_key":"npw1_...","to":"https://router.nuri.com/v1/chat/completions","method":"POST","body":{"model":"k3.1-pro","messages":[{"role":"user","content":"Review issue X"}],"stream":false},"max_amount":"0.25","request_id":"review-1"}
 ```
 
 ## Quickstart 1 — Drop-in OpenAI / OpenRouter (streaming, tools, 1M context, thinking levels)
@@ -70,23 +70,22 @@ Tools exposed on `/mcp` (and `/mcp/`): `list_models` (free), `quote` (free), `ch
 ### Recurring scheduled jobs (`POST /v1/jobs`) & autonomous sandboxes (`POST /v1/orbs`, 0.05 USDC)
 
 - **Recurring jobs (`jobs.mjs`, `/v1/jobs`):** Schedule 5-field UTC cron jobs billed per run from your `prepaid_accounts` balance (`Bearer <credit_key>` or `L402 <token>:<preimage>`), with optional `owner_address` EOA / Safe `isOwner` / ERC-1271 signature listing, run inspection (`/v1/jobs/{id}/runs`), `/v1/jobs/{id}/rebind` top-up recovery, and automatic `paused_insufficient_credit` pause when balance runs low.
-- **Flat `$0.05` Orbs (`/v1/orbs`):** Hardened to `300s` / `25` steps on fast models (`gemini-3.5-flash-lite`, `gemini-3-flash`); poll `GET /v1/orbs/{id}/result` with the returned per-orb token.
+- **Flat `$0.05` Orbs (`/v1/orbs`):** Hardened to `300s` / `25` steps on fast models (`glm-5.3-flash`, `glm-4.5-air`); poll `GET /v1/orbs/{id}/result` with the returned per-orb token.
 
 ## Current models & pricing (`GET /v1/models`, tariff `beta-3`)
 
 | Tier / Upstream | Models | Context | Price (USDC: in / out per 1M + req fee) |
 | --- | --- | --- | --- |
 | **Smart Auto** | `POST /v1/auto/chat/completions` or `model: "auto"` (`router/auto`, `best`) — routes `fast` / `balanced` / `frontier` across healthy models | Active model max (up to 1M) | Selected model's tariff |
-| **Tier 1 — Ultra** | `gemini-4-hydrogen-xhigh`, `gemini-4-neon-xhigh`, `claude-opus-5-5-high` | 1M | `$5 / $20 + $0.003` |
-| **Tier 2 — Pro / Coding** | `glm-5.4`, `k3.1-pro`, `k3.1-pro-highspeed`, `claude-sonnet-5-5-high`, `gemini-4-argon-high` | 1M | `$2 / $8 + $0.002` |
-| **Tier 3 — Workhorse** | `k3`, `k3-256k`, `kimi-for-coding`, `kimi-for-coding-highspeed`, `glm-5.3`, `glm-5.2`, `glm-5.1`, `glm-5`, `glm-5-turbo`, `gemini-3.8-flash-high`, `gemini-3.8-flash-tiered` | 1M (256K on `-256k` / `-highspeed`) | `$0.80 / $2.50 + $0.002` |
-| **Tier 4 — Fast / Economy** | `gemini-3-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-3.1-flash-image`, `gpt-oss-120b-medium`, `glm-5.3-flash`, `glm-4.7`, `glm-4.6`, `glm-4.5`, `glm-4.5-air` | 1M (131K GPT-OSS) | `$0.20 / $0.60 + $0.001` |
+| **Pro / Coding** | `glm-5.4`, `k3.1-pro`, `k3.1-pro-highspeed` | 1M | `$2 / $8 + $0.002` |
+| **Workhorse** | `k3`, `k3-256k`, `kimi-for-coding`, `kimi-for-coding-highspeed`, `glm-5.3`, `glm-5.2`, `glm-5.1`, `glm-5`, `glm-5-turbo` | 1M (256K on `-256k` / `-highspeed`) | `$0.80 / $2.50 + $0.002` |
+| **Fast / Economy** | `glm-5.3-flash`, `glm-4.7`, `glm-4.6`, `glm-4.5`, `glm-4.5-air` | 1M | `$0.20 / $0.60 + $0.001` |
 | **AllModels (+2% margin)** | `glm-5.3-flash-abliterated` | 1M | `$0.161415 / $0.53805 + $0.001` |
 | **AllModels (+2% margin)** | `deepseek-v4.1-flash-abliterated`, `deepseek-v4.1-flash-uncensored` | 1M | `$0.32283 / $1.29132 + $0.001` |
 | **AllModels (+2% margin)** | `kimi-k3.1-pro` | 1M | `$1.61415 / $3.2283 + $0.002` |
 | **AllModels (+2% margin)** | `glm-5.3-abliterated` (1M), `qwen3.8-27b-abliterated` (256K) | 1M / 256K | `$3.2283 / $5.3805` · `$2.1522 / $8.6088` (`+$0.002`) |
 
-No OpenRouter, direct Anthropic, or Codex accounts are used. Operators manage auth & friend keys on the server via `router-auth google|kimi|kimi-key|zai-key|key|status`.
+No OpenRouter, Google Antigravity, direct Anthropic, or Codex accounts are used. Operators manage auth & friend keys on the server via `router-auth kimi|kimi-key|zai-key|key|status`.
 
 ## Logs
 
@@ -101,7 +100,7 @@ Give a small model just one tool:
 ask_expert({"question":"Check my solution. Here are the task, code, and error: …"})
 ```
 
-The router chooses the first available configured expert (`gemini-4-hydrogen-xhigh`, `claude-opus-5-5-high`, `k3.1-pro`, `glm-5.4`, `gemini-4-neon-xhigh`). It can switch once after a confirmed unpaid upstream failure when another expert is available, never after issuing an invoice or submitting payment. Responses contain the answer, model, payment mode, actual charge, and private recovery ID. Questions are limited to 32,768 characters and answers request at most 2,048 output tokens.
+The router chooses the first available configured expert (`k3.1-pro`, `glm-5.4`). It can switch once after a confirmed unpaid upstream failure when another expert is available, never after issuing an invoice or submitting payment. Responses contain the answer, model, payment mode, actual charge, and private recovery ID. Questions are limited to 32,768 characters and answers request at most 2,048 output tokens.
 
 **With an access token:** connect to `https://router.paymentrequired.com/mcp/expert` with `Authorization: Bearer …`. This endpoint exposes only `ask_expert`. The token is transport configuration, never a tool argument. The caller is not charged, but provider credits are consumed. An invalid token fails closed; it never triggers paid fallback.
 
@@ -204,7 +203,7 @@ The paid HTTP path preserves supported upstream fields, while MCP is text-only. 
 
 `blockrun/*` model IDs can route non-stream chat through **l402.space → BlockRun**. The router pays the upstream x402/USDC receipt with a Nuri wallet and invoices the customer that exact receipt plus **2%**, rounded upward. This is cost-plus billing, not token-tariff billing. Existing models and payment flows are unchanged; prepaid streaming is disabled for BlockRun models.
 
-Enable explicitly in deployment config with `blockrunModelIds` (also included in `modelIds`) and inject `BLOCKRUN_WALLET_KEY` as a secret. Upstream spend is capped at 0.9 USDC per call. Live verification on 2026-11-20: paid `openai/gpt-6-luna` and `google/gemini-4-neon` calls succeeded through l402.space. No BlockRun route is enabled by default.
+Enable explicitly in deployment config with `blockrunModelIds` (also included in `modelIds`) and inject `BLOCKRUN_WALLET_KEY` as a secret. Upstream spend is capped at 0.9 USDC per call. Live verification on 2026-11-20: a paid `openai/gpt-6-luna` call succeeded through l402.space. No BlockRun route is enabled by default.
 
 ## Internal operations
 
@@ -372,7 +371,7 @@ The owner can set a separate `EXPERT_BEARER` for expert-only token access. If om
 
 ## Deployment boundary
 
-The live router host is **`paymentrequired-tools` / `46.225.135.119`** (serving both `router.nuri.com` and `router.paymentrequired.com` via nginx TLS), container `llm-x402-direct-prepaid` sharing a network namespace with `cliproxyapi` (`127.0.0.1:8317`), publishing only loopback `127.0.0.1:8404`. Auth & key management: `ssh root@paymentrequired router-auth google|kimi|kimi-key|zai-key|key|status`.
+The live router host is **`paymentrequired-tools` / `46.225.135.119`** (serving both `router.nuri.com` and `router.paymentrequired.com` via nginx TLS), container `llm-x402-direct-prepaid` sharing a network namespace with `cliproxyapi` (`127.0.0.1:8317`), publishing only loopback `127.0.0.1:8404`. Auth & key management: `ssh root@paymentrequired router-auth kimi|kimi-key|zai-key|key|status`.
 
 Before deployment: confirm DNS and the current image, back up the SQLite journal, check in-flight/uncertain payments, retain a rollback image, and obtain explicit approval. Preserve runtime secret injection, configured model IDs and shaping lists, private internal routes, and the state volume. Do not run historical deployment commands blindly. The earlier `opus55-37` snapshot was not a Git SHA; read the current `/healthz` revision and container image before every release.
 

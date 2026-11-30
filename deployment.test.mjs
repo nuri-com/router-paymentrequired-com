@@ -4,26 +4,35 @@ import { readFileSync } from 'node:fs';
 import { normalizeModelIds } from './server.mjs';
 import { MAX_AUTHORIZED_ATOMIC } from './metering.mjs';
 
-test('the live deployment catalog starts, excludes direct Codex/Claude and OpenRouter models, and matches its billing ceiling', () => {
+const ANTIGRAVITY_MODELS = [
+  'claude-opus-5-5-high', 'claude-sonnet-5-5-high', 'gpt-oss-120b-medium',
+  'gemini-3-flash', 'gemini-3.1-flash-image', 'gemini-3.1-flash-lite',
+  'gemini-3.5-flash-lite', 'gemini-3.8-flash-high', 'gemini-3.8-flash-tiered',
+  'gemini-4-argon-high', 'gemini-4-hydrogen-xhigh', 'gemini-4-neon-xhigh',
+];
+
+test('the live deployment excludes every suspended Antigravity route and matches its billing ceiling', () => {
   const config = JSON.parse(readFileSync(new URL('./deployment-direct.json', import.meta.url), 'utf8'));
   assert.deepEqual(normalizeModelIds(config.modelIds), config.modelIds);
-  assert.equal(config.modelIds.length, 36, 'auto + 12 Antigravity + 10 Z.ai + 7 allmodels/open-weights + 6 Kimi models are configured');
+  assert.equal(config.modelIds.length, 24, 'auto + 10 Z.ai + 7 allmodels/open-weights + 6 Kimi models are configured');
   assert.ok(config.modelIds.includes('auto') && config.fallbackOnQuota === false, 'strict availability is enforced for explicit models; auto uses tiered fallback');
   assert.ok(config.modelIds.includes('glm-5.4') && config.modelIds.includes('glm-5.3-flash'), 'Z.ai Coding Plan GLM 5.4 family is configured');
-  assert.equal(config.autoTierOrder[0], 'gemini-4-hydrogen-xhigh');
+  assert.equal(config.autoTierOrder[0], 'k3.1-pro');
   assert.ok(config.autoTierOrder.every(id => config.modelIds.includes(id) && id !== 'auto'));
-  assert.ok(config.modelIds.includes('gemini-4-neon-xhigh'), 'Gemini 4 Neon rides the CPA subscription upstream');
-  assert.deepEqual(config.blockrunModelIds, [], 'no paid BlockRun models while the subscription proxy serves Neon');
+  for (const key of ['modelIds', 'autoTierOrder', 'expertModelIds', 'thinkingConsumingModelIds']) {
+    assert.ok(config[key].every(id => !ANTIGRAVITY_MODELS.includes(id)), `${key} contains no Antigravity route`);
+  }
+  assert.ok(config.orbs.models.every(id => !ANTIGRAVITY_MODELS.includes(id)), 'Orbs contains no Antigravity route');
+  assert.deepEqual(config.blockrunModelIds, [], 'no paid BlockRun models are enabled');
   for (const model of ['codex-auto-review', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-daybreak-blue-latest']) assert.ok(!config.modelIds.includes(model));
-  // Direct Anthropic/Claude subscription (cto@nuri.com) is removed; only Antigravity-hosted *-high IDs remain.
   for (const model of ['claude-fable-5-1', 'claude-haiku-5-5', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-opus-5', 'claude-sonnet-5']) {
     assert.ok(!config.modelIds.includes(model), `${model} stays retired`);
   }
   assert.deepEqual(config.openrouterFreeModelIds, [], 'OpenRouter free models are removed completely');
-  assert.deepEqual(config.expertModelIds, ['gemini-4-hydrogen-xhigh', 'claude-opus-5-5-high', 'k3.1-pro', 'glm-5.4', 'gemini-4-neon-xhigh'], 'multi-expert failover chain across healthy pools');
+  assert.deepEqual(config.expertModelIds, ['k3.1-pro', 'glm-5.4'], 'expert failover uses remaining healthy pools');
   assert.ok(config.expertModelIds.every(id => config.modelIds.includes(id)));
   assert.deepEqual(config.modelIds.filter(model => model.startsWith('muse-')), []);
-  for (const model of ['gemini-4-argon-high', 'gemini-4-hydrogen-xhigh', 'gemini-3-flash', 'gpt-oss-120b-medium', 'claude-opus-5-5-high', 'claude-sonnet-5-5-high', 'deepseek-v4.1-flash-abliterated', 'deepseek-v4.1-flash-uncensored', 'glm-5.3', 'kimi-k3.1-pro']) {
+  for (const model of ['deepseek-v4.1-flash-abliterated', 'deepseek-v4.1-flash-uncensored', 'glm-5.3', 'kimi-k3.1-pro']) {
     assert.ok(config.modelIds.includes(model), `${model} is exposed`);
   }
   for (const model of ['atria-dawn-preview', 'abliterated-model-large-v2', 'devin-fable-5-1-high', 'devin-fusion', 'zai-glm-5.3', 'deepseek-chat', 'muse-wonder-full-1.0']) assert.ok(!config.modelIds.includes(model));
@@ -34,9 +43,9 @@ test('the live deployment catalog starts, excludes direct Codex/Claude and OpenR
     'glm-5.3-flash-abliterated',
     'qwen3.8-27b-abliterated',
   ], 'all four configured abliterated allmodels IDs ride the CPA route');
+  assert.deepEqual(config.orbs.models, ['glm-5.3-flash', 'glm-4.5-air']);
   assert.ok(config.orbs.models.every(model => config.modelIds.includes(model)));
-  assert.ok(config.orbs.models.every(model => !model.startsWith('muse-')), 'quota-exhausted Muse must not be sold as an orb');
-  for (const risky of ['gemini-4-neon-xhigh', 'claude-sonnet-5-5-high', 'deepseek-v4.1-flash-abliterated', 'k3.1-pro']) {
+  for (const risky of ['deepseek-v4.1-flash-abliterated', 'glm-5.3-flash-abliterated', 'k3.1-pro']) {
     assert.ok(!config.orbs.models.includes(risky), `expensive or cash-burn model ${risky} must not ride $0.05 flat orbs`);
   }
   for (const model of ['k3', 'k3-256k', 'k3.1-pro', 'k3.1-pro-highspeed', 'kimi-for-coding', 'kimi-for-coding-highspeed']) assert.ok(config.modelIds.includes(model));

@@ -66,11 +66,6 @@ const ABLITERATED_CONTEXT = { 'abliterated-model-large-v2': 1000000, 'abliterate
 const MODEL_CONTEXT = {
   ...KIMI_CONTEXT,
   ...ABLITERATED_CONTEXT,
-  // Antigravity subscription pool (Google Gemini + Antigravity-hosted Vertex/OSS models).
-  'gemini-3-flash': 1048576, 'gemini-3.1-flash-lite': 1048576, 'gemini-3.1-flash-image': 1048576,
-  'gemini-3.5-flash-lite': 1048576, 'gemini-3.8-flash-high': 1048576, 'gemini-3.8-flash-tiered': 1048576,
-  'gemini-4-argon-high': 1048576, 'gemini-4-hydrogen-xhigh': 1048576, 'gemini-4-neon-xhigh': 1048576,
-  'claude-opus-5-5-high': 1048576, 'claude-sonnet-5-5-high': 1048576, 'gpt-oss-120b-medium': 131072,
   'muse-wonder-1.0': 1048576, 'muse-wonder-1.0-contributor': 1048576,
   // Z.ai Coding Plan subscription models + AllModels fallbacks.
   'glm-5.4': 1048576, 'glm-5.3': 1048576, 'glm-5.3-flash': 1048576,

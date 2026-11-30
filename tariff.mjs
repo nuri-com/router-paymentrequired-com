@@ -44,19 +44,12 @@ export const MODEL_TARIFFS = Object.freeze({
   // qwen/qwen3.8-27b-abliterated (audn: $2.11/$8.44 -> +2% = $2.1522/$8.6088)
   'qwen3.8-27b-abliterated': { input_per_million: '2.1522', output_per_million: '8.6088', request_fee: '0.002' },
 
-  // Subscription Tier 1 — Ultra / Frontier ($5 / $20 + $0.003)
-  'claude-opus-5-5-high': { input_per_million: '5', output_per_million: '20', request_fee: '0.003' },
-  'gemini-4-hydrogen-xhigh': { input_per_million: '5', output_per_million: '20', request_fee: '0.003' },
-  'gemini-4-neon-xhigh': { input_per_million: '5', output_per_million: '20', request_fee: '0.003' },
-
-  // Subscription Tier 2 — Pro / Coding Flagship ($2 / $8 + $0.002)
-  'claude-sonnet-5-5-high': { input_per_million: '2', output_per_million: '8', request_fee: '0.002' },
-  'gemini-4-argon-high': { input_per_million: '2', output_per_million: '8', request_fee: '0.002' },
+  // Subscription — Pro / Coding Flagship ($2 / $8 + $0.002)
   'k3.1-pro': { input_per_million: '2', output_per_million: '8', request_fee: '0.002' },
   'k3.1-pro-highspeed': { input_per_million: '2', output_per_million: '8', request_fee: '0.002' },
   'glm-5.4': { input_per_million: '2', output_per_million: '8', request_fee: '0.002' },
 
-  // Subscription Tier 3 — Workhorse / Mid ($0.8 / $2.5 + $0.002)
+  // Subscription — Workhorse / Mid ($0.8 / $2.5 + $0.002)
   'k3': { input_per_million: '0.8', output_per_million: '2.5', request_fee: '0.002' },
   'k3-256k': { input_per_million: '0.8', output_per_million: '2.5', request_fee: '0.002' },
   'kimi-for-coding': { input_per_million: '0.8', output_per_million: '2.5', request_fee: '0.002' },
@@ -66,15 +59,8 @@ export const MODEL_TARIFFS = Object.freeze({
   'glm-5.1': { input_per_million: '0.8', output_per_million: '2.5', request_fee: '0.002' },
   'glm-5': { input_per_million: '0.8', output_per_million: '2.5', request_fee: '0.002' },
   'glm-5-turbo': { input_per_million: '0.8', output_per_million: '2.5', request_fee: '0.002' },
-  'gemini-3.8-flash-high': { input_per_million: '0.8', output_per_million: '2.5', request_fee: '0.002' },
-  'gemini-3.8-flash-tiered': { input_per_million: '0.8', output_per_million: '2.5', request_fee: '0.002' },
 
-  // Subscription Tier 4 — Fast / Lite / Economy ($0.2 / $0.6 + $0.001)
-  'gemini-3-flash': { input_per_million: '0.2', output_per_million: '0.6', request_fee: '0.001' },
-  'gemini-3.1-flash-image': { input_per_million: '0.2', output_per_million: '0.6', request_fee: '0.001' },
-  'gemini-3.5-flash-lite': { input_per_million: '0.2', output_per_million: '0.6', request_fee: '0.001' },
-  'gemini-3.1-flash-lite': { input_per_million: '0.2', output_per_million: '0.6', request_fee: '0.001' },
-  'gpt-oss-120b-medium': { input_per_million: '0.2', output_per_million: '0.6', request_fee: '0.001' },
+  // Subscription — Fast / Lite / Economy ($0.2 / $0.6 + $0.001)
   'glm-5.3-flash': { input_per_million: '0.2', output_per_million: '0.6', request_fee: '0.001' },
   'glm-4.7': { input_per_million: '0.2', output_per_million: '0.6', request_fee: '0.001' },
   'glm-4.6': { input_per_million: '0.2', output_per_million: '0.6', request_fee: '0.001' },
