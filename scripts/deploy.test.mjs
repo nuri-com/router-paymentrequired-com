@@ -1,0 +1,116 @@
+// Exercises scripts/deploy.sh against a stub docker/curl pair. No real daemon,
+// no network, no money. Proves secret inheritance, mount/network reuse, the
+// health-revision gate, the unpaid-402 gate and image pruning.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, chmodSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+
+const SCRIPT = new URL('./deploy.sh', import.meta.url).pathname;
+const SHA = 'abcdef0123456789abcdef0123456789abcdef01';
+const SHORT = SHA.slice(0, 7);
+
+const DOCKER = `#!/usr/bin/env bash
+echo "docker $*" >> "$STUB_LOG"
+cmd=$1; shift || true
+case "$cmd" in
+  inspect)
+    if [ "$1" = "-f" ]; then
+      case "$2" in
+        *Config.Env*) printf 'PATH=/usr/bin\\nNODE_ENV=production\\nBUILD_SHA=oldsha\\nINTERNAL_BEARER=fixture-bearer\\n';;
+        *Mounts*) printf -- '--mount type=bind,source=/fixture/state,destination=/state\\n';;
+        *NetworkMode*) echo host;;
+        *RestartPolicy*) echo unless-stopped;;
+      esac
+    fi
+    ;;
+  run)
+    while [ $# -gt 0 ]; do
+      if [ "$1" = "--env-file" ]; then
+        { echo 'ENVFILE-BEGIN'; cat "$2"; echo 'ENVFILE-END'; } >> "$STUB_LOG"
+      fi
+      shift
+    done
+    ;;
+  images) printf 'oldsha\\n%s\\n' "$STUB_SHORT";;
+  build|stop|rm|logs|image|rmi) : ;;
+esac
+`;
+
+const CURL = `#!/usr/bin/env bash
+echo "curl $*" >> "$STUB_LOG"
+for arg in "$@"; do
+  case "$arg" in
+    *127.0.0.1*/healthz) printf '{"status":"ok","revision":"%s"}' "$STUB_LOCAL_REV"; exit 0;;
+    *router.paymentrequired.com/healthz) printf '{"status":"ok","revision":"%s"}' "$STUB_PUBLIC_REV"; exit 0;;
+  esac
+done
+case " $* " in *' -X POST '*) printf '%s' "$STUB_POST_CODE"; exit 0;; esac
+exit 1
+`;
+
+function run(overrides = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'router-deploy-test-'));
+  const bin = join(dir, 'bin');
+  const root = join(dir, 'root');
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(root, { recursive: true });
+  const log = join(dir, 'log');
+  writeFileSync(log, '');
+  for (const [name, body] of [['docker', DOCKER], ['curl', CURL]]) {
+    const path = join(bin, name);
+    writeFileSync(path, body);
+    chmodSync(path, 0o755);
+  }
+  const result = spawnSync('bash', [SCRIPT, SHA], {
+    env: {
+      ...process.env,
+      PATH: `${bin}:/usr/bin:/bin`,
+      ROUTER_ROOT: root,
+      STUB_LOG: log,
+      STUB_SHORT: SHORT,
+      STUB_LOCAL_REV: SHORT,
+      STUB_PUBLIC_REV: SHORT,
+      STUB_POST_CODE: '402',
+      ROUTER_HEALTH_ATTEMPTS: '2',
+      ROUTER_HEALTH_DELAY: '0',
+      GITHUB_REPOSITORY: 'nuri-com/router-paymentrequired-com',
+      GITHUB_RUN_ID: '42',
+      ...overrides,
+    },
+    encoding: 'utf8',
+    timeout: 30000,
+  });
+  return { result, log: readFileSync(log, 'utf8') };
+}
+
+test('deploy inherits secrets and mounts, proves the revision, prunes old images', () => {
+  const { result, log } = run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(log, /docker run -d --name llm-x402-direct --network host --restart unless-stopped --env-file/);
+  assert.match(log, /--mount type=bind,source=\/fixture\/state,destination=\/state/);
+  assert.match(log, new RegExp(`llm-x402-direct:${SHORT}`));
+  const env = log.split('ENVFILE-BEGIN')[1].split('ENVFILE-END')[0];
+  assert.match(env, /INTERNAL_BEARER=fixture-bearer/, 'injected secrets survive the cutover');
+  assert.match(env, new RegExp(`BUILD_SHA=${SHORT}`));
+  assert.ok(!env.includes('BUILD_SHA=oldsha'), 'old build identity is replaced');
+  assert.match(env, /BUILT_BY=github-actions:nuri-com\/router-paymentrequired-com:42/);
+  assert.match(log, new RegExp(`docker rmi llm-x402-direct:oldsha`), 'previous image is pruned, no rollback container is kept');
+  assert.ok(!/docker ps/.test(log), 'no rollback container is created');
+  assert.match(result.stdout, /unpaid chat is 402/);
+});
+
+test('a wrong local health revision fails the deploy instead of claiming success', () => {
+  const { result, log } = run({ STUB_LOCAL_REV: 'deadbee' });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /expected 'abcdef0'/);
+  assert.ok(!log.includes('router.paymentrequired.com/healthz'), 'public proof is skipped when local health is wrong');
+});
+
+test('an unpaid response other than 402 fails the proof', () => {
+  const { result } = run({ STUB_POST_CODE: '200' });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /expected 402/);
+});

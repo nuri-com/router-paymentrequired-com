@@ -1,3 +1,10 @@
+## 2026-12-04 — GitHub Actions auto-deploy, no server backups — eminmahrt
+
+- **Pipeline:** `.github/workflows/deploy.yml` runs the full suite on every push to `main`, then deploys on the self-hosted `router-vps` runner. `scripts/deploy.sh` inherits the live container's secrets, bind mounts, network mode and restart policy, builds `llm-x402-direct:<short-sha>`, cuts over under the existing deploy lock, and proves loopback plus public `/healthz` revision equality and an unpaid 402.
+- **No backups, no rollback containers:** old `llm-x402-direct` images are pruned after a green proof. Rollback is `workflow_dispatch` with the previous commit SHA. Setup and rollback steps: `docs/AUTO-DEPLOY.md`.
+- **Coverage:** `scripts/deploy.test.mjs` drives the real script against stub `docker`/`curl` binaries and covers secret inheritance, mount/network reuse, the health gate, the 402 gate and pruning. No daemon, network or funds. The script has not run against the live host yet; the runner is not registered.
+- **Cleanup:** removed the three committed `public/*.orig` backup files.
+
 ## 2026-11-30 — Removed suspended Google Antigravity upstream — eminmahrt
 
 - **Proxy disabled:** Quarantined the suspended Antigravity OAuth credential outside CLIProxyAPI's watched auth directory, retaining a root-only backup for the provider appeal. This stops the recurring upstream probes and all Antigravity-backed inference without disrupting Kimi, Z.ai, or AllModels on the same proxy.
