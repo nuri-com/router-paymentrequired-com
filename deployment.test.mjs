@@ -3,6 +3,20 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { normalizeModelIds } from './server.mjs';
 import { MAX_AUTHORIZED_ATOMIC } from './metering.mjs';
+import { tariffForModel } from './tariff.mjs';
+
+test('allmodels floor/nitro variants inherit the base tariff; ultrafast routes are configured', () => {
+  const config = JSON.parse(readFileSync(new URL('./deployment-direct.json', import.meta.url), 'utf8'));
+  for (const base of ['deepseek-v4.1-flash-ultrafast', 'glm-5.3-flash-ultrafast', 'ergo-abliterated']) {
+    for (const id of [base, `${base}-floor`, `${base}-nitro`]) assert.ok(config.modelIds.includes(id), `${id} is exposed`);
+  }
+  for (const base of ['kimi-k3.1-pro', 'glm-5.3-abliterated', 'qwen3.8-27b-abliterated', 'deepseek-v4.1-flash-abliterated', 'glm-5.3-flash-abliterated']) {
+    const baseTariff = tariffForModel(base);
+    for (const variant of ['floor', 'nitro']) {
+      assert.deepEqual(tariffForModel(`${base}-${variant}`), baseTariff, `${base}-${variant} bills exactly like ${base}`);
+    }
+  }
+});
 
 const ANTIGRAVITY_MODELS = [
   'claude-opus-5-5-high', 'claude-sonnet-5-5-high', 'gpt-oss-120b-medium',
@@ -14,7 +28,7 @@ const ANTIGRAVITY_MODELS = [
 test('the live deployment excludes every suspended Antigravity route and matches its billing ceiling', () => {
   const config = JSON.parse(readFileSync(new URL('./deployment-direct.json', import.meta.url), 'utf8'));
   assert.deepEqual(normalizeModelIds(config.modelIds), config.modelIds);
-  assert.equal(config.modelIds.length, 24, 'auto + 10 Z.ai + 7 allmodels/open-weights + 6 Kimi models are configured');
+  assert.equal(config.modelIds.length, 43, 'auto + 10 Z.ai + 26 allmodels/open-weights incl. floor/nitro + 6 Kimi models are configured');
   assert.ok(config.modelIds.includes('auto') && config.fallbackOnQuota === false, 'strict availability is enforced for explicit models; auto uses tiered fallback');
   assert.ok(config.modelIds.includes('glm-5.4') && config.modelIds.includes('glm-5.3-flash'), 'Z.ai Coding Plan GLM 5.4 family is configured');
   assert.equal(config.autoTierOrder[0], 'k3.1-pro');
@@ -38,11 +52,10 @@ test('the live deployment excludes every suspended Antigravity route and matches
   for (const model of ['atria-dawn-preview', 'abliterated-model-large-v2', 'devin-fable-5-1-high', 'devin-fusion', 'zai-glm-5.3', 'deepseek-chat', 'muse-wonder-full-1.0']) assert.ok(!config.modelIds.includes(model));
   assert.deepEqual(config.abliteratedModelIds, [], 'the allmodels abliterated models use the CPA upstream, not the GPU abliteration key');
   assert.deepEqual(config.modelIds.filter(model => model.includes('abliterated')), [
-    'deepseek-v4.1-flash-abliterated',
-    'glm-5.3-abliterated',
-    'glm-5.3-flash-abliterated',
-    'qwen3.8-27b-abliterated',
-  ], 'all four configured abliterated allmodels IDs ride the CPA route');
+    'deepseek-v4.1-flash-abliterated', 'ergo-abliterated', 'glm-5.3-abliterated',
+    'glm-5.3-flash-abliterated', 'qwen3.8-27b-abliterated',
+  ].flatMap(base => [base, `${base}-floor`, `${base}-nitro`]).sort(),
+  'every abliterated allmodels base and its floor/nitro variants ride the CPA route');
   assert.deepEqual(config.orbs.models, ['glm-5.3-flash', 'glm-4.5-air']);
   assert.ok(config.orbs.models.every(model => config.modelIds.includes(model)));
   for (const risky of ['deepseek-v4.1-flash-abliterated', 'glm-5.3-flash-abliterated', 'k3.1-pro']) {

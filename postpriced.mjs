@@ -68,9 +68,24 @@ const APP_VERSION = (() => { try { return JSON.parse(readFileSync(new URL('./pac
 // Confirmed by the authenticated Kimi Coding /v1/models catalog and CPA upstream metadata.
 const KIMI_CONTEXT = { 'k3.1-pro': 1048576, 'k3.1-pro-highspeed': 1048576, 'k3': 1048576, 'k3-256k': 262144, 'kimi-for-coding': 1048576, 'kimi-for-coding-highspeed': 262144 };
 const ABLITERATED_CONTEXT = { 'abliterated-model-large-v2': 1000000, 'abliterated-model-large': 1000000, 'abliterated-model': 1000000 };
+// Additional AllModels.io catalog entries (2026-12-04): three base models plus
+// their :floor / :nitro routing variants. Context windows come from the
+// authenticated AllModels /oai/models catalog; the variants share the base
+// model's window. All of them bill on the base tariff until a cost-based
+// override is added in tariff.mjs.
+const ALLMODELS_EXTRA_CONTEXT = {
+  'ergo-abliterated': 1048576,
+  'deepseek-v4.1-flash-ultrafast': 1048576,
+  'glm-5.3-flash-ultrafast': 1000000,
+};
+const ALLMODELS_EXTRA_IDS = Object.keys(ALLMODELS_EXTRA_CONTEXT)
+  .flatMap(id => [id, `${id}-floor`, `${id}-nitro`]);
+const ALLMODELS_EXTRA_CONTEXT_IDS = Object.fromEntries(ALLMODELS_EXTRA_IDS
+  .map(id => [id, ALLMODELS_EXTRA_CONTEXT[id.replace(/-(?:floor|nitro)$/, '')]]));
 const MODEL_CONTEXT = {
   ...KIMI_CONTEXT,
   ...ABLITERATED_CONTEXT,
+  ...ALLMODELS_EXTRA_CONTEXT_IDS,
   'muse-wonder-1.0': 1048576, 'muse-wonder-1.0-contributor': 1048576,
   // Z.ai Coding Plan subscription models + AllModels fallbacks.
   'glm-5.4': 1048576, 'glm-5.3': 1048576, 'glm-5.3-flash': 1048576,
@@ -81,6 +96,12 @@ const MODEL_CONTEXT = {
   'kimi-k3.1-pro': 1048576, 'qwen3.8-27b-abliterated': 262144,
   'abliterated-model-large-v2': 1000000,
 };
+// :floor / :nitro variants of the already configured AllModels models keep the
+// base model's context window.
+for (const base of ['deepseek-v4.1-flash-abliterated', 'glm-5.3-flash-abliterated', 'kimi-k3.1-pro', 'glm-5.3-abliterated', 'qwen3.8-27b-abliterated']) {
+  MODEL_CONTEXT[`${base}-floor`] = MODEL_CONTEXT[base];
+  MODEL_CONTEXT[`${base}-nitro`] = MODEL_CONTEXT[base];
+}
 const AUTO_MODEL = 'auto';
 const ZAI_MODELS = new Set([
   'glm-5.4', 'glm-5.3', 'glm-5.3-flash', 'glm-5.2', 'glm-5.1',

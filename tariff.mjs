@@ -80,7 +80,9 @@ export function usdcToAtomic(usdc) {
   return BigInt(whole) * ATOMIC_UNIT + BigInt(fraction.padEnd(ATOMIC_DECIMALS, '0'));
 }
 
-const rateOf = model => MODEL_TARIFFS[model] ?? { ...BASE_TARIFF };
+const rateOf = model => MODEL_TARIFFS[model]
+  ?? MODEL_TARIFFS[model.replace(/-(?:floor|nitro)$/, '')]
+  ?? { ...BASE_TARIFF };
 
 /**
  * The effective rates for one model, in atomic USDC per MILLION tokens. The base

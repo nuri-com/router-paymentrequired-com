@@ -1,3 +1,10 @@
+## 2026-12-04 — Full AllModels catalog: 43 configured model IDs — eminmahrt
+
+- **Coverage:** all 24 authenticated AllModels.io catalog IDs are now reachable. Added `ergo-abliterated`, `deepseek-v4.1-flash-ultrafast`, `glm-5.3-flash-ultrafast` and every `:floor` / `:nitro` routing variant of the eight AllModels base models as `<base>-floor` / `<base>-nitro`. `deployment-direct.json` now configures `auto` plus 42 model IDs.
+- **Pricing:** `:floor` / `:nitro` variants bill exactly like their base model via the suffix fallback in `tariff.mjs`. The three new base models use the base tariff (1/3 USDC per million + request fee) until a cost-based override is set.
+- **Context:** new IDs publish the authenticated AllModels catalog window; variants inherit their base model's window. 1M context for ergo and deepseek-ultrafast, 1,000,000 for glm-5.3-flash-ultrafast.
+- **Proof:** CLIProxyAPI hot-reloaded 19 new aliases without a restart. Live upstream probes returned HTTP 200 for `ergo-abliterated`, `deepseek-v4.1-flash-ultrafast`, `glm-5.3-flash-ultrafast` and `kimi-k3.1-pro-nitro`. Suite: 349 tests, 0 failures. The Hermes `402router` model list carries the same 19 new IDs.
+
 ## 2026-12-04 — GitHub Actions auto-deploy, no server backups — eminmahrt
 
 - **Pipeline:** `.github/workflows/deploy.yml` runs the full suite on every push to `main`, then deploys on the self-hosted `router-vps` runner. `scripts/deploy.sh` inherits the live container's secrets, bind mounts, network mode and restart policy, builds `llm-x402-direct:<short-sha>`, cuts over under the existing deploy lock, and proves loopback plus public `/healthz` revision equality and an unpaid 402.
