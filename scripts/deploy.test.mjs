@@ -1,6 +1,6 @@
 // Exercises scripts/deploy.sh against a stub docker/curl pair. No real daemon,
-// no network, no money. Proves secret inheritance, mount/network reuse, the
-// health-revision gate, the unpaid-402 gate and image pruning.
+// no network, no money. Proves secret inheritance, mount/network/hardening
+// reuse, the health-revision gate, the unpaid-402 gate and image pruning.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, chmodSync } from 'node:fs';
@@ -20,9 +20,13 @@ case "$cmd" in
     if [ "$1" = "-f" ]; then
       case "$2" in
         *Config.Env*) printf 'PATH=/usr/bin\\nNODE_ENV=production\\nBUILD_SHA=oldsha\\nINTERNAL_BEARER=fixture-bearer\\n';;
-        *Mounts*) printf -- '--mount type=bind,source=/fixture/state,destination=/state\\n';;
-        *NetworkMode*) echo host;;
+        *Mounts*) printf -- '--mount type=bind,source=/fixture/state,destination=/state\\n--mount type=bind,source=/etc/ssl/certs,destination=/etc/ssl/certs,readonly\\n\\n';;
+        *NetworkMode*) echo container:cliproxyapi;;
         *RestartPolicy*) echo unless-stopped;;
+        *ReadonlyRootfs*) echo true;;
+        *CapDrop*) echo ALL;;
+        *SecurityOpt*) echo no-new-privileges:true;;
+        *{{.Name}}*) echo /cliproxyapi;;
       esac
     fi
     ;;
@@ -34,7 +38,7 @@ case "$cmd" in
       shift
     done
     ;;
-  images) printf 'oldsha\\n%s\\n' "$STUB_SHORT";;
+  images) printf 'prepaid-oldsha\\nprepaid-%s\\n' "$STUB_SHORT";;
   build|stop|rm|logs|image|rmi) : ;;
 esac
 `;
@@ -86,20 +90,23 @@ function run(overrides = {}) {
   return { result, log: readFileSync(log, 'utf8') };
 }
 
-test('deploy inherits secrets and mounts, proves the revision, prunes old images', () => {
+test('deploy inherits secrets, mounts, network and hardening, proves the revision, prunes old images', () => {
   const { result, log } = run();
   assert.equal(result.status, 0, result.stderr);
-  assert.match(log, /docker run -d --name llm-x402-direct --network host --restart unless-stopped --env-file/);
-  assert.match(log, /--mount type=bind,source=\/fixture\/state,destination=\/state/);
-  assert.match(log, new RegExp(`llm-x402-direct:${SHORT}`));
+  assert.match(log, /docker run -d --name llm-x402-direct-prepaid --network container:cliproxyapi --restart unless-stopped --read-only --cap-drop ALL --security-opt no-new-privileges:true --env-file/);
+  assert.match(log, /destination=\/state(?!,readonly)/, 'the writable state mount stays writable');
+  assert.match(log, /--mount type=bind,source=\/etc\/ssl\/certs,destination=\/etc\/ssl\/certs,readonly/, 'readonly mounts keep their flag');
+  assert.match(log, new RegExp(`llm-x402-direct:prepaid-${SHORT}`));
+  assert.match(log, new RegExp(`certs,readonly llm-x402-direct:prepaid-${SHORT}\\n`), 'no empty mount argument sits between the mounts and the image');
   const env = log.split('ENVFILE-BEGIN')[1].split('ENVFILE-END')[0];
   assert.match(env, /INTERNAL_BEARER=fixture-bearer/, 'injected secrets survive the cutover');
   assert.match(env, new RegExp(`BUILD_SHA=${SHORT}`));
   assert.ok(!env.includes('BUILD_SHA=oldsha'), 'old build identity is replaced');
   assert.match(env, /BUILT_BY=github-actions:nuri-com\/router-paymentrequired-com:42/);
-  assert.match(log, new RegExp(`docker rmi llm-x402-direct:oldsha`), 'previous image is pruned, no rollback container is kept');
+  assert.match(log, /docker rmi llm-x402-direct:prepaid-oldsha/, 'previous image is pruned, no rollback container is kept');
   assert.ok(!/docker ps/.test(log), 'no rollback container is created');
   assert.match(result.stdout, /unpaid chat is 402/);
+  assert.match(log, /"max_tokens":256/, 'the unpaid proof grants a budget that reasoning models can answer within');
 });
 
 test('a wrong local health revision fails the deploy instead of claiming success', () => {

@@ -3,18 +3,26 @@
 #
 # Contract (Emin, 2026-12-04): no SQLite backups on the server, no rollback
 # containers, old images pruned. Rollback = rerun the workflow on the previous SHA.
-# Secrets, mounts, network and restart policy are inherited from the running
-# container; nothing secret is committed to git or printed to the log.
+#
+# The container contract is inherited from the running prepaid container, never
+# hardcoded: secrets (Config.Env), bind mounts including their readonly flag,
+# network mode, restart policy, read-only rootfs, dropped capabilities and
+# security options. Nothing secret is committed to git or printed to the log.
 set -euo pipefail
 
 SHA="${1:?usage: scripts/deploy.sh <commit-sha>}"
 SHORT="${SHA:0:7}"
 APP=llm-x402-direct
-NAME=llm-x402-direct
+NAME="${ROUTER_CONTAINER:-llm-x402-direct-prepaid}"
+TAG="prepaid-$SHORT"
 ROOT="${ROUTER_ROOT:-/opt/llmgateway/x402-direct}"
 PORT="${ROUTER_PORT:-8404}"
 PUBLIC_URL="${ROUTER_PUBLIC_URL:-https://router.paymentrequired.com}"
 PROBE_MODEL="${ROUTER_PROBE_MODEL:-glm-5.4}"
+# Reasoning models spend a small budget on thinking and return empty content,
+# which fails generation before any invoice exists. 256 tokens is the smallest
+# budget that reliably produces an answer on the live default model.
+PROBE_MAX_TOKENS="${ROUTER_PROBE_MAX_TOKENS:-256}"
 
 exec 9>"$ROOT/deploy.lock"
 flock -w 900 9 || { echo "another deploy holds $ROOT/deploy.lock" >&2; exit 1; }
@@ -39,16 +47,35 @@ docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$NAME" \
 } >> "$ENVFILE"
 chmod 600 "$ENVFILE"
 
-mapfile -t MOUNTS < <(docker inspect -f '{{range .Mounts}}{{if eq .Type "bind"}}--mount type=bind,source={{.Source}},destination={{.Destination}}{{println}}{{end}}{{end}}' "$NAME")
+HARDENING=()
+[ "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$NAME")" = true ] && HARDENING+=(--read-only)
+while read -r cap; do [ -n "$cap" ] && HARDENING+=(--cap-drop "$cap"); done \
+  < <(docker inspect -f '{{range .HostConfig.CapDrop}}{{println .}}{{end}}' "$NAME")
+while read -r opt; do [ -n "$opt" ] && HARDENING+=(--security-opt "$opt"); done \
+  < <(docker inspect -f '{{range .HostConfig.SecurityOpt}}{{println .}}{{end}}' "$NAME")
+
+# Empty lines (docker may emit one after the mount range) would become an empty
+# docker-run argument, so they are dropped here.
+mapfile -t MOUNTS < <(docker inspect -f '{{range .Mounts}}{{if eq .Type "bind"}}--mount type=bind,source={{.Source}},destination={{.Destination}}{{if not .RW}},readonly{{end}}{{println}}{{end}}{{end}}' "$NAME" | grep -v '^$')
+
+# A container-shared network is re-resolved to the source container's NAME, so a
+# recreated CLIProxyAPI keeps working; the old container id would go stale.
 NETWORK="$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$NAME")"
+case "$NETWORK" in
+  container:*)
+    NETWORK="container:$(docker inspect -f '{{.Name}}' "${NETWORK#container:}" | tr -d /)"
+    ;;
+esac
 RESTART="$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$NAME")"
 
-docker build --build-arg "BUILD_SHA=$SHORT" -t "$APP:$SHORT" .
-
+docker build --build-arg "BUILD_SHA=$SHORT" --build-arg "BUILT_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  --build-arg "BUILT_BY=github-actions:${GITHUB_REPOSITORY:-local}:${GITHUB_RUN_ID:-0}" \
+  -t "$APP:$TAG" .
 docker stop -t 30 "$NAME" >/dev/null 2>&1 || true
 docker rm -f "$NAME" >/dev/null
 docker run -d --name "$NAME" --network "$NETWORK" --restart "$RESTART" \
-  --env-file "$ENVFILE" ${MOUNTS[@]+"${MOUNTS[@]}"} "$APP:$SHORT" >/dev/null
+  ${HARDENING[@]+"${HARDENING[@]}"} \
+  --env-file "$ENVFILE" ${MOUNTS[@]+"${MOUNTS[@]}"} "$APP:$TAG" >/dev/null
 rm -f "$ENVFILE"
 
 REV=""
@@ -66,12 +93,12 @@ fi
 PUB="$(curl -fsS -m 15 "$PUBLIC_URL/healthz" | sed -n 's/.*"revision":"\([^"]*\)".*/\1/p')"
 [ "$PUB" = "$SHORT" ] || { echo "public healthz revision='$PUB', expected '$SHORT'" >&2; exit 1; }
 
-CODE="$(curl -s -o /dev/null -w '%{http_code}' -m 20 -X POST "$PUBLIC_URL/v1/chat/completions" \
+CODE="$(curl -s -o /dev/null -w '%{http_code}' -m 90 -X POST "$PUBLIC_URL/v1/chat/completions" \
   -H 'content-type: application/json' \
-  -d "{\"model\":\"$PROBE_MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}],\"max_tokens\":1}")"
+  -d "{\"model\":\"$PROBE_MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with exactly OK.\"}],\"max_tokens\":$PROBE_MAX_TOKENS}")"
 [ "$CODE" = 402 ] || { echo "unpaid chat returned HTTP $CODE, expected 402" >&2; exit 1; }
 
-for tag in $(docker images "$APP" --format '{{.Tag}}' | grep -vx "$SHORT" || true); do
+for tag in $(docker images "$APP" --format '{{.Tag}}' | grep -vx "$TAG" || true); do
   docker rmi "$APP:$tag" >/dev/null || true
 done
 docker image prune -f >/dev/null || true

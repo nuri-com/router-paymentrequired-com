@@ -1,3 +1,11 @@
+## 2026-12-05 — deploy.sh now inherits the live prepaid container contract — eminmahrt
+
+- **Root cause:** `scripts/deploy.sh` targeted a container that never existed on the host (`llm-x402-direct`, writable rootfs, no cap-drop, no security option), while production runs `llm-x402-direct-prepaid` read-only with ALL capabilities dropped, `no-new-privileges` and a readonly certs mount. A runner deploy would have replaced a hardened container with a weaker one.
+- **Fix:** the script inherits the whole contract from the running container: env including injected secrets, bind mounts with their readonly flag, network mode re-resolved to the CLIProxyAPI container name (survives a CPA recreation), restart policy, read-only rootfs, CapDrop, SecurityOpt.
+- **Unpaid proof** now sends `max_tokens: 256`: reasoning models spend a 1-token budget on thinking and fail generation before any invoice exists, which turned the proof into a false 502.
+- **Preflight against live docker** caught an empty mount element that would have become an empty `docker run` argument; it is filtered and covered by the stub test.
+- **Tests:** three stub tests (inheritance, wrong-revision gate, non-402 gate), suite 350/350. The self-hosted runner still needs its registration token.
+
 ## 2026-12-05 — Probe accepts CLIProxyAPI max_tokens cap naming — eminmahrt
 
 - **Root cause:** `claude-opus-5-5-high` answered probes with HTTP 200 but `finish_reason: "max_tokens"` and empty content. The classifier only accepted `length`, so a working model was marked down. Both spellings now classify as healthy when completion tokens prove upstream work. Regression test included, suite 350/350.
