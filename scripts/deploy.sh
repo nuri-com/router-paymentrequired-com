@@ -15,7 +15,11 @@ SHORT="${SHA:0:7}"
 APP=llm-x402-direct
 NAME="${ROUTER_CONTAINER:-llm-x402-direct-prepaid}"
 TAG="prepaid-$SHORT"
-ROOT="${ROUTER_ROOT:-/opt/llmgateway/x402-direct}"
+# The production root is root-only (mode 700), so the runner user cannot reach a
+# lock file inside it. The mutex lives in /run/lock and is opened read-only:
+# flock(2) needs no write permission, so root and the runner share one lock.
+LOCK="${ROUTER_LOCK:-/run/lock/llm-x402-direct-deploy.lock}"
+LOCK_WAIT="${ROUTER_LOCK_WAIT:-900}"
 PORT="${ROUTER_PORT:-8404}"
 PUBLIC_URL="${ROUTER_PUBLIC_URL:-https://router.paymentrequired.com}"
 PROBE_MODEL="${ROUTER_PROBE_MODEL:-glm-5.4}"
@@ -24,8 +28,10 @@ PROBE_MODEL="${ROUTER_PROBE_MODEL:-glm-5.4}"
 # budget that reliably produces an answer on the live default model.
 PROBE_MAX_TOKENS="${ROUTER_PROBE_MAX_TOKENS:-256}"
 
-exec 9>"$ROOT/deploy.lock"
-flock -w 900 9 || { echo "another deploy holds $ROOT/deploy.lock" >&2; exit 1; }
+touch "$LOCK"
+[ -O "$LOCK" ] && chmod 666 "$LOCK"
+exec 9<"$LOCK"
+flock -w "$LOCK_WAIT" 9 || { echo "another deploy holds $LOCK" >&2; exit 1; }
 
 docker inspect "$NAME" >/dev/null 2>&1 || {
   echo "container $NAME not found; the first deploy on a new host is manual" >&2
