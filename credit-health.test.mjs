@@ -124,6 +124,12 @@ test('a 2xx length-capped reasoning probe with token usage is healthy', () => {
   assert.equal(verdict.status, 'healthy');
 });
 
+test('a 2xx max_tokens-capped Antigravity probe with token usage is healthy', () => {
+  // CLIProxyAPI names the same budget cap max_tokens instead of length.
+  const verdict = classifyProbe({ httpStatus: 200, payload: { choices: [{ message: { role: 'assistant', content: null }, finish_reason: 'max_tokens' }], usage: { completion_tokens: 1 } } });
+  assert.equal(verdict.status, 'healthy');
+});
+
 test('a 2xx body carrying an error object is never reported healthy', () => {
   assert.equal(classifyProbe({ httpStatus: 200, payload: { error: { message: 'wrapped failure' } } }).status, PROBE_STATUSES.upstream_error);
 });

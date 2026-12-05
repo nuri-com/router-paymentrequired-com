@@ -1,3 +1,8 @@
+## 2026-12-05 — Probe accepts CLIProxyAPI max_tokens cap naming — eminmahrt
+
+- **Root cause:** `claude-opus-5-5-high` answered probes with HTTP 200 but `finish_reason: "max_tokens"` and empty content. The classifier only accepted `length`, so a working model was marked down. Both spellings now classify as healthy when completion tokens prove upstream work. Regression test included, suite 350/350.
+- **Live:** deployed `4380a07` from the card session with the exact prepaid container contract (read-only root, cap-drop, `container:cliproxyapi` network, inherited env and mounts). Loopback and public `/healthz` both report revision `4380a07`, unpaid chat answers 402, 41 catalog entries healthy.
+
 ## 2026-12-05 — Antigravity back with new account, five frontier models live-probed — eminmahrt
 
 - **Upstream:** new Google Antigravity OAuth credential (`njamakuja@gmail.com`, project `aico...mers`) via CLIProxyAPI `-antigravity-login`. The suspended `eminhenri@gmail.com` credential moved back to quarantine. Kimi Coding is configured as an OpenAI-compatible provider with Emin's API key; upstream answers 429 weekly-quota until the 7-day window resets.
