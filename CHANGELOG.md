@@ -1,3 +1,10 @@
+## 2026-12-05 — Antigravity back with new account, five frontier models live-probed — eminmahrt
+
+- **Upstream:** new Google Antigravity OAuth credential (`njamakuja@gmail.com`, project `aico...mers`) via CLIProxyAPI `-antigravity-login`. The suspended `eminhenri@gmail.com` credential moved back to quarantine. Kimi Coding is configured as an OpenAI-compatible provider with Emin's API key; upstream answers 429 weekly-quota until the 7-day window resets.
+- **Catalog:** `gemini-4-neon-xhigh`, `gemini-4-hydrogen-xhigh`, `gemini-4-carbon-high`, `claude-opus-5-5-high`, `claude-sonnet-5-5-high` added. Every one returned a live HTTP 200 with content before being enabled. `deployment-direct.json` now configures `auto` plus 47 model IDs.
+- **Pricing and context:** flagship subscription tier 2/8 USDC per million + 0.002 request fee. Gemini publishes the 1M family window, Claude 200k.
+- **Proof:** suite 349 tests, 0 failures. Hermes `402router` model list carries the same five IDs. Live router deploy is still pending.
+
 ## 2026-12-04 — Full AllModels catalog: 43 configured model IDs — eminmahrt
 
 - **Coverage:** all 24 authenticated AllModels.io catalog IDs are now reachable. Added `ergo-abliterated`, `deepseek-v4.1-flash-ultrafast`, `glm-5.3-flash-ultrafast` and every `:floor` / `:nitro` routing variant of the eight AllModels base models as `<base>-floor` / `<base>-nitro`. `deployment-direct.json` now configures `auto` plus 42 model IDs.

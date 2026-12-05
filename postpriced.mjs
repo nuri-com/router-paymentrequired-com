@@ -103,6 +103,15 @@ for (const base of ['deepseek-v4.1-flash-abliterated', 'glm-5.3-flash-abliterate
   MODEL_CONTEXT[`${base}-nitro`] = MODEL_CONTEXT[base];
 }
 const AUTO_MODEL = 'auto';
+// Google Antigravity subscription (new account 2026-12-05, probed live with HTTP
+// 200). Context windows are the public family values: Gemini 1M, Claude 200k.
+Object.assign(MODEL_CONTEXT, {
+  'gemini-4-neon-xhigh': 1048576,
+  'gemini-4-hydrogen-xhigh': 1048576,
+  'gemini-4-carbon-high': 1048576,
+  'claude-opus-5-5-high': 200000,
+  'claude-sonnet-5-5-high': 200000,
+});
 const ZAI_MODELS = new Set([
   'glm-5.4', 'glm-5.3', 'glm-5.3-flash', 'glm-5.2', 'glm-5.1',
   'glm-5-turbo', 'glm-5', 'glm-4.7', 'glm-4.6', 'glm-4.5', 'glm-4.5-air',

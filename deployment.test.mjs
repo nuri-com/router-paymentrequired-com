@@ -19,16 +19,21 @@ test('allmodels floor/nitro variants inherit the base tariff; ultrafast routes a
 });
 
 const ANTIGRAVITY_MODELS = [
-  'claude-opus-5-5-high', 'claude-sonnet-5-5-high', 'gpt-oss-120b-medium',
+  'gpt-oss-120b-medium',
   'gemini-3-flash', 'gemini-3.1-flash-image', 'gemini-3.1-flash-lite',
   'gemini-3.5-flash-lite', 'gemini-3.8-flash-high', 'gemini-3.8-flash-tiered',
-  'gemini-4-argon-high', 'gemini-4-hydrogen-xhigh', 'gemini-4-neon-xhigh',
+];
+// Re-enabled 2026-12-05 on the new Antigravity account, all probed HTTP 200.
+const ANTIGRAVITY_FRONTIER = [
+  'gemini-4-neon-xhigh', 'gemini-4-hydrogen-xhigh', 'gemini-4-carbon-high',
+  'claude-opus-5-5-high', 'claude-sonnet-5-5-high',
 ];
 
-test('the live deployment excludes every suspended Antigravity route and matches its billing ceiling', () => {
+test('the live deployment enables the probed Antigravity frontier and matches its billing ceiling', () => {
   const config = JSON.parse(readFileSync(new URL('./deployment-direct.json', import.meta.url), 'utf8'));
   assert.deepEqual(normalizeModelIds(config.modelIds), config.modelIds);
-  assert.equal(config.modelIds.length, 43, 'auto + 10 Z.ai + 26 allmodels/open-weights incl. floor/nitro + 6 Kimi models are configured');
+  assert.equal(config.modelIds.length, 48, 'auto + 10 Z.ai + 26 allmodels/open-weights incl. floor/nitro + 6 Kimi + 5 Antigravity frontier');
+  for (const model of ANTIGRAVITY_FRONTIER) assert.ok(config.modelIds.includes(model), `${model} is exposed on the new Antigravity account`);
   assert.ok(config.modelIds.includes('auto') && config.fallbackOnQuota === false, 'strict availability is enforced for explicit models; auto uses tiered fallback');
   assert.ok(config.modelIds.includes('glm-5.4') && config.modelIds.includes('glm-5.3-flash'), 'Z.ai Coding Plan GLM 5.4 family is configured');
   assert.equal(config.autoTierOrder[0], 'k3.1-pro');
