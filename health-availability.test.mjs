@@ -128,7 +128,10 @@ async function harness(t, options = {}) {
   const headers = { Authorization: `Bearer ${BEARER}`, 'Content-Type': 'application/json' };
   const catalog = async () => (await (await fetch(url + '/v1/models')).json()).data.map(m => m.id);
   const probe = async query => (await fetch(url + '/internal/health/credits?probe=1' + (query || ''), { headers })).json();
-  const chat = (model, stream = false) => fetch(url + '/v1/internal/chat/completions', { method: 'POST', headers, body: JSON.stringify({ model, stream, messages: [{ role: 'user', content: 'fixture' }] }) });
+  // Strict per-model request: these tests verify passthrough and bucket
+  // classification. The default (failover to the next healthy model) has its
+  // own test below.
+  const chat = (model, stream = false) => fetch(url + '/v1/internal/chat/completions', { method: 'POST', headers: { ...headers, 'X-No-Fallback': '1' }, body: JSON.stringify({ model, stream, messages: [{ role: 'user', content: 'fixture' }] }) });
   return { core, state, url, headers, catalog, probe, chat };
 }
 
@@ -356,6 +359,30 @@ test('background probe forwards answerable shaping: thinking disabled with a rea
   assert.deepEqual(bodies[0].thinking, { type: 'disabled' });
   assert.equal(bodies[0].max_tokens, 64);
   assert.equal(bodies[0].reasoning_effort, undefined);
+});
+
+test('internal chat fails over by default when the requested model is exhausted; X-No-Fallback stays strict', async t => {
+  const h = await harness(t, { modelIds: [PAID, 'k3.1-pro'], kimiKey: KIMI_KEY, openrouterFreeModelIds: [] });
+  await h.probe();
+  // The incident of 2026-12-05: Google Antigravity answers RESOURCE_EXHAUSTED for
+  // the selected model while another provider is healthy.
+  const harnessFetch = globalThis.fetch;
+  const tried = [];
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    if (!String(url).startsWith('https://api.kimi.com/coding/')) return harnessFetch(url, opts);
+    tried.push(JSON.parse(opts.body).model);
+    return Response.json({ error: { code: 'RESOURCE_EXHAUSTED', message: 'Resource has been exhausted (e.g. check quota).' } }, { status: 429 });
+  });
+  const failed = await fetch(h.url + '/v1/internal/chat/completions', { method: 'POST', headers: h.headers, body: JSON.stringify({ model: 'k3.1-pro', messages: [{ role: 'user', content: 'fixture' }] }) });
+  assert.equal(failed.status, 200, 'an exhausted subscription no longer ends the turn');
+  assert.equal(failed.headers.get('x-router-model'), PAID, 'the answer names the model that actually served it');
+  assert.equal((await failed.json()).choices[0].message.content, 'ok');
+  assert.deepEqual(tried, ['k3.1-pro'], 'the requested model was tried first and its 429 recorded');
+  assert.equal(h.state.paidCalls.at(-1).body.model, PAID, 'the healthy model served the turn');
+  assert.ok(!h.core.health.servable(['k3.1-pro']).includes('k3.1-pro'), 'the exhausted model is marked and skipped from now on');
+  const strict = await h.chat('k3.1-pro');
+  assert.equal(strict.status, 429, 'X-No-Fallback keeps the strict per-model answer for diagnostics');
+  assert.deepEqual(tried, ['k3.1-pro', 'k3.1-pro'], 'the strict request went to the requested model only');
 });
 
 test('/v1/internal/quota and /v1/internal/health report buckets, cooldown ISO reset_at, and preserve reasoning.effort=max', async t => {

@@ -43,7 +43,8 @@ export OPENAI_API_KEY="<credit_key>"
 - Check remaining balance anytime: `GET https://router.nuri.com/v1/credits` with `Authorization: Bearer <credit_key>`.
 - **Thinking levels work identically to OpenRouter / OpenAI / Anthropic:** defaults to `reasoning_effort: "max"` and full context (`1M` on frontier models, `65536` max output tokens) unless you pass `reasoning_effort`, OpenRouter `reasoning: {"effort":"..."}`, or Anthropic `thinking: {"type":"enabled","budget_tokens":...}`.
 - **Friend/coworker API keys (`nuri_sk_*`):** bearer keys created via `router-auth key add <name>` (or `/v1/internal/keys`) bypass 402 on `/v1/chat/completions` (JSON + realtime SSE), `/v1/auto/chat/completions`, and `/mcp`, track per-key request/token usage, and fail closed (`401`) on invalid/revoked keys.
-- **Strict availability & smart auto-routing:** explicit models enforce strict availability (`fallbackOnQuota: false`) — cooled-down or unreachable models are hidden from `/v1/models`, return `429`/`503` with `reset_at` instead of silently downgrading, and auto-reappear within 60s once `reset_at` passes. Use **`POST /v1/auto/chat/completions`** (or `"model": "auto"`) for deterministic task-based tier routing (`fast` / `balanced` / `frontier`) across healthy models (`X-Router-Model`, `X-Router-Auto-Tier`, `X-Router-Auto-Reason`).
+- **Strict availability & smart auto-routing:** explicit models on the public paid and API-key paths enforce strict availability (`fallbackOnQuota: false`) — cooled-down or unreachable models are hidden from `/v1/models`, return `429`/`503` with `reset_at` instead of silently downgrading, and auto-reappear within 60s once `reset_at` passes. The internal bearer endpoint `/v1/internal/chat/completions` fails over by default to the next healthy model when the requested one is exhausted (the answer carries `X-Router-Model`); send `X-No-Fallback: 1` for the strict per-model answer. Use **`POST /v1/auto/chat/completions`** (or `"model": "auto"`) for deterministic task-based tier routing (`fast` / `balanced` / `frontier`) across healthy models (`X-Router-Model`, `X-Router-Auto-Tier`, `X-Router-Auto-Reason`).
+- **No rate limits on the request path:** the router imposes no outstanding-quote, concurrency or per-payer cap on chat generation — an upstream's own quota (`429` with the provider's message) is passed through, never a router throttle.
 
 ## Quickstart 2 — Connect MCP or dispatch a job (pay per call, no credit needed)
 
@@ -237,6 +238,15 @@ ceiling. Re-enabling is one line per ID in `modelIds` (plus the expert slot and 
 `MODEL_CONTEXT` rows) once the upstream answers again — no schema, journal or billing
 change is involved, and old invoices stay readable because the tariff fallback is
 model-independent.
+
+**Antigravity frontier IDs are retired again (2026-12-05).** The paid catalog is open
+models plus the AllModels.io catalog; closed subscription models are neither routed nor
+resold. `gemini-4-neon-xhigh`, `gemini-4-hydrogen-xhigh`, `gemini-4-carbon-high`,
+`claude-opus-5-5-high` and `claude-sonnet-5-5-high` are gone from `modelIds`,
+`MODEL_TARIFFS` and `MODEL_CONTEXT`, and `deployment.test.mjs` asserts that no
+Antigravity ID, old or frontier, reappears in any catalog set. The Antigravity OAuth
+itself stays private in CLIProxyAPI on the server, reachable only inside that container
+network. Re-enabling is one line per ID in `modelIds` (plus tariff and context rows).
 
 ### Kimi Coding
 

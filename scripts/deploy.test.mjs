@@ -3,10 +3,10 @@
 // reuse, the health-revision gate, the unpaid-402 gate and image pruning.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, chmodSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, chmodSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawnSync, spawn } from 'node:child_process';
 
 const SCRIPT = new URL('./deploy.sh', import.meta.url).pathname;
 const SHA = 'abcdef0123456789abcdef0123456789abcdef01';
@@ -58,9 +58,7 @@ exit 1
 function run(overrides = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'router-deploy-test-'));
   const bin = join(dir, 'bin');
-  const root = join(dir, 'root');
   mkdirSync(bin, { recursive: true });
-  mkdirSync(root, { recursive: true });
   const log = join(dir, 'log');
   writeFileSync(log, '');
   for (const [name, body] of [['docker', DOCKER], ['curl', CURL]]) {
@@ -72,7 +70,7 @@ function run(overrides = {}) {
     env: {
       ...process.env,
       PATH: `${bin}:/usr/bin:/bin`,
-      ROUTER_ROOT: root,
+      ROUTER_LOCK: join(dir, 'deploy.lock'),
       STUB_LOG: log,
       STUB_SHORT: SHORT,
       STUB_LOCAL_REV: SHORT,
@@ -87,12 +85,14 @@ function run(overrides = {}) {
     encoding: 'utf8',
     timeout: 30000,
   });
-  return { result, log: readFileSync(log, 'utf8') };
+  return { result, log: readFileSync(log, 'utf8'), dir };
 }
 
 test('deploy inherits secrets, mounts, network and hardening, proves the revision, prunes old images', () => {
-  const { result, log } = run();
+  const { result, log, dir } = run();
   assert.equal(result.status, 0, result.stderr);
+  assert.ok(existsSync(join(dir, 'deploy.lock')), 'the deploy mutex is created at its configured path');
+  assert.ok(!/Permission denied/.test(result.stderr), 'no writable access to the production root is needed');
   assert.match(log, /docker run -d --name llm-x402-direct-prepaid --network container:cliproxyapi --restart unless-stopped --read-only --cap-drop ALL --security-opt no-new-privileges:true --env-file/);
   assert.match(log, /destination=\/state(?!,readonly)/, 'the writable state mount stays writable');
   assert.match(log, /--mount type=bind,source=\/etc\/ssl\/certs,destination=\/etc\/ssl\/certs,readonly/, 'readonly mounts keep their flag');
@@ -120,4 +120,23 @@ test('an unpaid response other than 402 fails the proof', () => {
   const { result } = run({ STUB_POST_CODE: '200' });
   assert.equal(result.status, 1);
   assert.match(result.stderr, /expected 402/);
+});
+
+test('a second deploy waits for the lock held elsewhere and gives up with a clear error', async () => {
+  // Root running the script by hand and the runner running it from Actions must
+  // serialise on one mutex although neither can write the other's files.
+  const dir = mkdtempSync(join(tmpdir(), 'router-deploy-lock-'));
+  const lock = join(dir, 'deploy.lock');
+  writeFileSync(lock, '');
+  chmodSync(lock, 0o666);
+  const holder = spawn('flock', [lock, '-c', 'sleep 8'], { stdio: 'ignore' });
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  try {
+    const { result, log } = run({ ROUTER_LOCK: lock, ROUTER_LOCK_WAIT: '1' });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /another deploy holds/);
+    assert.ok(!log.includes('docker run '), 'a deploy that cannot take the lock never cuts over');
+  } finally {
+    holder.kill('SIGKILL');
+  }
 });

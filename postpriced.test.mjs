@@ -400,7 +400,7 @@ test('an invoice that expires during verification cannot settle', async t => {
   assert.equal(h.count('postpriced_nonces'), 0);
 });
 
-test('outstanding quote capacity includes in-flight generations', async t => {
+test('outstanding quotes and in-flight generations are never capped', async t => {
   const h = await harness(t);
   for (let i = 0; i < 7; i++) await h.unpaid();
   let release;
@@ -411,8 +411,8 @@ test('outstanding quote capacity includes in-flight generations', async t => {
   await new Promise(resolve => setTimeout(resolve, 30));
   release();
   const results = await Promise.all([first, second]);
-  assert.deepEqual(results.map(result => result.res.status).sort(), [402, 429]);
-  assert.equal(h.count('postpriced_invoices'), 8);
+  assert.deepEqual(results.map(result => result.res.status).sort(), [402, 402], 'no 429 for an outstanding or in-flight quote');
+  assert.equal(h.count('postpriced_invoices'), 9);
 });
 
 test('the payable challenge publishes the selected model tariff', async t => {
@@ -476,25 +476,25 @@ test('quote TTL expiry blocks payment and withholds the answer', async t => {
   assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 1 });
 });
 
-test('outstanding unpaid quotes are capped', async t => {
+test('outstanding unpaid quotes are not capped', async t => {
   const h = await harness(t);
   let last;
   for (let i = 0; i < 9; i++) last = await h.unpaid();
-  assert.equal(last.res.status, 429);
-  assert.equal(h.count('postpriced_invoices', 'quoted'), 8);
-  assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 8 });
+  assert.equal(last.res.status, 402, 'the ninth unpaid quote still gets its challenge, never a 429');
+  assert.equal(h.count('postpriced_invoices', 'quoted'), 9);
+  assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 9 });
 });
 
-test('concurrent unsigned generations are capped at two', async t => {
+test('concurrent unsigned generations are not capped', async t => {
   const h = await harness(t);
   let release; h.state.gate = new Promise(r => { release = r; });
   const inflight = [h.unpaid(), h.unpaid(), h.unpaid()];
-  for (let attempt = 0; attempt < 200 && h.state.inflight < 2; attempt++) await new Promise(r => setTimeout(r, 5));
+  for (let attempt = 0; attempt < 200 && h.state.inflight < 3; attempt++) await new Promise(r => setTimeout(r, 5));
   release();
   const results = await Promise.all(inflight);
-  assert.deepEqual(results.map(r => r.res.status).sort(), [402, 402, 429]);
-  assert.equal(h.state.maxInflight, 2);
-  assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 2 });
+  assert.deepEqual(results.map(r => r.res.status).sort(), [402, 402, 402], 'no concurrent request is rejected');
+  assert.equal(h.state.maxInflight, 3);
+  assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 3 });
 });
 
 test('MCP quote is a non-payable estimate and chat prepares the answer as a native PaymentRequired', async t => {
@@ -575,7 +575,7 @@ test('a real 429 from the upstream instantly removes the model from the servable
   h.state.upstreamStatus = 429;
   const res = await fetch(`${h.url}/v1/internal/chat/completions`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${internalBearer}` },
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${internalBearer}`, 'X-No-Fallback': '1' },
     body: JSON.stringify({ model: MODEL_IDS[0], messages, max_tokens: 8, stream: false }),
   });
   assert.equal(res.status, 429, 'the upstream 429 passes through to the client');

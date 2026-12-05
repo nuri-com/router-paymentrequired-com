@@ -8,8 +8,10 @@
 // can never be recovered from the (public) on-chain payment signature alone.
 //
 // Owned-wallet PoC: an unsigned request costs the provider one unpaid generation.
-// That is bounded by MAX_OUTSTANDING_QUOTES + MAX_CONCURRENT_GENERATIONS + the
-// explicit quote TTL; it is NOT claimed that unsigned requests are free.
+// The router puts no rate, concurrency or outstanding-quote limit on that path
+// (removed 2026-12-05 on the operator's instruction, after a limit-free request
+// path was mistaken for the cause of an upstream quota 429); it is NOT claimed
+// that unsigned requests are free.
 //
 // No wallet keys, no signing and no money live here: the payer signs the exact
 // invoice amount with the official x402 exact client and the official facilitator
@@ -48,8 +50,6 @@ export const PAYAI_FACILITATOR = 'https://facilitator.payai.network';
 export const BASE_NETWORK = 'eip155:8453';
 export const BASE_USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';
 export const QUOTE_TTL_MS = 10 * 60 * 1000;
-export const MAX_OUTSTANDING_QUOTES = 8;
-export const MAX_CONCURRENT_GENERATIONS = 2;
 const PATH = '/v1/chat/completions';
 const AUTO_PATH = '/v1/auto/chat/completions';
 // Keep retired IDs out of the catalog. Legacy Neon orchestrators move directly to
@@ -103,15 +103,6 @@ for (const base of ['deepseek-v4.1-flash-abliterated', 'glm-5.3-flash-abliterate
   MODEL_CONTEXT[`${base}-nitro`] = MODEL_CONTEXT[base];
 }
 const AUTO_MODEL = 'auto';
-// Google Antigravity subscription (new account 2026-12-05, probed live with HTTP
-// 200). Context windows are the public family values: Gemini 1M, Claude 200k.
-Object.assign(MODEL_CONTEXT, {
-  'gemini-4-neon-xhigh': 1048576,
-  'gemini-4-hydrogen-xhigh': 1048576,
-  'gemini-4-carbon-high': 1048576,
-  'claude-opus-5-5-high': 200000,
-  'claude-sonnet-5-5-high': 200000,
-});
 const ZAI_MODELS = new Set([
   'glm-5.4', 'glm-5.3', 'glm-5.3-flash', 'glm-5.2', 'glm-5.1',
   'glm-5-turbo', 'glm-5', 'glm-4.7', 'glm-4.6', 'glm-4.5', 'glm-4.5-air',
@@ -462,7 +453,6 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   const claimInvoice = db.prepare("UPDATE postpriced_invoices SET state='settlement_unknown' WHERE token=? AND state='quoted' AND expires_at>?");
   const setNonce = db.prepare('UPDATE postpriced_nonces SET state=?, receipt=? WHERE nonce=?');
   const prune = () => db.prepare("DELETE FROM postpriced_invoices WHERE state='quoted' AND expires_at<?").run(Date.now());
-  let generating = 0;
   // ponytail: one process owns this journal; use durable generation claims before adding workers.
   const pendingKeys = new Set();
 
@@ -515,10 +505,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     if (!allowGeneration) return failure(409, 'Cached invoice is unavailable or expired; this request will not generate another answer');
     const pendingKey = keyHash ? `${keyHash}:${requestHash}` : null;
     if (pendingKey && pendingKeys.has(pendingKey)) return failure(409, 'This request is already generating; retry with the same Idempotency-Key; nothing was charged');
-    const outstanding = db.prepare("SELECT COUNT(*) AS n FROM postpriced_invoices WHERE state='quoted' AND expires_at>?").get(Date.now()).n;
-    if (outstanding + generating >= MAX_OUTSTANDING_QUOTES) return failure(429, `Too many unpaid quotes outstanding (${MAX_OUTSTANDING_QUOTES}); nothing was charged`);
-    if (generating >= MAX_CONCURRENT_GENERATIONS) return failure(429, 'Generation capacity reached; nothing was charged');
-    generating++;
+    // No outstanding-quote or concurrency cap here: the request path is unlimited.
     if (pendingKey) pendingKeys.add(pendingKey);
     const requestId = randomUUID();
     let servedModel = body.model;
@@ -591,7 +578,6 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
       if (l402) await l402.issueFor({ base, model: servedModel, atomic: atomic.toString(), usage, completion, requestId, requestHash, keyHash, x402Token: token });
       return withL402Challenge(await challenge(base, servedModel, atomic.toString(), token), token);
     } finally {
-      generating--;
       if (pendingKey) pendingKeys.delete(pendingKey);
     }
   }
@@ -1074,7 +1060,10 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
         return res.status(429).json({ error: 'Model retired: Antigravity upstream removed', model: requestedRaw });
       }
       if (!match) return res.status(404).json({ error: 'Unknown model' });
-      const allowFallback = req.get('X-No-Fallback') === '1' ? false : fallbackOnQuota;
+      // Internal callers fail over by default: one exhausted subscription must not
+      // end the turn while a healthy model exists. X-No-Fallback keeps the strict
+      // per-model answer for diagnostics.
+      const allowFallback = req.get('X-No-Fallback') !== '1';
       const candidates = freeMatch
         ? [freeMatch]
         : resolveCandidates(match, { allowFallback, respectTariffCap: false }).slice(0, 6);

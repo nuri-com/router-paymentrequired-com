@@ -49,13 +49,6 @@ export const MODEL_TARIFFS = Object.freeze({
   'k3.1-pro-highspeed': { input_per_million: '2', output_per_million: '8', request_fee: '0.002' },
   'glm-5.4': { input_per_million: '2', output_per_million: '8', request_fee: '0.002' },
 
-  // Google Antigravity subscription (new account 2026-12-05) — flagship tier
-  'gemini-4-neon-xhigh': { input_per_million: '2', output_per_million: '8', request_fee: '0.002' },
-  'gemini-4-hydrogen-xhigh': { input_per_million: '2', output_per_million: '8', request_fee: '0.002' },
-  'gemini-4-carbon-high': { input_per_million: '2', output_per_million: '8', request_fee: '0.002' },
-  'claude-opus-5-5-high': { input_per_million: '2', output_per_million: '8', request_fee: '0.002' },
-  'claude-sonnet-5-5-high': { input_per_million: '2', output_per_million: '8', request_fee: '0.002' },
-
   // Subscription — Workhorse / Mid ($0.8 / $2.5 + $0.002)
   'k3': { input_per_million: '0.8', output_per_million: '2.5', request_fee: '0.002' },
   'k3-256k': { input_per_million: '0.8', output_per_million: '2.5', request_fee: '0.002' },
