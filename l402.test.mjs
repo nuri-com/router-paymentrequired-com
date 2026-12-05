@@ -578,27 +578,27 @@ test('an issuer declaring settleMode "direct" is carried through the challenge a
   assert.equal((await paid.json()).l402.receipt.settle_mode, 'direct');
 });
 
-test('the unpaid-exposure caps of the x402 rail bound the L402 rail too', async t => {
+test('the x402 and L402 rails both issue unlimited outstanding quotes', async t => {
   const h = await harness(t);
   let last;
   for (let i = 0; i < 9; i++) last = await h.unpaid();
-  assert.equal(last.res.status, 429);
-  assert.equal(h.count('postpriced_invoices', 'quoted'), 8);
-  assert.equal(h.count('l402_invoices', 'quoted'), 8, 'one Lightning invoice per outstanding withheld answer');
-  assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 8 });
+  assert.equal(last.res.status, 402, 'the ninth unpaid quote still gets its challenge, never a 429');
+  assert.equal(h.count('postpriced_invoices', 'quoted'), 9);
+  assert.equal(h.count('l402_invoices', 'quoted'), 9, 'one Lightning invoice per outstanding withheld answer');
+  assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 9 });
 });
 
-test('concurrent unsigned generations are capped at two for both rails', async t => {
+test('concurrent unsigned generations are not capped for either rail', async t => {
   const h = await harness(t);
   let release; h.state.gate = new Promise(r => { release = r; });
   const inflight = [h.unpaid(), h.unpaid(), h.unpaid()];
-  await new Promise(r => setTimeout(r, 50)); // let the server admit two and cap the third
+  await new Promise(r => setTimeout(r, 50)); // let the server admit all three
   release();
   const results = await Promise.all(inflight);
-  assert.deepEqual(results.map(r => r.res.status).sort(), [402, 402, 429]);
-  assert.equal(h.state.maxInflight, 2);
-  assert.equal(h.count('l402_invoices', 'quoted'), 2);
-  assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 2 });
+  assert.deepEqual(results.map(r => r.res.status).sort(), [402, 402, 402], 'no concurrent request is rejected');
+  assert.equal(h.state.maxInflight, 3);
+  assert.equal(h.count('l402_invoices', 'quoted'), 3);
+  assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 3 });
 });
 
 test('MCP: the unpaid chat tool returns the L402 challenge next to x402 and pays through _meta["l402/authorization"]', async t => {

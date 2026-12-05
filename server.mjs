@@ -146,7 +146,6 @@ export async function createApp({ sellerAddress, testPayer, endpoint, upstreamKe
   const reserve = db.prepare("INSERT OR IGNORE INTO payments(nonce,request_id,request_hash,signature_hash,logical_key,state) VALUES(?,?,?,?,?,'generating')");
   const update = db.prepare('UPDATE payments SET state=?, receipt=? WHERE nonce=?');
   const hash = value => createHash('sha256').update(value).digest('hex');
-  const activePayers = new Set(); // One process; DB uniqueness also protects cross-process retries.
   const limits = { requestBytes: 16384, outputTokens: 512, messages: 16, streaming: 'buffered-SSE, not realtime' };
   const models = METERED ? {
     object: 'list',
@@ -271,9 +270,8 @@ export async function createApp({ sellerAddress, testPayer, endpoint, upstreamKe
       // Never settle a new authorization against an old rejected nonce record.
       if (previous.nonce !== nonce) return failure(409, 'Retry a rejected payment with its original authorization', previous.request_id);
     }
-    if (activePayers.has(payer) || activePayers.size >= 4) return failure(429, 'Generation capacity reached; no payment submitted');
-    activePayers.add(payer);
-    try {
+    // No payer-concurrency cap: one payer may settle several requests at once.
+    {
       const requestId = previous?.request_id ?? randomUUID();
       if (previous) {
         if (!db.prepare("UPDATE payments SET state='generating' WHERE nonce=? AND state='payment_rejected'").run(nonce).changes) return conflict(byNonce.get(nonce));
@@ -366,7 +364,7 @@ export async function createApp({ sellerAddress, testPayer, endpoint, upstreamKe
       const result = success(byNonce.get(nonce), false);
       if (body.stream) result.headers['Content-Type'] = 'text/event-stream';
       return result;
-    } finally { activePayers.delete(payer); }
+    }
   }
 
   const app = express();

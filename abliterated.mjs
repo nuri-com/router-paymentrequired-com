@@ -245,7 +245,7 @@ export function createAbliterated({ db, config, api, now = Date.now }) {
   async function execute(input, key, consume, signal) {
     if (!state.enabled || stopping) throw Object.assign(new Error('Abliterated is off. Only the owner can enable it; requests never override manual Off.'), { status: 409 });
     if (!Array.isArray(input?.messages) || !input.messages.length || (input.stream !== undefined && typeof input.stream !== 'boolean')) throw Object.assign(new Error('messages and a boolean stream are required'), { status: 400 });
-    if (requests.size >= 2) throw Object.assign(new Error('Abliterated request capacity reached'), { status: 429 });
+    // No concurrency cap: the GPU endpoint, not the router, decides what it serves.
     const controller = new AbortController();
     const abort = () => controller.abort();
     signal?.addEventListener('abort', abort, { once: true });

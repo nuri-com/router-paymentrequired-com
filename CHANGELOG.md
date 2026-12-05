@@ -1,3 +1,18 @@
+## 2026-12-05 — No router rate limits; internal endpoint fails over on an exhausted subscription — eminmahrt
+
+- **What happened:** a turn on `gemini-4-neon-xhigh` ended with `429 Resource has been exhausted (e.g. check quota)` (`RESOURCE_EXHAUSTED`). That is Google Antigravity's quota message; the router only passed it through. The production DB shows no unpaid quote in the six hours before, so no router-side limiter was involved. The router was still the weak point for a second reason: `fallbackOnQuota` is `false`, so one exhausted model ended the turn while other providers were healthy.
+- **Rate limits removed from the request path:** the outstanding-quote cap (8 per 10 min) and the generation concurrency cap (2) in `postpriced.mjs`, the per-payer concurrency cap in the legacy direct mode of `server.mjs`, and the 2-request cap in `abliterated.mjs`. The L402 rail follows. An anonymous unsigned request now costs the provider one unpaid generation without a router bound; the quote TTL is unchanged.
+- **Failover for the internal endpoint:** `/v1/internal/chat/completions` resolves the tiered fallback chain by default and answers from the next healthy model (`X-Router-Model` names the served one). `X-No-Fallback: 1` keeps the strict per-model `429`. Public paid and API-key paths are unchanged (strict, `fallbackOnQuota: false`).
+- **Not touched, on purpose:** the anonymous website model-tester (20 tests per hour shared by all visitors, 2 concurrent) and the expert GPU caps (concurrency, rolling 24-hour request window) are spend guards on separate products, not limits on the API.
+- **Tests:** five cap tests rewritten as no-cap tests, new failover test with the exact Google message, strict tests now send `X-No-Fallback` explicitly, suite 352/352.
+
+## 2026-12-05 — First unattended deploy: the runner could not reach the deploy lock — eminmahrt
+
+- **Root cause:** the self-hosted runner is a dedicated user, and the production root `/opt/llmgateway` is `700 root`. `scripts/deploy.sh` opened its mutex inside that root, so the first runner deploy failed in 17 seconds with `deploy.lock: Permission denied`, before touching anything.
+- **Fix:** the mutex moved to `/run/lock/llm-x402-direct-deploy.lock`, opened read-only before `flock`, so a manual root deploy and the runner serialise on one lock without either being able to write the other's files. The sealed production root stays sealed.
+- **Runner:** `router-vps` registered from the API token, service user `runner` (password locked, Docker group only), service restarts on failure. A queued run for the superseded commit `6ea545d` was cancelled before the runner came online so no old revision gets deployed.
+- **Tests:** cross-user lock contention test added (a held lock blocks the cutover), suite 351/351. This commit is the first one the runner deploys; its Actions run is the proof.
+
 ## 2026-12-05 — deploy.sh now inherits the live prepaid container contract — eminmahrt
 
 - **Root cause:** `scripts/deploy.sh` targeted a container that never existed on the host (`llm-x402-direct`, writable rootfs, no cap-drop, no security option), while production runs `llm-x402-direct-prepaid` read-only with ALL capabilities dropped, `no-new-privileges` and a readonly certs mount. A runner deploy would have replaced a hardened container with a weaker one.
