@@ -79,7 +79,7 @@ async function harness(t, opts = {}) {
       return { success: true, payer: payment.payload.authorization.from, network: NETWORK_BASE, transaction: TRANSACTION, amount: requirements.amount };
     },
   };
-  const core = await createApp({ paymentMode: 'exact-after-answer', network: NETWORK_BASE, sellerAddress: seller, endpoint: ENDPOINT, endpointAliases: opts.endpointAliases, upstreamKey: 'unit-fixture-key', upstreamUrl: `${upstreamHost.url}/v1/chat/completions`, dbPath: ':memory:', modelIds: opts.modelIds ?? MODEL_IDS, facilitator, internalBearer: opts.internalBearer, adaptiveThinkingModelIds: opts.adaptiveThinkingModelIds, thinkingConsumingModelIds: opts.thinkingConsumingModelIds, answerableModelIds: opts.answerableModelIds, abliteratedModelIds: opts.abliteratedModelIds });
+  const core = await createApp({ paymentMode: 'exact-after-answer', network: NETWORK_BASE, sellerAddress: seller, endpoint: ENDPOINT, endpointAliases: opts.endpointAliases, upstreamKey: 'unit-fixture-key', upstreamUrl: `${upstreamHost.url}/v1/chat/completions`, dbPath: ':memory:', modelIds: opts.modelIds ?? MODEL_IDS, facilitator, internalBearer: opts.internalBearer, adaptiveThinkingModelIds: opts.adaptiveThinkingModelIds, thinkingConsumingModelIds: opts.thinkingConsumingModelIds, answerableModelIds: opts.answerableModelIds, abliteratedModelIds: opts.abliteratedModelIds, subscriptionModelIds: opts.subscriptionModelIds });
   const gate = await listen(core.app);
   t.after(async () => {
     await new Promise(r => gate.server.close(r));
@@ -123,6 +123,7 @@ test('invalid abliterated model lists still fail startup validation', async () =
   const base = { paymentMode: 'exact-after-answer', network: NETWORK_BASE, sellerAddress: '0xb36322bF12b2d0260d2700fdDf7328774f88722E', endpoint: ENDPOINT, upstreamKey: 'unit-fixture-key', upstreamUrl: 'http://127.0.0.1:8317/v1/chat/completions', dbPath: ':memory:', modelIds: MODEL_IDS };
   for (const abliteratedModelIds of [null, '', false, 0, {}]) {
     await assert.rejects(createApp({ ...base, abliteratedModelIds }), /modelIds must be an array/);
+    await assert.rejects(createApp({ ...base, subscriptionModelIds: ['not-configured'] }), /subscriptionModelIds may only name configured models/);
   }
 });
 
@@ -668,4 +669,14 @@ test('OpenRouter parity: GET /v1/models/:id, CORS preflight, and alias host-boun
   });
   assert.equal(aliasQuote.status, 402);
   assert.match(decodePaymentRequiredHeader(aliasQuote.header).resource.url, /^https:\/\/router\.nuri\.com\/v1\/chat\/completions\?invoice=[0-9a-f]{48}$/);
+});
+
+test('the catalog names how each model is paid upstream: subscription or tokens', async t => {
+  const h = await harness(t, { subscriptionModelIds: [MODEL_IDS[0]] });
+  for (const id of MODEL_IDS) h.core.health.record({ model: id, status: 'healthy', severity: 'ok', detail: 'fixture' });
+  const read = async id => (await fetch(`${h.url}/v1/models/${encodeURIComponent(id)}`)).json();
+  assert.equal((await read(MODEL_IDS[0])).upstream_billing, 'subscription', 'a listed model is served from a flat-rate plan');
+  if (MODEL_IDS[1]) assert.equal((await read(MODEL_IDS[1])).upstream_billing, 'tokens', 'every other model is paid per token upstream');
+  const listed = (await (await fetch(`${h.url}/v1/models`)).json()).data;
+  assert.ok(listed.length > 0 && listed.every(model => ['subscription', 'tokens'].includes(model.upstream_billing)), 'no published entry leaves the basis open');
 });

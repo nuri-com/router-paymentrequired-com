@@ -1,3 +1,9 @@
+## 2026-12-05 — Deploy outage fixed, catalog names each model's upstream billing — eminmahrt
+
+- **Outage:** deploy run 47493404430 built `e00af33`, then failed with `unknown flag: --mount type`: `scripts/deploy.sh` passed every bind mount as ONE argument. The old container had already been removed, so nginx answered 502 until the router was restarted by hand from the card session with the live container contract on the new image. Proof afterwards: public `/healthz` revision `e00af33`, `minimax-m4` in `/v1/models`, unpaid chat 402.
+- **Deploy script:** a mount is two arguments again (`--mount`, then its spec). The exact start command now runs once as a throwaway container while the live container is still up, so a malformed flag fails before anything is cut over. A new image that fails the loopback revision gate is replaced by the previous image with its own build identity. The stub `docker` in `deploy.test.mjs` refuses the one-argument mount shape, as the daemon does.
+- **Upstream billing:** every `/v1/models` entry carries `upstream_billing`: `subscription` (23 models: Z.ai Coding Plan 11, Kimi Coding 6, Antigravity 5, MiniMax M Plan 1) or `tokens` (25 AllModels models, including `kimi-k3.1-pro`). `subscriptionModelIds` in `deployment-direct.json` is validated against `modelIds`; the website's status table and model detail show the same label.
+
 ## 2026-12-05 — MiniMax M4 on the M Plan, wired like Kimi Coding — eminmahrt
 
 - **New upstream:** `minimax-m4` is MiniMax's `MiniMax-M4` (released 2026-12-03, 1M context) on the operator's MiniMax M Plan through the plan's OpenAI-compatible endpoint `https://api.minimax.io/v1`, on its own key (`MINIMAX_API_KEY`). Same shape as the Kimi Coding route: a direct upstream for paid chat, internal token access (including SSE), health probes and public mini-tests. Every path sends the vendor's own model ID; the router ID never reaches MiniMax.

@@ -8,6 +8,10 @@
 # hardcoded: secrets (Config.Env), bind mounts including their readonly flag,
 # network mode, restart policy, read-only rootfs, dropped capabilities and
 # security options. Nothing secret is committed to git or printed to the log.
+#
+# The order is the safety net (outage of 2026-12-05): the exact start command is
+# proven against docker while the live container still runs, and a new image
+# that does not become healthy is replaced by the previous image at once.
 set -euo pipefail
 
 SHA="${1:?usage: scripts/deploy.sh <commit-sha>}"
@@ -46,6 +50,9 @@ ENVFILE="$WORKDIR/env"
 # Inherit the injected secrets, replace only the build identity.
 docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$NAME" \
   | grep -v -E '^(BUILD_SHA|BUILT_AT|BUILT_BY)=' > "$ENVFILE"
+OLD_IMAGE="$(docker inspect -f '{{.Config.Image}}' "$NAME")"
+OLD_IDENTITY="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$NAME" \
+  | grep -E '^(BUILD_SHA|BUILT_AT|BUILT_BY)=' || true)"
 # Operator-managed additions: every *.env under this directory (root-owned,
 # outside the repo and the sealed production root) is appended after the
 # inherited env and before the build identity. A new provider key is written
@@ -71,9 +78,9 @@ while read -r cap; do [ -n "$cap" ] && HARDENING+=(--cap-drop "$cap"); done \
 while read -r opt; do [ -n "$opt" ] && HARDENING+=(--security-opt "$opt"); done \
   < <(docker inspect -f '{{range .HostConfig.SecurityOpt}}{{println .}}{{end}}' "$NAME")
 
-# Empty lines (docker may emit one after the mount range) would become an empty
-# docker-run argument, so they are dropped here.
-mapfile -t MOUNTS < <(docker inspect -f '{{range .Mounts}}{{if eq .Type "bind"}}--mount type=bind,source={{.Source}},destination={{.Destination}}{{if not .RW}},readonly{{end}}{{println}}{{end}}{{end}}' "$NAME" | grep -v '^$')
+# One mount spec per line. Empty lines (docker may emit one after the mount
+# range) are dropped so they never become an empty docker-run argument.
+mapfile -t MOUNTS < <(docker inspect -f '{{range .Mounts}}{{if eq .Type "bind"}}type=bind,source={{.Source}},destination={{.Destination}}{{if not .RW}},readonly{{end}}{{println}}{{end}}{{end}}' "$NAME" | grep -v '^$')
 
 # A container-shared network is re-resolved to the source container's NAME, so a
 # recreated CLIProxyAPI keeps working; the old container id would go stale.
@@ -85,15 +92,33 @@ case "$NETWORK" in
 esac
 RESTART="$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$NAME")"
 
+# The one start command. A mount is TWO arguments (--mount, then its spec):
+# passed as one, docker answers "unknown flag: --mount type" and the host is
+# left without a router. The preflight, the cutover and the restore of the
+# previous image differ only in container name, env file and image.
+NETARGS=(--network "$NETWORK")
+MOUNTARGS=()
+for spec in ${MOUNTS[@]+"${MOUNTS[@]}"}; do MOUNTARGS+=(--mount "$spec"); done
+run_router() {
+  local name="$1" envfile="$2" image="$3"; shift 3
+  docker run -d --name "$name" "${NETARGS[@]}" --restart "$RESTART" ${HARDENING[@]+"${HARDENING[@]}"} \
+    --env-file "$envfile" ${MOUNTARGS[@]+"${MOUNTARGS[@]}"} "$image" "$@" >/dev/null
+}
+
 docker build --build-arg "BUILD_SHA=$SHORT" --build-arg "BUILT_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   --build-arg "BUILT_BY=github-actions:${GITHUB_REPOSITORY:-local}:${GITHUB_RUN_ID:-0}" \
   -t "$APP:$TAG" .
+
+# Prove the exact start command while the live container still runs: the same
+# flags, mounts and env start a throwaway container that only prints the node
+# version. A malformed flag fails here, before anything is cut over.
+docker rm -f "$NAME-preflight" >/dev/null 2>&1 || true
+run_router "$NAME-preflight" "$ENVFILE" "$APP:$TAG" node --version
+docker rm -f "$NAME-preflight" >/dev/null 2>&1 || true
+
 docker stop -t 30 "$NAME" >/dev/null 2>&1 || true
 docker rm -f "$NAME" >/dev/null
-docker run -d --name "$NAME" --network "$NETWORK" --restart "$RESTART" \
-  ${HARDENING[@]+"${HARDENING[@]}"} \
-  --env-file "$ENVFILE" ${MOUNTS[@]+"${MOUNTS[@]}"} "$APP:$TAG" >/dev/null
-rm -f "$ENVFILE"
+run_router "$NAME" "$ENVFILE" "$APP:$TAG"
 
 REV=""
 for _ in $(seq 1 "${ROUTER_HEALTH_ATTEMPTS:-60}"); do
@@ -104,6 +129,21 @@ done
 if [ "$REV" != "$SHORT" ]; then
   docker logs --tail 50 "$NAME" >&2 || true
   echo "local healthz revision='$REV', expected '$SHORT'" >&2
+  # The previous image is still on the host (images are pruned only after a
+  # proven deploy): put it back with its own identity, so a bad image never
+  # leaves the host without a router. Rollback stays what it was: rerun this
+  # workflow on the previous commit.
+  docker rm -f "$NAME" >/dev/null 2>&1 || true
+  {
+    grep -v -E '^(BUILD_SHA|BUILT_AT|BUILT_BY)=' "$ENVFILE"
+    if [ -n "$OLD_IDENTITY" ]; then printf '%s\n' "$OLD_IDENTITY"; fi
+  } > "$ENVFILE.previous"
+  chmod 600 "$ENVFILE.previous"
+  if run_router "$NAME" "$ENVFILE.previous" "$OLD_IMAGE"; then
+    echo "restored the previous image $OLD_IMAGE with its original identity" >&2
+  else
+    echo "could not restore $OLD_IMAGE: the host has no router container" >&2
+  fi
   exit 1
 fi
 

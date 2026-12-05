@@ -67,6 +67,8 @@ test('status table includes unavailable models, safe labels, observations and du
   const previousYear = new Date(now);
   previousYear.setFullYear(previousYear.getFullYear() - 1);
   data.find(model => model.id === 'forbidden').availability.checked_at = previousYear.getTime();
+  data.find(model => model.id === 'healthy').upstream_billing = 'subscription';
+  data.find(model => model.id === 'forbidden').upstream_billing = 'tokens';
   const doc = documentFixture();
   await initSite(doc, async path => response(path === '/v1/model-tests' ? { data } : { status: 'ok' }));
   const rows = doc.getElementById('model-status-rows').children;
@@ -83,6 +85,9 @@ test('status table includes unavailable models, safe labels, observations and du
   assert.match(row('quota_cooldown').children[3].attributes.title, /recovery remains unconfirmed/);
   assert.equal(row('quota_unknown').children[3].textContent, 'Unknown');
   assert.equal(row('healthy').children[0].attributes.scope, 'row');
+  assert.equal(row('healthy').children[4].textContent, 'Subscription', 'the table names the upstream basis: plan quota');
+  assert.equal(row('forbidden').children[4].textContent, 'Per token', 'the table names the upstream basis: per token');
+  assert.equal(row('quota_unknown').children[4].textContent, 'Not published', 'a missing basis is never presented as either');
   const checked = row('healthy').children[2].children[0];
   assert.equal(checked.attributes.datetime, new Date(now).toISOString());
   assert.equal(checked.textContent, new Date(now).toLocaleString(undefined, { hour: '2-digit', minute: '2-digit' }));
@@ -320,7 +325,7 @@ test('static page keeps no-JS documentation, working fragment targets and access
   assert.match(css, /prefers-reduced-motion/);
   assert.match(html, /<table[^>]+aria-describedby="status-help"/);
   assert.match(html, /<caption>Configured model status<\/caption>/);
-  assert.equal((html.match(/<th scope="col">/g) || []).length, 4);
+  assert.equal((html.match(/<th scope="col">/g) || []).length, 5);
   assert.match(css, /\.model-status-table \{ width: 100%; table-layout: fixed;/);
   const luminance = hex => hex.match(/../g).map(value => parseInt(value, 16) / 255)
     .map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)

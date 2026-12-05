@@ -76,6 +76,8 @@ Tools exposed on `/mcp` (and `/mcp/`): `list_models` (free), `quote` (free), `ch
 
 ## Current models & pricing (`GET /v1/models`, tariff `beta-3`)
 
+Every catalog entry carries `upstream_billing`: `subscription` for models served from a flat-rate plan (Z.ai Coding Plan, Kimi Coding, Google Antigravity, MiniMax M Plan) and `tokens` for models the operator pays per token upstream (the AllModels catalog, including `kimi-k3.1-pro`). The website's status table shows the same label for each model.
+
 | Tier / Upstream | Models | Context | Price (USDC: in / out per 1M + req fee) |
 | --- | --- | --- | --- |
 | **Smart Auto** | `POST /v1/auto/chat/completions` or `model: "auto"` (`router/auto`, `best`) — routes `fast` / `balanced` / `frontier` across healthy models | Active model max (up to 1M) | Selected model's tariff |

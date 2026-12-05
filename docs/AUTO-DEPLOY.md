@@ -7,12 +7,21 @@ Push to `main` runs `.github/workflows/deploy.yml`:
 
 The deploy script inherits the running container's environment (secrets), bind
 mounts, network mode and hardening, builds `llm-x402-direct:prepaid-<short-sha>`,
-cuts over behind the deploy mutex in `/run/lock/llm-x402-direct-deploy.lock`
-(shared by manual root deploys and the runner), then proves the release:
+proves the exact start command against docker while the old container still
+runs (a throwaway container with the same flags, mounts and env, running only
+`node --version`), cuts over behind the deploy mutex in
+`/run/lock/llm-x402-direct-deploy.lock` (shared by manual root deploys and the
+runner), then proves the release:
 
 - loopback `/healthz` `revision` equals the short commit SHA,
 - public `https://router.paymentrequired.com/healthz` reports the same revision,
 - an unpaid chat request returns HTTP 402.
+
+A new image that does not report its revision on loopback is replaced by the
+previous image at once, with that image's own build identity; the deploy still
+fails so the cause gets fixed. Each bind mount is passed as `--mount` plus its
+spec: the two joined into one argument made docker refuse the start on
+2026-12-05, after the old container was already removed.
 
 Per Emin's decision (2026-12-04) there are **no SQLite backups on the server and
 no rollback containers**. Old `llm-x402-direct` images are pruned after a green
@@ -73,7 +82,8 @@ can be switched on in the repo settings if a manual gate is wanted later.
 ## Local verification
 
 `scripts/deploy.test.mjs` runs the real script against a stub `docker`/`curl`
-pair: secret inheritance, mount and network reuse, the health-revision gate,
-the unpaid-402 gate, image pruning and the cross-user deploy mutex. It is part
+pair: secret inheritance, mount and network reuse, the preflight before the
+cutover, the health-revision gate with the automatic restore of the previous
+image, the unpaid-402 gate, image pruning and the cross-user deploy mutex. It is part
 of `npm run test` and uses no daemon, network or funds. Each unattended run is
 its own cutover proof; the repo's Actions history holds them.

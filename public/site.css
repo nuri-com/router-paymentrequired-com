@@ -84,10 +84,11 @@ input::placeholder { color: var(--muted-text); opacity: 1; }
 .model-status-table caption { text-align: left; font-weight: 600; color: var(--heading); padding-bottom: 6px; }
 .model-status-table th, .model-status-table td { text-align: left; vertical-align: middle; padding: 6px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
 .model-status-table thead th { position: sticky; top: 0; background: var(--panel); z-index: 1; }
-.model-status-table thead th:nth-child(1) { width: 40%; }
-.model-status-table thead th:nth-child(2) { width: 20%; }
-.model-status-table thead th:nth-child(3) { width: 16%; }
-.model-status-table thead th:nth-child(4) { width: 24%; }
+.model-status-table thead th:nth-child(1) { width: 34%; }
+.model-status-table thead th:nth-child(2) { width: 18%; }
+.model-status-table thead th:nth-child(3) { width: 14%; }
+.model-status-table thead th:nth-child(4) { width: 16%; }
+.model-status-table thead th:nth-child(5) { width: 18%; }
 .model-status-table tbody th { font-family: var(--mono); font-weight: 400; }
 .model-status-table time { font-variant-numeric: tabular-nums; }
 .model-status-table small { display: block; font-size: inherit; color: var(--muted-text); }

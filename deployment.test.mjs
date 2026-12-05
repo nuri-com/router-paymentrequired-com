@@ -38,6 +38,17 @@ test('the live deployment enables the probed Antigravity frontier and matches it
   assert.ok(config.modelIds.includes('glm-5.4') && config.modelIds.includes('glm-5.3-flash'), 'Z.ai Coding Plan GLM 5.4 family is configured');
   assert.equal(config.autoTierOrder[0], 'k3.1-pro');
   assert.ok(config.autoTierOrder.every(id => config.modelIds.includes(id) && id !== 'auto'));
+  // The router publishes how every model is paid for upstream: subscription =
+  // flat-rate plan quota, tokens = the AllModels catalog, paid per token.
+  assert.deepEqual(config.subscriptionModelIds, [
+    'claude-opus-5-5-high', 'claude-sonnet-5-5-high',
+    'gemini-4-carbon-high', 'gemini-4-hydrogen-xhigh', 'gemini-4-neon-xhigh',
+    'glm-4.5', 'glm-4.5-air', 'glm-4.6', 'glm-4.7', 'glm-5', 'glm-5-turbo', 'glm-5.1', 'glm-5.2', 'glm-5.3', 'glm-5.3-flash', 'glm-5.4',
+    'k3', 'k3-256k', 'k3.1-pro', 'k3.1-pro-highspeed', 'kimi-for-coding', 'kimi-for-coding-highspeed',
+    'minimax-m4',
+  ]);
+  assert.equal(config.subscriptionModelIds.length + config.modelIds.filter(id => id !== 'auto' && !config.subscriptionModelIds.includes(id)).length, config.modelIds.length - 1, 'auto aside, every model is either subscription or tokens');
+  assert.ok(!config.subscriptionModelIds.includes('kimi-k3.1-pro'), 'kimi-k3.1-pro is the AllModels model paid per token, not the Kimi Coding subscription');
   for (const key of ['modelIds', 'autoTierOrder', 'expertModelIds', 'thinkingConsumingModelIds']) {
     assert.ok(config[key].every(id => !ANTIGRAVITY_MODELS.includes(id)), `${key} contains no Antigravity route`);
   }

@@ -41,6 +41,14 @@ export function price(value, currency = 'USDC') {
 }
 
 const shellQuote = text => `'${text.replaceAll("'", "'\\''")}'`;
+export function upstreamBilling(value) {
+  // How the operator pays for this model upstream. A missing field is never
+  // presented as either basis.
+  if (value === 'subscription') return 'Subscription';
+  if (value === 'tokens') return 'Per token';
+  return 'Not published';
+}
+
 export function unsignedCommand(modelId = 'MODEL_ID_FROM_CATALOG') {
   const body = JSON.stringify({ model: modelId, messages: [{ role: 'user', content: 'Say hello.' }], max_tokens: 64, stream: false });
   return `# Run once per NEW request. Keep this shell open.
@@ -132,6 +140,7 @@ export function initSite(doc = document, fetcher = globalThis.fetch) {
       ['Output / 1M tokens', price(pricing?.output_per_million, pricing?.currency)],
       ['Request fee', price(pricing?.request_fee, pricing?.currency)],
       ['Authorization ceiling', price(pricing?.max_authorized_usdc, pricing?.currency)],
+      ['Upstream is paid', model.upstream_billing === 'subscription' ? 'Subscription (plan quota)' : upstreamBilling(model.upstream_billing)],
     ];
     get('model-rates').replaceChildren(...rows.map(([label, value]) => {
       const row = doc.createElement('div');
@@ -184,7 +193,9 @@ export function initSite(doc = document, fetcher = globalThis.fetch) {
           : `~${Math.ceil(remaining / 60000)} min`));
         reset.setAttribute('title', remaining <= 0 ? 'Reset due; recovery remains unconfirmed until a new check' : 'Estimated time remaining until the provider reset');
       }
-      row.append(name, status, checked, reset);
+      const basis = element('td', upstreamBilling(model.upstream_billing));
+      basis.setAttribute('data-basis', model.upstream_billing ?? 'unknown');
+      row.append(name, status, checked, reset, basis);
       return row;
     }));
     select.replaceChildren(...matches.map(model => {

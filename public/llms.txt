@@ -54,7 +54,7 @@ Generic Streamable HTTP MCP config (JSON responses, POST only):
 ```
 
 MCP tools:
-- `list_models` (free) — live health-filtered models with `context_length`, `max_completion_tokens`, `pricing`, `supported_parameters`, and payment metadata.
+- `list_models` (free) — live health-filtered models with `context_length`, `max_completion_tokens`, `pricing`, `supported_parameters`, and payment metadata. Each entry also carries `upstream_billing`: `subscription` (flat-rate plan quota behind the router) or `tokens` (paid per token upstream).
 - `quote` (free) — non-payable pricing estimate for any model.
 - `chat` (paid x402 / L402) — explicit `model`, `messages`, optional `max_tokens`/`max_completion_tokens`, `reasoning_effort` (`minimal|low|medium|high|max|xhigh`), `reasoning`, `thinking`, `temperature`, `top_p`, and private `request_id`. Unsigned call prepares the answer and returns an exact invoice (`isError: true`); retry with `params._meta["x402/payment"]` or `params._meta["l402/authorization"]`.
 - `ask_expert` (paid x402 or owner/API-key token on `/mcp` or `/mcp/expert`) — send `{"question":"..."}` with task + context (never secrets); router selects the first healthy expert (`k3.1-pro`, `glm-5.4`).
