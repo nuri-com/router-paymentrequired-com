@@ -54,12 +54,14 @@
     "kimi-k3.1-pro",
     "kimi-k3.1-pro-floor",
     "kimi-k3.1-pro-nitro",
+    "minimax-m4",
     "qwen3.8-27b-abliterated",
     "qwen3.8-27b-abliterated-floor",
     "qwen3.8-27b-abliterated-nitro"
   ],
   "autoTierOrder": [
     "k3.1-pro",
+    "minimax-m4",
     "glm-5.4",
     "kimi-k3.1-pro",
     "glm-5.3",
@@ -124,7 +126,8 @@
     "k3.1-pro-highspeed",
     "kimi-for-coding",
     "kimi-for-coding-highspeed",
-    "kimi-k3.1-pro"
+    "kimi-k3.1-pro",
+    "minimax-m4"
   ],
   "answerableModelIds": [],
   "abliteratedModelIds": [],

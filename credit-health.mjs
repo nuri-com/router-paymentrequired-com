@@ -166,7 +166,7 @@ export function classifyProbe({ httpStatus, payload }) {
  * nothing is journaled and no payer is involved. `upstreamUrl` must already be the
  * loopback inference endpoint the router validates at startup.
  */
-export async function probeModel({ model, upstreamUrl, upstreamKey, timeoutMs = 60000, adaptiveThinking = false, thinkingConsuming = null, answerable = null, replyCheck = false }) {
+export async function probeModel({ model, upstreamModel = null, upstreamUrl, upstreamKey, timeoutMs = 60000, adaptiveThinking = false, thinkingConsuming = null, answerable = null, replyCheck = false }) {
   const started = Date.now();
   try {
   // Answer-shaping rules, applied to the probe body exactly like a real request:
@@ -179,12 +179,12 @@ export async function probeModel({ model, upstreamUrl, upstreamKey, timeoutMs = 
   const isThinkingConsuming = thinkingConsuming instanceof Set && thinkingConsuming.has(String(model).toLowerCase());
 
   const probeBody = isAnswerable
-    ? { model, messages: [{ role: 'user', content: 'credit probe' }], max_tokens: 64, thinking: { type: 'disabled' }, stream: false }
+    ? { model: upstreamModel ?? model, messages: [{ role: 'user', content: 'credit probe' }], max_tokens: 64, thinking: { type: 'disabled' }, stream: false }
     : adaptiveThinking
-      ? { model, messages: [{ role: 'user', content: 'credit probe' }], max_tokens: 16, output_config: { effort: 'low' }, stream: false }
+      ? { model: upstreamModel ?? model, messages: [{ role: 'user', content: 'credit probe' }], max_tokens: 16, output_config: { effort: 'low' }, stream: false }
       : isThinkingConsuming
-        ? { model, messages: [{ role: 'user', content: 'credit probe' }], max_tokens: 256, reasoning_effort: 'low', stream: false }
-        : { model, messages: [{ role: 'user', content: 'credit probe' }], max_tokens: 1, reasoning_effort: 'low', stream: false };
+        ? { model: upstreamModel ?? model, messages: [{ role: 'user', content: 'credit probe' }], max_tokens: 256, reasoning_effort: 'low', stream: false }
+        : { model: upstreamModel ?? model, messages: [{ role: 'user', content: 'credit probe' }], max_tokens: 1, reasoning_effort: 'low', stream: false };
   if (replyCheck) {
     probeBody.messages = [{ role: 'user', content: 'Reply with exactly OK.' }];
     probeBody.max_tokens = 64;
@@ -274,7 +274,7 @@ export function createCreditHealthCatalog({ ttlMs = 60_000, staleMs = 300_000, m
     const run = Promise.resolve().then(async () => {
       try {
         const route = ctx.routeForModel ? ctx.routeForModel(model) : ctx;
-        const result = await probeModel({ model, upstreamUrl: route.upstreamUrl, upstreamKey: route.upstreamKey, timeoutMs: ctx.timeoutMs, adaptiveThinking: ctx.adaptiveThinking?.has?.(model) ?? false, thinkingConsuming: ctx.thinkingConsuming ?? null, answerable: ctx.answerable ?? null });
+        const result = await probeModel({ model, upstreamModel: route.upstreamModel ?? null, upstreamUrl: route.upstreamUrl, upstreamKey: route.upstreamKey, timeoutMs: ctx.timeoutMs, adaptiveThinking: ctx.adaptiveThinking?.has?.(model) ?? false, thinkingConsuming: ctx.thinkingConsuming ?? null, answerable: ctx.answerable ?? null });
         // An in-flight probe must not erase newer real-request failure feedback.
         if (entries.get(model) !== existing) return entries.get(model);
         return record(result);

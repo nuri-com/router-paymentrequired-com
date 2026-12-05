@@ -18,6 +18,16 @@ Per Emin's decision (2026-12-04) there are **no SQLite backups on the server and
 no rollback containers**. Old `llm-x402-direct` images are pruned after a green
 proof. The payment journal stays in its existing state mount, untouched.
 
+## Adding a secret (new provider key)
+
+The script inherits the environment from the running container, so a brand-new
+key must be written once by root as a `*.env` file under
+`/etc/llm-x402-direct/env.d` (directory `root:runner 750`, file `root:runner 640`,
+one `NAME=value` per line). Every deploy appends those files, in name order,
+after the inherited env and before the build identity. Later lines win, so a
+rotated key replaces the inherited one. From the next deploy on the key is also
+part of the inherited env.
+
 ## Rollback
 
 Actions → `deploy` → Run workflow → enter the previous commit SHA. The same

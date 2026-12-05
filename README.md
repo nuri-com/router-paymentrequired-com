@@ -10,6 +10,7 @@ flowchart LR
   W[wallet.nuri.com] -.->|pays 402s| A
   R --> CPA[CLIProxyAPI :8317<br/>Z.ai Coding + Kimi + allmodels]
   R --> KIMI[Kimi Coding API<br/>k3.1-pro, k3, kimi-for-coding]
+  R --> MINIMAX[MiniMax M Plan API<br/>minimax-m4]
   R --> NUMES[Numes AI API<br/>numes/* float + 2%]
   R -->|/v1/orbs| O[orbd Goose Sandboxes]
 ```
@@ -84,9 +85,10 @@ Tools exposed on `/mcp` (and `/mcp/`): `list_models` (free), `quote` (free), `ch
 | **AllModels (+2% margin)** | `glm-5.3-flash-abliterated` | 1M | `$0.161415 / $0.53805 + $0.001` |
 | **AllModels (+2% margin)** | `deepseek-v4.1-flash-abliterated`, `deepseek-v4.1-flash-uncensored` | 1M | `$0.32283 / $1.29132 + $0.001` |
 | **AllModels (+2% margin)** | `kimi-k3.1-pro` | 1M | `$1.61415 / $3.2283 + $0.002` |
+| **MiniMax M4 (+2% margin)** | `minimax-m4` | 1M | `$0.816 / $3.162 + $0.002` |
 | **AllModels (+2% margin)** | `glm-5.3-abliterated` (1M), `qwen3.8-27b-abliterated` (256K) | 1M / 256K | `$3.2283 / $5.3805` · `$2.1522 / $8.6088` (`+$0.002`) |
 
-No OpenRouter, Google Antigravity, direct Anthropic, or Codex accounts are used. Operators manage auth & friend keys on the server via `router-auth kimi|kimi-key|zai-key|key|status`.
+No OpenRouter, Google Antigravity, direct Anthropic, or Codex accounts are used. Operators manage auth & friend keys on the server via `router-auth kimi|kimi-key|minimax-key|zai-key|key|status`.
 
 ## Logs
 
@@ -245,6 +247,10 @@ The configured IDs `k3.1-pro`, `k3.1-pro-highspeed`, `kimi-for-coding`, and `kim
 
 The same provider route serves paid chat, internal token access (including SSE), expert calls when Kimi is configured in `expertModelIds` (the default expert is `k3.1-pro`), health probes, and public mini-tests. Prices and the 1-USDC ceiling remain the router's published tariffs, not a claim about Kimi's own pricing. Kimi consumes the operator's subscription allowance; unavailable models remain visible in the status table and unknown resets stay unknown.
 
+### MiniMax M4 (M Plan)
+
+`minimax-m4` is MiniMax's `MiniMax-M4` (released 2026-12-03, 1M context, text, image and video input) on the operator's MiniMax M Plan through the plan's OpenAI-compatible endpoint `https://api.minimax.io/v1`. Inject the plan's API key (prefix `sk-cp-`) as `MINIMAX_API_KEY` through the server's secret configuration; never commit it. Startup refuses the ID without a valid key. M4 always reasons and cannot switch thinking off: the router sends `reasoning_effort: max` unless the caller sets `low`, `medium`, `high` or `xhigh`, and `low` for probes and the public mini-tests. The route serves paid chat, internal token access (including SSE), health probes and public mini-tests; `minimax-m4` is the second model in the frontier order behind `k3.1-pro`. Prices are the router's published tariff (MiniMax's M4 API price plus 2% margin), not a claim about MiniMax's own pricing. The model consumes the operator's shared plan quota.
+
 ### Abliterated allmodels models (CPA)
 
 `glm-5.3-abliterated`, `glm-5.3-flash-abliterated` and `qwen3.8-27b-abliterated` are
@@ -362,7 +368,7 @@ To start the actual router, supply `UPSTREAM_KEY` through your runtime secret st
 CONFIG_FILE=./deployment-direct.json node server.mjs
 ```
 
-Additional environment names: `DB_PATH`, `BUILD_SHA`, `BUILT_AT`, `BUILT_BY`, `INTERNAL_BEARER`, `EXPERT_BEARER`, `PROBE_TIMEOUT_MS`, `CREDIT_PROBE_INTERVAL_MS`, `KIMI_API_KEY`, `UPSTREAM_KEY`, `ORBD_URL`, `NUMES_API_KEY`, `NUMES_MODELS`, `NUMES_CURRENCY`, `NUMES_MANAGEMENT_KEY`, `NUMES_MARGIN_BPS`, `NUMES_LOW_BALANCE_WARN`. Background probing is opt-in and uses provider compute. Without fresh health evidence the public catalog starts empty (except configured pay-per-call routes such as `numes/*`, which stay out of background probes and track live upstream health instead).
+Additional environment names: `DB_PATH`, `BUILD_SHA`, `BUILT_AT`, `BUILT_BY`, `INTERNAL_BEARER`, `EXPERT_BEARER`, `PROBE_TIMEOUT_MS`, `CREDIT_PROBE_INTERVAL_MS`, `KIMI_API_KEY`, `MINIMAX_API_KEY`, `UPSTREAM_KEY`, `ORBD_URL`, `NUMES_API_KEY`, `NUMES_MODELS`, `NUMES_CURRENCY`, `NUMES_MANAGEMENT_KEY`, `NUMES_MARGIN_BPS`, `NUMES_LOW_BALANCE_WARN`. Background probing is opt-in and uses provider compute. Without fresh health evidence the public catalog starts empty (except configured pay-per-call routes such as `numes/*`, which stay out of background probes and track live upstream health instead).
 
 ### Numes AI upstream (optional prepaid float)
 
@@ -372,7 +378,7 @@ The owner can set a separate `EXPERT_BEARER` for expert-only token access. If om
 
 ## Deployment boundary
 
-The live router host is **`paymentrequired-tools` / `46.225.135.119`** (serving both `router.nuri.com` and `router.paymentrequired.com` via nginx TLS), container `llm-x402-direct-prepaid` sharing a network namespace with `cliproxyapi` (`127.0.0.1:8317`), publishing only loopback `127.0.0.1:8404`. Auth & key management: `ssh root@paymentrequired router-auth kimi|kimi-key|zai-key|key|status`.
+The live router host is **`paymentrequired-tools` / `46.225.135.119`** (serving both `router.nuri.com` and `router.paymentrequired.com` via nginx TLS), container `llm-x402-direct-prepaid` sharing a network namespace with `cliproxyapi` (`127.0.0.1:8317`), publishing only loopback `127.0.0.1:8404`. Auth & key management: `ssh root@paymentrequired router-auth kimi|kimi-key|minimax-key|zai-key|key|status`.
 
 Before deployment: confirm DNS and the current image, back up the SQLite journal, check in-flight/uncertain payments, retain a rollback image, and obtain explicit approval. Preserve runtime secret injection, configured model IDs and shaping lists, private internal routes, and the state volume. Do not run historical deployment commands blindly. The earlier `opus55-37` snapshot was not a Git SHA; read the current `/healthz` revision and container image before every release.
 

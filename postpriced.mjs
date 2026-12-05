@@ -67,6 +67,12 @@ const APP_VERSION = (() => { try { return JSON.parse(readFileSync(new URL('./pac
 // (Hermes, Goose, Cline, OpenCode) use full context instead of small fallbacks.
 // Confirmed by the authenticated Kimi Coding /v1/models catalog and CPA upstream metadata.
 const KIMI_CONTEXT = { 'k3.1-pro': 1048576, 'k3.1-pro-highspeed': 1048576, 'k3': 1048576, 'k3-256k': 262144, 'kimi-for-coding': 1048576, 'kimi-for-coding-highspeed': 262144 };
+// MiniMax M Plan (coding-plan key, prefix sk-cp-) is a direct OpenAI-compatible
+// upstream like Kimi. M4 always thinks (it cannot be switched off); the router
+// ID maps to the vendor's capitalised upstream model ID. Context: MiniMax docs.
+const MINIMAX_UPSTREAM = 'https://api.minimax.io/v1/chat/completions';
+const MINIMAX_MODELS = { 'minimax-m4': 'MiniMax-M4' };
+const MINIMAX_CONTEXT = { 'minimax-m4': 1000000 };
 const ABLITERATED_CONTEXT = { 'abliterated-model-large-v2': 1000000, 'abliterated-model-large': 1000000, 'abliterated-model': 1000000 };
 // Additional AllModels.io catalog entries (2026-12-04): three base models plus
 // their :floor / :nitro routing variants. Context windows come from the
@@ -84,6 +90,7 @@ const ALLMODELS_EXTRA_CONTEXT_IDS = Object.fromEntries(ALLMODELS_EXTRA_IDS
   .map(id => [id, ALLMODELS_EXTRA_CONTEXT[id.replace(/-(?:floor|nitro)$/, '')]]));
 const MODEL_CONTEXT = {
   ...KIMI_CONTEXT,
+  ...MINIMAX_CONTEXT,
   ...ABLITERATED_CONTEXT,
   ...ALLMODELS_EXTRA_CONTEXT_IDS,
   'muse-wonder-1.0': 1048576, 'muse-wonder-1.0-contributor': 1048576,
@@ -144,7 +151,7 @@ const limits = { requestBytes: null, outputTokens: null, messages: null, streami
  * Builds the exact-after-answer core. `validateBody`/`normalizeModelIds` are the
  * shared server.mjs validators passed in by createApp (no import cycle).
  */
-export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath = '.state/postpriced.sqlite', modelIds, network, facilitatorUrl = PAYAI_FACILITATOR, facilitator, revision = 'development', orbs, validateBody, normalizeModelIds, internalBearer, expertBearer, expertModelIds, probeTimeoutMs, openrouterKey, kimiKey, openrouterFreeModelIds, abliteratedKey, abliteratedModelIds, adaptiveThinkingModelIds, thinkingConsumingModelIds, answerableModelIds, autoTierOrder = [], fallbackOnQuota = false, l402: l402Options, endpointAliases = [], blockrunClient, blockrunModelIds = [], numesClient, numesModelIds = [] }) {
+export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath = '.state/postpriced.sqlite', modelIds, network, facilitatorUrl = PAYAI_FACILITATOR, facilitator, revision = 'development', orbs, validateBody, normalizeModelIds, internalBearer, expertBearer, expertModelIds, probeTimeoutMs, openrouterKey, kimiKey, minimaxKey, openrouterFreeModelIds, abliteratedKey, abliteratedModelIds, adaptiveThinkingModelIds, thinkingConsumingModelIds, answerableModelIds, autoTierOrder = [], fallbackOnQuota = false, l402: l402Options, endpointAliases = [], blockrunClient, blockrunModelIds = [], numesClient, numesModelIds = [] }) {
   if (facilitatorUrl !== PAYAI_FACILITATOR || (network !== undefined && network !== BASE_NETWORK)) throw new Error('Unsupported or mismatched payment-network policy');
   if (!isAddress(sellerAddress) || !upstreamKey || typeof validateBody !== 'function' || typeof normalizeModelIds !== 'function') throw new Error('Seller, private upstream key and shared validators required');
   if (internalBearer != null && !INTERNAL_BEARER_PATTERN.test(internalBearer)) throw new Error('Internal bearer must be 16–256 letters, digits, dots, underscores or hyphens');
@@ -170,6 +177,8 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   const isNumes = id => numesModels.includes(id);
   const kimiModels = pricedModels.filter(id => Object.hasOwn(KIMI_CONTEXT, id));
   if (kimiModels.length && (typeof kimiKey !== 'string' || !/^[A-Za-z0-9._-]{16,512}$/.test(kimiKey))) throw new Error('Configured Kimi Coding models require a valid KIMI_API_KEY');
+  const minimaxModels = pricedModels.filter(id => Object.hasOwn(MINIMAX_MODELS, id));
+  if (minimaxModels.length && (typeof minimaxKey !== 'string' || !/^[A-Za-z0-9._-]{16,512}$/.test(minimaxKey))) throw new Error('Configured MiniMax models require a valid MINIMAX_API_KEY');
   // Optional second upstream: Abliteration.ai (uncensored) models, routed on their
   // own key like the Kimi/OpenRouter special-cases above.
   const abliteratedIds = abliteratedModelIds === undefined ? Object.keys(ABLITERATED_CONTEXT) : abliteratedModelIds;
@@ -222,8 +231,8 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
       const { reasoning, ...rest } = prepared;
       prepared = { ...rest, reasoning_effort: reasoning.effort };
     }
-    if (kimiModels.includes(prepared.model)) {
-      // Kimi models always spend part of the budget on reasoning (k3.1-pro cannot
+    if (kimiModels.includes(prepared.model) || minimaxModels.includes(prepared.model)) {
+      // Kimi and MiniMax models always spend part of the budget on reasoning (k3.1-pro cannot
       // disable thinking at all). Only guard tiny max_tokens (<=64, e.g. probes);
       // all normal calls default to maximum thinking effort unless caller overrides it.
       if (Number.isFinite(prepared.max_tokens) && prepared.max_tokens > 0 && prepared.max_tokens <= 64) {
@@ -276,6 +285,8 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
         ? { numes: true, upstreamUrl: numesClient.chatUrl, upstreamKey: numesClient.apiKey, model: resolved, upstreamModel: upstreamNumesModelId(resolved) }
         : abliteratedModels.includes(resolved)
           ? { upstreamUrl: 'https://api.abliteration.ai/v1/chat/completions', upstreamKey: abliteratedKey, model: resolved }
+          : minimaxModels.includes(resolved)
+            ? { upstreamUrl: MINIMAX_UPSTREAM, upstreamKey: minimaxKey, model: resolved, upstreamModel: MINIMAX_MODELS[resolved] }
           : kimiModels.includes(resolved)
             ? { upstreamUrl: 'https://api.kimi.com/coding/v1/chat/completions', upstreamKey: kimiKey, model: resolved }
             : openrouterFree.includes(resolved)
@@ -972,6 +983,8 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
       ? 'numes'
       : kimiModels.includes(id)
         ? 'kimi'
+      : minimaxModels.includes(id)
+        ? 'minimax'
         : ZAI_MODELS.has(id)
           ? 'zai'
           : (id.includes('abliterated') || ALLMODELS_FALLBACKS.has(id))

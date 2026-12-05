@@ -44,6 +44,10 @@ export const MODEL_TARIFFS = Object.freeze({
   // qwen/qwen3.8-27b-abliterated (audn: $2.11/$8.44 -> +2% = $2.1522/$8.6088)
   'qwen3.8-27b-abliterated': { input_per_million: '2.1522', output_per_million: '8.6088', request_fee: '0.002' },
 
+  // Subscription — MiniMax M Plan: minimax-m4 at MiniMax's published M4 API
+  // price ($0.80/$3.10) + 2% margin = $0.816/$3.162
+  'minimax-m4': { input_per_million: '0.816', output_per_million: '3.162', request_fee: '0.002' },
+
   // Subscription — Pro / Coding Flagship ($2 / $8 + $0.002)
   'k3.1-pro': { input_per_million: '2', output_per_million: '8', request_fee: '0.002' },
   'k3.1-pro-highspeed': { input_per_million: '2', output_per_million: '8', request_fee: '0.002' },

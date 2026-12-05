@@ -55,12 +55,13 @@ case " $* " in *' -X POST '*) printf '%s' "$STUB_POST_CODE"; exit 0;; esac
 exit 1
 `;
 
-function run(overrides = {}) {
+function run(overrides = {}, prepare = () => {}) {
   const dir = mkdtempSync(join(tmpdir(), 'router-deploy-test-'));
   const bin = join(dir, 'bin');
   mkdirSync(bin, { recursive: true });
   const log = join(dir, 'log');
   writeFileSync(log, '');
+  prepare(dir);
   for (const [name, body] of [['docker', DOCKER], ['curl', CURL]]) {
     const path = join(bin, name);
     writeFileSync(path, body);
@@ -71,6 +72,7 @@ function run(overrides = {}) {
       ...process.env,
       PATH: `${bin}:/usr/bin:/bin`,
       ROUTER_LOCK: join(dir, 'deploy.lock'),
+      ROUTER_ENV_DIR: join(dir, 'env.d'),
       STUB_LOG: log,
       STUB_SHORT: SHORT,
       STUB_LOCAL_REV: SHORT,
@@ -139,4 +141,20 @@ test('a second deploy waits for the lock held elsewhere and gives up with a clea
   } finally {
     holder.kill('SIGKILL');
   }
+});
+
+test('operator env.d additions follow the inherited env and never carry comments or a stale build identity', () => {
+  const { result, log } = run({}, dir => {
+    mkdirSync(join(dir, 'env.d'));
+    writeFileSync(join(dir, 'env.d', 'minimax.env'), '# new provider key\n\nMINIMAX_API_KEY=fixture-plan-key-value\nBUILD_SHA=stale\n');
+    writeFileSync(join(dir, 'env.d', 'notes.txt'), 'IGNORED=1\n');
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const env = log.split('ENVFILE-BEGIN')[1].split('ENVFILE-END')[0];
+  const inherited = env.indexOf('INTERNAL_BEARER=fixture-bearer');
+  const added = env.indexOf('MINIMAX_API_KEY=fixture-plan-key-value');
+  const identity = env.indexOf(`BUILD_SHA=${SHORT}`);
+  assert.ok(inherited !== -1 && added > inherited, 'the addition follows the inherited secrets');
+  assert.ok(identity > added, 'the build identity is still written last');
+  assert.ok(!env.includes('IGNORED') && !env.includes('BUILD_SHA=stale') && !env.includes('# new provider key'), 'non-env files, comments, blank lines and stale identities are skipped');
 });

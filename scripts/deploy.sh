@@ -46,6 +46,17 @@ ENVFILE="$WORKDIR/env"
 # Inherit the injected secrets, replace only the build identity.
 docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$NAME" \
   | grep -v -E '^(BUILD_SHA|BUILT_AT|BUILT_BY)=' > "$ENVFILE"
+# Operator-managed additions: every *.env under this directory (root-owned,
+# outside the repo and the sealed production root) is appended after the
+# inherited env and before the build identity. A new provider key is written
+# there once by root; from the next deploy on it is inherited like the rest.
+ENV_DIR="${ROUTER_ENV_DIR:-/etc/llm-x402-direct/env.d}"
+if [ -d "$ENV_DIR" ]; then
+  for extra in "$ENV_DIR"/*.env; do
+    [ -f "$extra" ] || continue
+    grep -v -E '^[[:space:]]*(#|$)' "$extra" | grep -v -E '^(BUILD_SHA|BUILT_AT|BUILT_BY)=' >> "$ENVFILE" || true
+  done
+fi
 {
   echo "BUILD_SHA=$SHORT"
   echo "BUILT_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)"

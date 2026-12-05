@@ -14,6 +14,7 @@ const PAID = 'atria-dawn-preview';
 const FREE = 'fixture/model:free';
 const KIMI = ['k3.1-pro', 'k3.1-pro-highspeed', 'kimi-for-coding', 'kimi-for-coding-highspeed'];
 const KIMI_KEY = 'sk-kimi-offline-fixture';
+const MINIMAX_KEY = 'fixture-minimax-plan-key';
 const answer = { choices: [{ message: { content: 'ok' } }], usage: { prompt_tokens: 10, completion_tokens: 1 } };
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
 async function listen(t, app) {
@@ -86,7 +87,7 @@ test('capacity rejection does not cache an inflight promise forever', async t =>
 
 async function harness(t, options = {}) {
   const app = express(); app.use(express.json());
-  const state = { status: 200, payload: answer, streamError: false, freeCalls: [], paidCalls: [], kimiCalls: [] };
+  const state = { status: 200, payload: answer, streamError: false, freeCalls: [], paidCalls: [], kimiCalls: [], minimaxCalls: [] };
   app.post('/v1/chat/completions', (req, res) => {
     state.paidCalls.push({ body: req.body, auth: req.get('Authorization') });
     if (state.streamText) return res.type('text/event-stream').send(state.streamText);
@@ -100,6 +101,13 @@ async function harness(t, options = {}) {
   const upstream = await listen(t, app);
   const realFetch = globalThis.fetch;
   t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    if (String(url) === 'https://api.minimax.io/v1/chat/completions') {
+      assert.equal(opts.headers.Authorization, `Bearer ${MINIMAX_KEY}`);
+      assert.equal(opts.headers['PAYMENT-SIGNATURE'], undefined);
+      assert.equal(opts.redirect, 'error');
+      state.minimaxCalls.push(JSON.parse(opts.body));
+      return Response.json(state.payload, { status: state.status });
+    }
     if (String(url) === 'https://api.kimi.com/coding/v1/chat/completions') {
       assert.equal(opts.headers.Authorization, `Bearer ${KIMI_KEY}`);
       assert.equal(opts.headers['PAYMENT-SIGNATURE'], undefined);
@@ -118,7 +126,8 @@ async function harness(t, options = {}) {
     paymentMode: 'exact-after-answer', network: 'eip155:8453',
     sellerAddress: '0xb36322bF12b2d0260d2700fdDf7328774f88722E', endpoint: 'https://fixture.invalid/v1/chat/completions',
     upstreamUrl: upstream + '/v1/chat/completions', upstreamKey: 'fixture-cpa', dbPath: ':memory:',
-    modelIds: options.modelIds ?? [PAID], kimiKey: options.kimiKey, expertModelIds: options.expertModelIds,
+    modelIds: options.modelIds ?? [PAID], kimiKey: options.kimiKey, minimaxKey: options.minimaxKey,
+    thinkingConsumingModelIds: options.thinkingConsumingModelIds, expertModelIds: options.expertModelIds,
     autoTierOrder: options.autoTierOrder, fallbackOnQuota: options.fallbackOnQuota,
     internalBearer: BEARER, openrouterFreeModelIds: options.openrouterFreeModelIds ?? [FREE], openrouterKey: 'sk-or-v1-fixture',
     facilitator: { getSupported: async () => ({ kinds: [{ x402Version: 2, scheme: 'exact', network: 'eip155:8453' }] }),
@@ -473,4 +482,51 @@ test('auto virtual tier and fallbackOnQuota downgrade to highest healthy model o
   });
   assert.equal(strict.status, 200);
   assert.equal(strict.headers.get('x-router-model'), 'gemini-4-hydrogen-xhigh');
+});
+
+test('MiniMax M4 routes paid, internal, health and public tests through the M Plan key under its upstream model ID', async t => {
+  const h = await harness(t, { modelIds: [PAID, 'minimax-m4'], minimaxKey: MINIMAX_KEY, thinkingConsumingModelIds: ['minimax-m4'] });
+  assert.deepEqual(await h.catalog(), [], 'fail-closed before any probe');
+  assert.equal((await fetch(h.url + '/v1/internal/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: 'minimax-m4' }) })).status, 401);
+  await h.probe();
+  assert.deepEqual(await h.catalog(), [PAID, 'minimax-m4', FREE]);
+  assert.equal(h.state.minimaxCalls.length, 1, 'probed once through the MiniMax route');
+  assert.equal(h.state.minimaxCalls[0].model, 'MiniMax-M4');
+  assert.equal(h.state.minimaxCalls[0].max_tokens, 256, 'a thinking model gets a real probe budget');
+  assert.equal(h.state.minimaxCalls[0].reasoning_effort, 'low');
+  const result = await h.core.executePaid({ body: { model: 'minimax-m4', messages: [{ role: 'user', content: 'fixture' }], max_tokens: 4096 } });
+  assert.equal(result.status, 402, 'the answer remains withheld for the existing x402 flow');
+  assert.ok(!JSON.stringify(result.body).includes('choices'));
+  const row = h.core.db.prepare('SELECT atomic, usage FROM postpriced_invoices WHERE model=?').get('minimax-m4');
+  assert.equal(row.atomic, String(billUsageForModel('minimax-m4', { input_tokens: 10, output_tokens: 1 })));
+  assert.deepEqual(JSON.parse(row.usage), { input_tokens: 10, output_tokens: 1 });
+  assert.equal(h.state.minimaxCalls.at(-1).model, 'MiniMax-M4', 'the vendor model ID is what reaches MiniMax');
+  assert.equal(h.state.minimaxCalls.at(-1).reasoning_effort, 'max', 'a normal call defaults to the deepest effort');
+  const completion = await h.chat('MINIMAX-M4');
+  assert.equal(completion.status, 200);
+  assert.equal((await completion.json()).choices[0].message.content, 'ok');
+  assert.equal(h.state.minimaxCalls.at(-1).model, 'MiniMax-M4', 'router IDs stay case-insensitive');
+  const entry = (await (await fetch(h.url + '/v1/models')).json()).data.find(m => m.id === 'minimax-m4');
+  assert.equal(entry.context_length, 1000000);
+  const mini = await fetch(h.url + '/v1/model-tests', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: 'minimax-m4' }) });
+  assert.equal(mini.status, 200);
+  assert.equal(h.state.minimaxCalls.at(-1).max_tokens, 64);
+  assert.equal(h.state.minimaxCalls.at(-1).reasoning_effort, 'low', 'the mini-test budget is too small for deep thinking');
+  const quota = await (await fetch(h.url + '/v1/internal/quota', { headers: h.headers })).json();
+  assert.equal(quota.buckets.minimax.status, 'ok');
+  assert.equal(quota.buckets.minimax.total, 1);
+  assert.equal(h.state.paidCalls.length, 1, 'only the CPA health probe used the CPA credential');
+});
+
+test('MiniMax configuration rejects a missing or malformed plan key before anything is called', async () => {
+  for (const minimaxKey of [undefined, '', 'bad\nheader']) {
+    await assert.rejects(createApp({
+      paymentMode: 'exact-after-answer', network: 'eip155:8453',
+      sellerAddress: '0xb36322bF12b2d0260d2700fdDf7328774f88722E', endpoint: 'https://fixture.invalid/v1/chat/completions',
+      upstreamUrl: 'http://127.0.0.1:9/v1/chat/completions', upstreamKey: 'fixture-cpa', dbPath: ':memory:',
+      modelIds: ['minimax-m4'], minimaxKey, internalBearer: BEARER, openrouterKey: '***',
+      facilitator: { getSupported: async () => ({ kinds: [{ x402Version: 2, scheme: 'exact', network: 'eip155:8453' }] }),
+        verify: () => assert.fail('no verification expected'), settle: () => assert.fail('no settlement expected') },
+    }), /MINIMAX_API_KEY/);
+  }
 });

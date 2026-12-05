@@ -487,11 +487,16 @@ test('the allmodels paid-upstream models carry exact primary-provider cost + 2% 
   assert.equal(kimi.inputAtomicPerMillion, 1_614_150n, '1.5825 USDC/M cost + 2% margin');
   assert.equal(kimi.outputAtomicPerMillion, 3_228_300n, '3.165 USDC/M cost + 2% margin');
   assert.equal(kimi.feeAtomic, 2_000n);
+  const minimax = ratesForModel('minimax-m4');
+  assert.equal(minimax.inputAtomicPerMillion, 816_000n, '0.80 USDC/M cost + 2% margin');
+  assert.equal(minimax.outputAtomicPerMillion, 3_162_000n, '3.10 USDC/M cost + 2% margin');
+  assert.equal(minimax.feeAtomic, 2_000n);
   assert.equal(usesBaseTariff('glm-5.3-flash-abliterated'), false);
   assert.equal(usesBaseTariff('glm-5.3-abliterated'), false);
   assert.equal(usesBaseTariff('qwen3.8-27b-abliterated'), false);
   assert.equal(usesBaseTariff('deepseek-v4.1-flash-abliterated'), false);
   assert.equal(usesBaseTariff('kimi-k3.1-pro'), false);
+  assert.equal(usesBaseTariff('minimax-m4'), false);
 });
 
 test('billUsageForModel prices with the model rates and stays inside the shared ceiling', () => {
@@ -504,6 +509,7 @@ test('billUsageForModel prices with the model rates and stays inside the shared 
   assert.equal(formatAtomic(billUsageForModel('qwen3.8-27b-abliterated', { input_tokens: 10, output_tokens: 20 })), '0.002193');
   assert.equal(formatAtomic(billUsageForModel('deepseek-v4.1-flash-abliterated', { input_tokens: 10, output_tokens: 20 })), '0.001028');
   assert.equal(formatAtomic(billUsageForModel('kimi-k3.1-pro', { input_tokens: 10, output_tokens: 20 })), '0.00208');
+  assert.equal(formatAtomic(billUsageForModel('minimax-m4', { input_tokens: 10, output_tokens: 20 })), '0.002071', '0.816/M + 3.162/M + 0.002 fee = 2000 + 8 + 63 atomic, truncated to atomic');
   for (const model of PRICED_TARIFF_MODELS) {
     assert.ok(billUsageForModel(model, { input_tokens: 10, output_tokens: 20 }) < BigInt(MAX_AUTHORIZED_ATOMIC), 'every model stays under the shared ceiling');
   }

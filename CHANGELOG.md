@@ -1,3 +1,12 @@
+## 2026-12-05 — MiniMax M4 on the M Plan, wired like Kimi Coding — eminmahrt
+
+- **New upstream:** `minimax-m4` is MiniMax's `MiniMax-M4` (released 2026-12-03, 1M context) on the operator's MiniMax M Plan through the plan's OpenAI-compatible endpoint `https://api.minimax.io/v1`, on its own key (`MINIMAX_API_KEY`). Same shape as the Kimi Coding route: a direct upstream for paid chat, internal token access (including SSE), health probes and public mini-tests. Every path sends the vendor's own model ID; the router ID never reaches MiniMax.
+- **Thinking:** M4 always reasons. Normal calls default to `reasoning_effort: max`; an explicit caller value is passed through; probe-sized budgets (64 tokens or less) get `low` so the answer still has room.
+- **Tariff:** $0.816 in / $3.162 out per 1M tokens and $0.002 per request (MiniMax's list price plus the 2% margin). Second in the frontier order behind `k3.1-pro`, and counted as a vision model for auto routing.
+- **Deploy:** `scripts/deploy.sh` appends every `*.env` under `/etc/llm-x402-direct/env.d` after the inherited container env and before the build identity, so a brand-new key reaches the next container without a manual restart. On the host, `router-auth minimax-key` writes the key there and into `router.env.live`.
+- **Fail closed:** a configured MiniMax model without a valid key stops startup, exactly like Kimi.
+- **Tests:** routing, billing, probe and public-test coverage for MiniMax, a deploy test for the operator additions, suite 355/355.
+
 ## 2026-12-05 — No router rate limits; internal endpoint fails over on an exhausted subscription — eminmahrt
 
 - **What happened:** a turn on `gemini-4-neon-xhigh` ended with `429 Resource has been exhausted (e.g. check quota)` (`RESOURCE_EXHAUSTED`). That is Google Antigravity's quota message; the router only passed it through. The production DB shows no unpaid quote in the six hours before, so no router-side limiter was involved. The router was still the weak point for a second reason: `fallbackOnQuota` is `false`, so one exhausted model ended the turn while other providers were healthy.

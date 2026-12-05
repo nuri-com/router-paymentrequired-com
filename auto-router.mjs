@@ -3,6 +3,7 @@
  */
 
 export const VISION_MODELS = new Set([
+  'minimax-m4',
   'deepseek-v4.1-flash-abliterated',
   'deepseek-v4.1-flash-uncensored',
   'glm-5.3-flash-abliterated',

@@ -32,7 +32,7 @@ const ANTIGRAVITY_FRONTIER = [
 test('the live deployment enables the probed Antigravity frontier and matches its billing ceiling', () => {
   const config = JSON.parse(readFileSync(new URL('./deployment-direct.json', import.meta.url), 'utf8'));
   assert.deepEqual(normalizeModelIds(config.modelIds), config.modelIds);
-  assert.equal(config.modelIds.length, 48, 'auto + 10 Z.ai + 26 allmodels/open-weights incl. floor/nitro + 6 Kimi + 5 Antigravity frontier');
+  assert.equal(config.modelIds.length, 49, 'auto + 10 Z.ai + 26 allmodels/open-weights incl. floor/nitro + 6 Kimi + 1 MiniMax + 5 Antigravity frontier');
   for (const model of ANTIGRAVITY_FRONTIER) assert.ok(config.modelIds.includes(model), `${model} is exposed on the new Antigravity account`);
   assert.ok(config.modelIds.includes('auto') && config.fallbackOnQuota === false, 'strict availability is enforced for explicit models; auto uses tiered fallback');
   assert.ok(config.modelIds.includes('glm-5.4') && config.modelIds.includes('glm-5.3-flash'), 'Z.ai Coding Plan GLM 5.4 family is configured');
@@ -67,7 +67,10 @@ test('the live deployment enables the probed Antigravity frontier and matches it
     assert.ok(!config.orbs.models.includes(risky), `expensive or cash-burn model ${risky} must not ride $0.05 flat orbs`);
   }
   for (const model of ['k3', 'k3-256k', 'k3.1-pro', 'k3.1-pro-highspeed', 'kimi-for-coding', 'kimi-for-coding-highspeed']) assert.ok(config.modelIds.includes(model));
+  assert.ok(config.modelIds.includes('minimax-m4') && config.thinkingConsumingModelIds.includes('minimax-m4'), 'MiniMax M4 is configured as a thinking-consuming model');
+  assert.equal(config.autoTierOrder[1], 'minimax-m4', 'MiniMax M4 sits directly behind Kimi in the frontier order');
   assert.equal(config.kimiKey, undefined, 'the provider credential must not be stored in public configuration');
+  assert.equal(config.minimaxKey, undefined, 'the MiniMax credential must not be stored in public configuration');
   assert.equal(config.ceilingAtomic, MAX_AUTHORIZED_ATOMIC);
   assert.equal(config.upstreamUrl, 'http://127.0.0.1:8317/v1/chat/completions');
   assert.equal(config.paymentMode, 'exact-after-answer');

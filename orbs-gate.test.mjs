@@ -293,7 +293,7 @@ test('mount refuses a missing bearer or a plain-http remote orbd', () => {
 test('the deployed postpriced app mounts orbs only when configured; healthz unchanged otherwise', async t => {
   const config = JSON.parse(readFileSync(new URL('./deployment-direct.json', import.meta.url), 'utf8'));
   const facilitator = { getSupported: async () => ({ kinds: [{ x402Version: 2, scheme: 'exact', network: 'eip155:8453' }] }), verify: async () => { throw Error('unexpected'); }, settle: async () => { throw Error('unexpected'); } };
-  const base = { paymentMode: 'exact-after-answer', network: 'eip155:8453', sellerAddress: config.sellerAddress, endpoint: config.endpoint, modelIds: config.modelIds, upstreamKey: 'unfunded-fixture-key', kimiKey: 'kimi-fixture-key-0123456789', abliteratedKey: 'ak_fixture-key-0123456789', dbPath: ':memory:', facilitator };
+  const base = { paymentMode: 'exact-after-answer', network: 'eip155:8453', sellerAddress: config.sellerAddress, endpoint: config.endpoint, modelIds: config.modelIds, upstreamKey: 'unfunded-fixture-key', kimiKey: 'kimi-fixture-key-0123456789', minimaxKey: 'fixture-minimax-plan-key', abliteratedKey: 'ak_fixture-key-0123456789', dbPath: ':memory:', facilitator };
   const off = await createApp(base);
   assert.equal(off.orbs, null);
   const on = await createApp({ ...base, orbs: { orbdUrl: 'http://127.0.0.1:9', ownerBearer: OWNER, config: config.orbs } });
@@ -313,7 +313,7 @@ test('the deployed postpriced app mounts orbs only when configured; healthz unch
 test('deployed app: orbs off answers 404; orbs on answers an unsigned POST with a 402 and ZERO orbd calls', async t => {
   const config = JSON.parse(readFileSync(new URL('./deployment-direct.json', import.meta.url), 'utf8'));
   const facilitator = { getSupported: async () => ({ kinds: [{ x402Version: 2, scheme: 'exact', network: 'eip155:8453' }] }), verify: async () => { throw Error('unexpected'); }, settle: async () => { throw Error('unexpected'); } };
-  const base = { paymentMode: 'exact-after-answer', network: 'eip155:8453', sellerAddress: config.sellerAddress, endpoint: config.endpoint, modelIds: config.modelIds, upstreamKey: 'unfunded-fixture-key', kimiKey: 'kimi-fixture-key-0123456789', abliteratedKey: 'ak_fixture-key-0123456789', dbPath: ':memory:', facilitator };
+  const base = { paymentMode: 'exact-after-answer', network: 'eip155:8453', sellerAddress: config.sellerAddress, endpoint: config.endpoint, modelIds: config.modelIds, upstreamKey: 'unfunded-fixture-key', kimiKey: 'kimi-fixture-key-0123456789', minimaxKey: 'fixture-minimax-plan-key', abliteratedKey: 'ak_fixture-key-0123456789', dbPath: ':memory:', facilitator };
   const gatewayCalls = [];
   const fac = express();
   fac.use((req, _res, next) => { gatewayCalls.push(req.path); next(); });
