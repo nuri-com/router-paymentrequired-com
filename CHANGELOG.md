@@ -1,3 +1,12 @@
+## 2026-12-05 — Router serves open models and AllModels only: Antigravity frontier re-retired — eminmahrt
+
+- **Policy (Emin):** `router.paymentrequired.com` exposes open models plus the AllModels.io catalog. Closed subscription models are neither routed nor resold. The Antigravity OAuth stays private in CLIProxyAPI on the server (the account enabled earlier today; token file refreshed 06:30 UTC, ten Gemini/Claude IDs listed by CPA) and is reachable only inside that container network.
+- **Catalog:** `gemini-4-neon-xhigh`, `gemini-4-hydrogen-xhigh`, `gemini-4-carbon-high`, `claude-opus-5-5-high` and `claude-sonnet-5-5-high` are gone from `modelIds` (44 entries: `auto` plus 43 model IDs), from `MODEL_TARIFFS` and from `MODEL_CONTEXT` (dead configuration otherwise). None of them sat in `autoTierOrder`, `expertModelIds`, `orbs` or `thinkingConsumingModelIds`.
+- **Behaviour for old clients:** unchanged and back to the state before 4380a07. Legacy internal Neon requests execute on `kimi-k3.1-pro` (`X-Router-Model` names it); the other four IDs answer `429 Model retired: Antigravity upstream removed`.
+- **Tests:** `deployment.test.mjs` asserts 44 entries and that no Antigravity ID, old or frontier, appears in any catalog set; suite 352/352.
+- **Not touched:** the `antigravity` label of the internal quota fallback bucket (`bucketForModel` default) is an endpoint contract and keeps its name.
+- **Deploy:** pending Emin's OK. The running container still reports revision `43f70e8`.
+
 ## 2026-12-05 — No router rate limits; internal endpoint fails over on an exhausted subscription — eminmahrt
 
 - **What happened:** a turn on `gemini-4-neon-xhigh` ended with `429 Resource has been exhausted (e.g. check quota)` (`RESOURCE_EXHAUSTED`). That is Google Antigravity's quota message; the router only passed it through. The production DB shows no unpaid quote in the six hours before, so no router-side limiter was involved. The router was still the weak point for a second reason: `fallbackOnQuota` is `false`, so one exhausted model ended the turn while other providers were healthy.

@@ -239,6 +239,15 @@ ceiling. Re-enabling is one line per ID in `modelIds` (plus the expert slot and 
 change is involved, and old invoices stay readable because the tariff fallback is
 model-independent.
 
+**Antigravity frontier IDs are retired again (2026-12-05).** The paid catalog is open
+models plus the AllModels.io catalog; closed subscription models are neither routed nor
+resold. `gemini-4-neon-xhigh`, `gemini-4-hydrogen-xhigh`, `gemini-4-carbon-high`,
+`claude-opus-5-5-high` and `claude-sonnet-5-5-high` are gone from `modelIds`,
+`MODEL_TARIFFS` and `MODEL_CONTEXT`, and `deployment.test.mjs` asserts that no
+Antigravity ID, old or frontier, reappears in any catalog set. The Antigravity OAuth
+itself stays private in CLIProxyAPI on the server, reachable only inside that container
+network. Re-enabling is one line per ID in `modelIds` (plus tariff and context rows).
+
 ### Kimi Coding
 
 The configured IDs `k3.1-pro`, `k3.1-pro-highspeed`, `kimi-for-coding`, and `kimi-for-coding-highspeed` use Kimi Coding's native OpenAI-compatible endpoint directly. Inject the existing coding-subscription API key as `KIMI_API_KEY` through the server's secret configuration; never commit it. Startup refuses these IDs without a valid key. No OAuth session or refresh token needs to be copied to the server, and the loopback CPA configuration is unchanged.

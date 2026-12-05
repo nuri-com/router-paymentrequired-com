@@ -18,22 +18,22 @@ test('allmodels floor/nitro variants inherit the base tariff; ultrafast routes a
   }
 });
 
+// Router catalog policy (2026-12-05): open models plus the AllModels.io catalog.
+// Closed subscription models are not routed. The Antigravity OAuth stays private in
+// CLIProxyAPI on the server; the frontier IDs below were enabled and re-retired the
+// same day, after each had answered a live HTTP 200.
 const ANTIGRAVITY_MODELS = [
   'gpt-oss-120b-medium',
   'gemini-3-flash', 'gemini-3.1-flash-image', 'gemini-3.1-flash-lite',
   'gemini-3.5-flash-lite', 'gemini-3.8-flash-high', 'gemini-3.8-flash-tiered',
-];
-// Re-enabled 2026-12-05 on the new Antigravity account, all probed HTTP 200.
-const ANTIGRAVITY_FRONTIER = [
   'gemini-4-neon-xhigh', 'gemini-4-hydrogen-xhigh', 'gemini-4-carbon-high',
   'claude-opus-5-5-high', 'claude-sonnet-5-5-high',
 ];
 
-test('the live deployment enables the probed Antigravity frontier and matches its billing ceiling', () => {
+test('the live deployment serves open models and AllModels only and matches its billing ceiling', () => {
   const config = JSON.parse(readFileSync(new URL('./deployment-direct.json', import.meta.url), 'utf8'));
   assert.deepEqual(normalizeModelIds(config.modelIds), config.modelIds);
-  assert.equal(config.modelIds.length, 48, 'auto + 10 Z.ai + 26 allmodels/open-weights incl. floor/nitro + 6 Kimi + 5 Antigravity frontier');
-  for (const model of ANTIGRAVITY_FRONTIER) assert.ok(config.modelIds.includes(model), `${model} is exposed on the new Antigravity account`);
+  assert.equal(config.modelIds.length, 43, 'auto + 10 Z.ai + 26 allmodels/open-weights incl. floor/nitro + 6 Kimi');
   assert.ok(config.modelIds.includes('auto') && config.fallbackOnQuota === false, 'strict availability is enforced for explicit models; auto uses tiered fallback');
   assert.ok(config.modelIds.includes('glm-5.4') && config.modelIds.includes('glm-5.3-flash'), 'Z.ai Coding Plan GLM 5.4 family is configured');
   assert.equal(config.autoTierOrder[0], 'k3.1-pro');
