@@ -13,7 +13,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
 import { once } from 'node:events';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { ExactEvmScheme as ExactEvmClient } from '@x402/evm/exact/client';
 import { decodePaymentRequiredHeader, encodePaymentSignatureHeader } from '@x402/core/http';
@@ -81,7 +81,7 @@ async function harness(t, options = {}) {
   };
   const issuer = options.issuer ?? createStubIssuer({ seed: 'l402-unit', withCheckInvoice: options.withCheckInvoice, failOnCreate: options.failOnCreate });
   const l402 = options.disabled ? undefined : { issuer, priceProvider: options.priceProvider ?? pocPriceProvider, minSats: options.minSats, issuerTimeoutMs: options.issuerTimeoutMs };
-  const core = await createApp({ paymentMode: 'exact-after-answer', network: NETWORK_BASE, sellerAddress: seller, endpoint: ENDPOINT, upstreamKey: 'unit-fixture-key', upstreamUrl: `${upstreamHost.url}/v1/chat/completions`, dbPath: ':memory:', modelIds: MODEL_IDS, facilitator, l402 });
+  const core = await createApp({ paymentMode: 'exact-after-answer', network: NETWORK_BASE, sellerAddress: seller, endpoint: ENDPOINT, upstreamKey: 'unit-fixture-key', upstreamUrl: `${upstreamHost.url}/v1/chat/completions`, dbPath: ':memory:', modelIds: options.modelIds ?? MODEL_IDS, autoTierOrder: options.autoTierOrder, facilitator, l402 });
   const gate = await listen(core.app);
   t.after(async () => {
     await new Promise(r => gate.server.close(r));
@@ -599,6 +599,33 @@ test('concurrent unsigned generations are not capped for either rail', async t =
   assert.equal(h.state.maxInflight, 3);
   assert.equal(h.count('l402_invoices', 'quoted'), 3);
   assert.deepEqual(h.counters, { verify: 0, settle: 0, inference: 3 });
+});
+
+test('smart auto pins L402 invoices before health checks and recovers new and legacy hashes without an idempotency key', async t => {
+  for (const legacy of [false, true]) {
+    const h = await harness(t, { modelIds: ['auto', ...MODEL_IDS], autoTierOrder: [...MODEL_IDS] });
+    for (const model of MODEL_IDS) h.core.health.record({ model, status: 'healthy' });
+    const requestBody = { messages, max_tokens: 8 };
+    const sendAuto = (headers = {}) => fetch(`${h.url}/v1/auto/chat/completions`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(requestBody),
+    });
+    const unpaid = await sendAuto();
+    assert.equal(unpaid.status, 402);
+    const challenge = parseL402Challenge(unpaid.headers.get('WWW-Authenticate'));
+    assert.ok(challenge);
+    if (legacy) {
+      const legacyHash = createHash('sha256').update(JSON.stringify({ ...requestBody, model: MODEL_IDS[0] })).digest('hex');
+      h.core.db.prepare('UPDATE postpriced_invoices SET request_hash=?').run(legacyHash);
+      h.core.db.prepare('UPDATE l402_invoices SET request_hash=?').run(legacyHash);
+    }
+    for (const model of MODEL_IDS) h.core.health.record({ model, status: 'quota_cooldown', severity: 'warn', resets_in_seconds: 3600 });
+    const { preimage } = h.payL402(challenge);
+    const paid = await sendAuto({ Authorization: authorization(challenge, preimage) });
+    assert.equal(paid.status, 200, legacy ? 'legacy L402 recovery' : 'new L402 recovery');
+    assert.equal((await paid.json()).choices[0].message.content, ANSWER);
+    assert.equal(h.counters.inference, 1, 'the paid retry does not regenerate even with every candidate down');
+    assert.equal(h.count('l402_invoices', 'completed'), 1);
+  }
 });
 
 test('MCP: the unpaid chat tool returns the L402 challenge next to x402 and pays through _meta["l402/authorization"]', async t => {

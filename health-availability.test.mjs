@@ -484,6 +484,24 @@ test('auto virtual tier and fallbackOnQuota downgrade to highest healthy model o
   assert.equal(strict.headers.get('x-router-model'), 'minimax-m4');
 });
 
+test('quota omits active auto and auto returns 503 when every candidate is unavailable', async t => {
+  const h = await harness(t, {
+    modelIds: ['auto', 'minimax-m4', 'glm-5.4'],
+    autoTierOrder: ['minimax-m4', 'glm-5.4'],
+    minimaxKey: MINIMAX_KEY,
+    openrouterFreeModelIds: [],
+  });
+  await h.probe();
+  for (const model of ['minimax-m4', 'glm-5.4']) h.core.health.record({ model, status: 'quota_cooldown', severity: 'warn', resets_in_seconds: 3600 });
+  const quota = await (await fetch(h.url + '/v1/internal/quota', { headers: h.headers })).json();
+  assert.equal(quota.auto, undefined, 'no concrete model is presented as active without a servable candidate');
+  const response = await fetch(h.url + '/v1/internal/chat/completions', {
+    method: 'POST', headers: h.headers,
+    body: JSON.stringify({ model: 'auto', messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(response.status, 503);
+});
+
 test('full catalog discovery is opt-in, read-only and separate from healthy discovery', async t => {
   const h = await harness(t, {
     modelIds: ['auto', PAID, 'minimax-m4'],

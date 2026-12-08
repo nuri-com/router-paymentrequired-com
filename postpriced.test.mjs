@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 import express from 'express';
 import { once } from 'node:events';
 import { request as httpRequest } from 'node:http';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { ExactEvmScheme as ExactEvmClient } from '@x402/evm/exact/client';
 import { decodePaymentRequiredHeader, encodePaymentSignatureHeader } from '@x402/core/http';
@@ -311,6 +311,42 @@ test('smart auto falls back from MiniMax and preserves paid recovery', async t =
   assert.equal(replay.status, 200);
   assert.equal(replay.headers.get('X-Charged-USDC'), '0');
   assert.deepEqual(h.counters, { verify: 1, settle: 1, inference: 1 }, 'settlement and replay never regenerate or reroute the answer');
+  assert.equal(h.state.minimaxCalls.length, 1);
+});
+
+test('legacy smart-auto fallback invoices retain their original candidate hash for unsigned and paid recovery', async t => {
+  const h = await harness(t, {
+    modelIds: ['auto', 'minimax-m4', MODEL_IDS[0]],
+    autoTierOrder: ['minimax-m4', MODEL_IDS[0]],
+    thinkingConsumingModelIds: ['minimax-m4'],
+    minimaxKey: 'fixture-minimax-plan-key',
+  });
+  h.core.health.record({ model: 'minimax-m4', status: 'healthy' });
+  h.core.health.record({ model: MODEL_IDS[0], status: 'healthy' });
+  h.state.minimaxStatus = 429;
+  const key = randomUUID();
+  const requestBody = { messages, max_tokens: 8 };
+  const sendAuto = (headers = {}) => fetch(`${h.url}/v1/auto/chat/completions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key, ...headers },
+    body: JSON.stringify(requestBody),
+  });
+  const unpaid = await sendAuto();
+  assert.equal(unpaid.status, 402);
+  const encoded = unpaid.headers.get('PAYMENT-REQUIRED');
+  const quote = decodePaymentRequiredHeader(encoded);
+  assert.equal(quote.model, MODEL_IDS[0]);
+  const legacyHash = createHash('sha256').update(JSON.stringify({ ...requestBody, model: 'minimax-m4' })).digest('hex');
+  h.core.db.prepare('UPDATE postpriced_invoices SET request_hash=?').run(legacyHash);
+
+  const recoveredQuote = await sendAuto();
+  assert.equal(recoveredQuote.status, 402);
+  assert.equal(recoveredQuote.headers.get('PAYMENT-REQUIRED'), encoded, 'unsigned recovery reuses the legacy invoice');
+  assert.equal(h.counters.inference, 1, 'unsigned recovery never generates another answer');
+  const paid = await sendAuto(header(await h.sign(quote)));
+  assert.equal(paid.status, 200);
+  assert.equal((await paid.json()).choices[0].message.content, ANSWER);
+  assert.deepEqual(h.counters, { verify: 1, settle: 1, inference: 1 });
   assert.equal(h.state.minimaxCalls.length, 1);
 });
 

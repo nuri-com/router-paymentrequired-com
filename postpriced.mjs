@@ -37,7 +37,7 @@ import { mountPublicModelTests } from './public-model-tests.mjs';
 import { ABL_MODEL, mountAbliterated } from './abliterated.mjs';
 import { createExpert } from './expert.mjs';
 import { mountOrbs } from './orbs-gate.mjs';
-import { createL402Rail } from './l402.mjs';
+import { createL402Rail, parseL402Authorization, parseMppAuthorization } from './l402.mjs';
 import { mountPrepaidStreaming } from './prepaid-streaming.mjs';
 import { BLOCKRUN_PREFIX } from './blockrun-upstream.mjs';
 import { isNumesModel, upstreamNumesModelId } from './numes-upstream.mjs';
@@ -400,7 +400,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     }
     return [...healthyFirst, ...unprobedNext, requestedModel];
   };
-  const activeAutoModel = () => resolveCandidates(AUTO_MODEL, { allowFallback: true, respectTariffCap: false })[0] ?? concretePriced[0];
+  const activeAutoModel = () => resolveCandidates(AUTO_MODEL, { allowFallback: true, respectTariffCap: false })[0] ?? null;
   const buildCatalog = ids => ({ object: 'list', pricing: { ...TARIFF }, tariffs: modelTariffMap(ids), data: ids.map(id => {
     const effective = id === AUTO_MODEL ? activeAutoModel() : id;
     const contextLength = MODEL_CONTEXT[effective] || 1048576;
@@ -458,6 +458,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   const apiKeys = createApiKeysStore(db);
   const l402 = l402Options ? createL402Rail({ db, ...l402Options, invoiceTtlMs: QUOTE_TTL_MS, endpoint, mcpEndpoint, modelIds: pricedModels, revision }) : null;
   const l402AnswerState = l402 ? db.prepare('SELECT state FROM l402_invoices WHERE answer_token_hash=?') : null;
+  const l402ByToken = l402 ? db.prepare('SELECT answer_token_hash FROM l402_invoices WHERE token_hash=?') : null;
   const byToken = db.prepare('SELECT * FROM postpriced_invoices WHERE token_hash=?');
   const byKey = db.prepare('SELECT * FROM postpriced_invoices WHERE key_hash=? AND request_hash=?');
   const byNonce = db.prepare('SELECT * FROM postpriced_nonces WHERE nonce=?');
@@ -1151,6 +1152,14 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     // Paid retry recovery on /v1/auto/chat/completions must preserve the originally
     // invoiced model even if live availability shifted between challenge and settle.
     let pinnedInvoice = null;
+    let pinnedBody = null;
+    const bodyForInvoice = row => {
+      for (const model of new Set([AUTO_MODEL, row.model, ...pricedModels])) {
+        const candidate = { ...cleanBody, model };
+        if (hash(JSON.stringify(candidate)) === row.request_hash) return candidate;
+      }
+      return { ...cleanBody, model: row.model };
+    };
     const paymentHeader = req.get('PAYMENT-SIGNATURE');
     if (paymentHeader) {
       try {
@@ -1160,23 +1169,29 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
         if (INVOICE_TOKEN.test(invToken ?? '')) pinnedInvoice = byToken.get(hash(invToken)) ?? null;
       } catch { /* let settlePaid handle invalid payment */ }
     }
+    if (!pinnedInvoice && l402ByToken) {
+      const authorization = req.get('Authorization') || '';
+      const lightning = parseL402Authorization(authorization) ?? parseMppAuthorization(authorization);
+      if (lightning?.token) {
+        const twin = l402ByToken.get(hash(lightning.token));
+        if (twin) pinnedInvoice = byToken.get(twin.answer_token_hash) ?? null;
+      }
+    }
     if (!pinnedInvoice) {
       const idempotencyKey = req.get('Idempotency-Key');
       if (idempotencyKey && IDEMPOTENCY_KEY.test(idempotencyKey)) {
         const rows = db.prepare('SELECT model, request_hash FROM postpriced_invoices WHERE key_hash=?').all(hash(idempotencyKey));
         for (const row of rows) {
-          const legacyHash = hash(JSON.stringify({ ...cleanBody, model: row.model }));
-          const autoHash = hash(JSON.stringify({ ...cleanBody, model: AUTO_MODEL }));
-          if (row.request_hash === legacyHash || row.request_hash === autoHash) { pinnedInvoice = row; break; }
+          const candidate = bodyForInvoice(row);
+          if (hash(JSON.stringify(candidate)) === row.request_hash) { pinnedInvoice = row; pinnedBody = candidate; break; }
         }
       }
     }
     if (pinnedInvoice) {
-      const autoBody = { ...cleanBody, model: AUTO_MODEL };
       req.autoSmart = { decision, candidates: [pinnedInvoice.model] };
-      // New invoices hash the stable virtual ID. Older invoices hashed the first
-      // concrete candidate and remain recoverable under their original contract.
-      req.body = pinnedInvoice.request_hash === hash(JSON.stringify(autoBody)) ? autoBody : { ...cleanBody, model: pinnedInvoice.model };
+      // Recover the exact original body hash: new invoices use virtual auto;
+      // legacy invoices may name a candidate that later failed over.
+      req.body = pinnedBody ?? bodyForInvoice(pinnedInvoice);
       return next();
     }
     if (!candidates.length) return res.status(503).json({ error: 'No healthy upstream model available' });
