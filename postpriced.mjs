@@ -546,6 +546,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
             const candidate = candidates[i];
             const route = routeForModel(candidate);
             const targetModel = route.model ?? candidate;
+            servedModel = targetModel;
             previousSeq = health.get(targetModel)?.probe_seq;
             if (route.blockrun) {
               const result = await blockrunClient.complete(withAnswerableBody({ ...body, model: targetModel, stream: false }));
@@ -557,7 +558,15 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
             if (route.numes) await numesClient.ensureBtcPrice?.();
             const shaped = withAnswerableBody({ ...body, model: targetModel, stream: false });
             const outgoing = route.upstreamModel ? { ...shaped, model: route.upstreamModel } : shaped;
-            const response = await fetch(route.upstreamUrl, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${route.upstreamKey}` }, body: JSON.stringify(outgoing), redirect: 'error', signal: AbortSignal.timeout((targetModel || '').startsWith('devin-') ? 900000 : 600000) });
+            let response;
+            try {
+              response = await fetch(route.upstreamUrl, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${route.upstreamKey}` }, body: JSON.stringify(outgoing), redirect: 'error', signal: AbortSignal.timeout((targetModel || '').startsWith('devin-') ? 900000 : 600000) });
+            } catch (error) {
+              noteUpstream(targetModel, 502, '');
+              notedFailure = true;
+              if (i + 1 < candidates.length) continue;
+              throw error;
+            }
             if (!response.ok) {
               const errText = await response.text().catch(() => '');
               noteUpstream(targetModel, response.status, errText);
@@ -565,8 +574,14 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
               if (RETRYABLE_UPSTREAM_STATUSES.has(response.status) && i + 1 < candidates.length) continue;
               throw new Error('Upstream rejected');
             }
-            completion = JSON.parse(await response.text());
-            servedModel = targetModel;
+            try {
+              completion = JSON.parse(await response.text());
+            } catch (error) {
+              noteUpstream(targetModel, 502, '');
+              notedFailure = true;
+              if (i + 1 < candidates.length) continue;
+              throw error;
+            }
             break;
           }
         }
