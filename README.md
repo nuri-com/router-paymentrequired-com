@@ -76,6 +76,8 @@ Tools exposed on `/mcp` (and `/mcp/`): `list_models` (free), `quote` (free), `ch
 
 ## Current models & pricing (`GET /v1/models`, tariff `beta-3`)
 
+See [Provider map and runtime behavior](docs/PROVIDERS.md) for every configured upstream, wrapper, and payment path.
+
 Every catalog entry carries `upstream_billing`: `subscription` for models served from a flat-rate plan (Z.ai Coding Plan, Kimi Coding, MiniMax M Plan) and `tokens` for models the operator pays per token upstream (the AllModels catalog, including `kimi-k3.1-pro`). The website's status table shows the same label for each model.
 
 | Tier / Upstream | Models | Context | Price (USDC: in / out per 1M + req fee) |
