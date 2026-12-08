@@ -51,7 +51,7 @@ async function listen(app) {
 // facilitator and a loopback upstream. Nothing here reaches a chain or a wallet.
 async function harness(t, opts = {}) {
   const counters = { verify: 0, settle: 0, inference: 0 };
-  const state = { upstreamStatus: 200, upstreamBody: undefined, usage: BASE_USAGE, gate: null, inflight: 0, maxInflight: 0, lastUpstreamBody: null, minimaxCalls: [], minimaxStatus: 200, minimaxError: null };
+  const state = { upstreamStatus: 200, upstreamBody: undefined, usage: BASE_USAGE, gate: null, inflight: 0, maxInflight: 0, lastUpstreamBody: null, minimaxCalls: [], minimaxStatus: 200, minimaxError: null, minimaxBody: undefined };
   const seen = { verify: [], settle: [] };
   const payer = privateKeyToAccount(generatePrivateKey()); // fixture payer, unfunded
   const seller = privateKeyToAccount(generatePrivateKey()).address; // fixture seller
@@ -80,7 +80,7 @@ async function harness(t, opts = {}) {
       state.minimaxCalls.push(request);
       if (state.minimaxError) throw state.minimaxError;
       return Response.json(state.minimaxStatus === 200
-        ? { ...FIXTURE_BODY, model: request.model, usage: state.usage }
+        ? (state.minimaxBody !== undefined ? state.minimaxBody : { ...FIXTURE_BODY, model: request.model, usage: state.usage })
         : { error: { code: 429, message: 'fixture MiniMax quota exhausted' } }, { status: state.minimaxStatus });
     });
   }
@@ -334,6 +334,26 @@ test('smart auto transport failures mark the concrete model down and try the nex
   assert.ok(h.core.health.servable(['minimax-m4']).length === 0);
   assert.equal(h.core.health.get(MODEL_IDS[0]).severity, 'ok');
   assert.equal(h.counters.inference, 1);
+});
+
+test('smart auto tries the next candidate when the first HTTP 200 body is not a valid answer', async t => {
+  const h = await harness(t, {
+    modelIds: ['auto', 'minimax-m4', MODEL_IDS[0]],
+    autoTierOrder: ['minimax-m4', MODEL_IDS[0]],
+    thinkingConsumingModelIds: ['minimax-m4'],
+    minimaxKey: 'fixture-minimax-plan-key',
+  });
+  h.core.health.record({ model: 'minimax-m4', status: 'healthy' });
+  h.core.health.record({ model: MODEL_IDS[0], status: 'healthy' });
+  h.state.minimaxBody = {};
+  const response = await fetch(`${h.url}/v1/auto/chat/completions`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ messages, max_tokens: 8 }),
+  });
+  assert.equal(response.status, 402);
+  assert.equal(h.core.health.get('minimax-m4').severity, 'down');
+  assert.equal(h.core.health.get(MODEL_IDS[0]).severity, 'ok');
+  assert.equal(h.core.health.get('auto'), null);
+  assert.equal(h.counters.inference, 1, 'the valid fallback generated the withheld answer');
 });
 
 test('smart auto marks an invalid fallback completion against the fallback model after an earlier failure', async t => {

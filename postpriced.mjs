@@ -502,6 +502,16 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     return lightning ? { ...result, headers: { ...result.headers, 'WWW-Authenticate': lightning.header }, body: { ...result.body, l402: lightning.body } } : result;
   };
 
+  const validCompletion = completion => {
+    const message = completion?.choices?.[0]?.message;
+    const hasContent = typeof message?.content === 'string' && message.content.length > 0;
+    const hasToolCalls = Array.isArray(message?.tool_calls) && message.tool_calls.some(call =>
+      call?.type === 'function' && typeof call.function?.name === 'string' && call.function.name.length > 0
+      && (typeof call.function?.arguments === 'string'
+        || (call.function?.arguments && typeof call.function.arguments === 'object' && !Array.isArray(call.function.arguments))));
+    return !completion?.error && completion?.choices?.length === 1 && (hasContent || hasToolCalls);
+  };
+
   // Unpaid: generate the real answer, meter the ACTUAL reported usage, persist it
   // durably and hand back an exact invoice. The answer itself is never returned.
   async function prepareUnpaid(body, requestHash, base, keyHash, generate, allowGeneration, autoCandidates) {
@@ -583,16 +593,16 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
               if (i + 1 < candidates.length) continue;
               throw error;
             }
+            if (!validCompletion(completion)) {
+              noteUpstream(targetModel, 502, '');
+              notedFailure = true;
+              if (i + 1 < candidates.length) continue;
+              throw new Error('No valid upstream answer');
+            }
             break;
           }
         }
-        const message = completion.choices?.[0]?.message;
-        const hasContent = typeof message?.content === 'string' && message.content.length > 0;
-        const hasToolCalls = Array.isArray(message?.tool_calls) && message.tool_calls.some(call =>
-          call?.type === 'function' && typeof call.function?.name === 'string' && call.function.name.length > 0
-          && (typeof call.function?.arguments === 'string'
-            || (call.function?.arguments && typeof call.function.arguments === 'object' && !Array.isArray(call.function.arguments))));
-        if (completion.error || completion.choices?.length !== 1 || (!hasContent && !hasToolCalls)) throw new Error('No valid upstream answer');
+        if (!validCompletion(completion)) throw new Error('No valid upstream answer');
       } catch {
         if (!notedFailure) noteUpstream(servedModel, 502, '');
         return failure(502, 'Upstream failed or returned an incomplete answer; nothing was charged', requestId);
