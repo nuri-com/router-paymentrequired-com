@@ -484,6 +484,22 @@ test('auto virtual tier and fallbackOnQuota downgrade to highest healthy model o
   assert.equal(strict.headers.get('x-router-model'), 'minimax-m4');
 });
 
+test('full catalog discovery is opt-in, read-only and separate from healthy discovery', async t => {
+  const h = await harness(t, {
+    modelIds: ['auto', PAID, 'minimax-m4'],
+    autoTierOrder: ['minimax-m4', PAID],
+    minimaxKey: MINIMAX_KEY,
+  });
+  const full = async () => (await (await fetch(h.url + '/v1/models?all=1')).json()).data.map(model => model.id);
+  assert.deepEqual(await h.catalog(), [], 'ordinary discovery stays fail-closed before health evidence');
+  assert.deepEqual(await full(), ['auto', PAID, 'minimax-m4'], 'Pi can retrieve every configured ID including virtual auto');
+  assert.equal(h.state.paidCalls.length, 0, 'full discovery performs no CPA inference');
+  assert.equal(h.state.minimaxCalls.length, 0, 'full discovery performs no MiniMax inference');
+  await h.probe();
+  assert.deepEqual(await h.catalog(), ['auto', PAID, 'minimax-m4', FREE]);
+  assert.deepEqual(await full(), ['auto', PAID, 'minimax-m4'], 'the full view remains configured, not a health claim');
+});
+
 test('MiniMax M4 routes paid, internal, health and public tests through the M Plan key under its upstream model ID', async t => {
   const h = await harness(t, { modelIds: [PAID, 'minimax-m4'], minimaxKey: MINIMAX_KEY, thinkingConsumingModelIds: ['minimax-m4'] });
   assert.deepEqual(await h.catalog(), [], 'fail-closed before any probe');

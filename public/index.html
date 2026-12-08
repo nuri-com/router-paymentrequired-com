@@ -100,6 +100,7 @@
           </li>
           <li><h3>Choose a model and inspect its price</h3><p>Call <code>list_models</code>, then <code>quote</code> with an exact model ID. Both are free. A quote is a <strong>non-payable estimate</strong>; it does not generate an answer.</p>
             <div class="copy-area"><p class="label">Or discover over HTTP — free, no wallet</p><pre tabindex="0" id="models-command"><code>curl -sS https://router.paymentrequired.com/v1/models</code></pre><button type="button" data-copy="models-command" hidden>Copy discovery command</button><p class="copy-status" role="status"></p></div>
+            <p class="note">Default discovery lists healthy models. Pi can refresh every configured ID, including auto and temporarily unavailable models, with the included provider extension and <code>GET /v1/models?all=1</code>. Catalog reads never run inference or create payments.</p>
           </li>
           <li id="unsigned-example"><h3>Prepare an answer, then review the invoice</h3><p>An unsigned chat request <strong>consumes provider compute</strong> to prepare and meter an answer. It does not charge the buyer or release the answer. Expect HTTP <code>402</code> with an exact invoice in <code>PAYMENT-REQUIRED</code>.</p>
             <details><summary>Unsigned HTTP example — run only when ready</summary><p>Select a model above, or replace the placeholder with an ID from the current catalog. This Bash/zsh example needs Node.js to create a private UUID. Keep the same key and body for the paid retry and recovery.</p>

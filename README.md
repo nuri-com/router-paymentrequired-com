@@ -44,7 +44,7 @@ export OPENAI_API_KEY="<credit_key>"
 - Check remaining balance anytime: `GET https://router.nuri.com/v1/credits` with `Authorization: Bearer <credit_key>`.
 - **Thinking levels work identically to OpenRouter / OpenAI / Anthropic:** defaults to `reasoning_effort: "max"` and full context (`1M` on frontier models, `65536` max output tokens) unless you pass `reasoning_effort`, OpenRouter `reasoning: {"effort":"..."}`, or Anthropic `thinking: {"type":"enabled","budget_tokens":...}`.
 - **Friend/coworker API keys (`nuri_sk_*`):** bearer keys created via `router-auth key add <name>` (or `/v1/internal/keys`) bypass 402 on `/v1/chat/completions` (JSON + realtime SSE), `/v1/auto/chat/completions`, and `/mcp`, track per-key request/token usage, and fail closed (`401`) on invalid/revoked keys.
-- **Strict availability & smart auto-routing:** explicit models on the public paid and API-key paths enforce strict availability (`fallbackOnQuota: false`) — cooled-down or unreachable models are hidden from `/v1/models`, return `429`/`503` with `reset_at` instead of silently downgrading, and auto-reappear within 60s once `reset_at` passes. The internal bearer endpoint `/v1/internal/chat/completions` fails over by default to the next healthy model when the requested one is exhausted (the answer carries `X-Router-Model`); send `X-No-Fallback: 1` for the strict per-model answer. Use **`POST /v1/auto/chat/completions`** (or `"model": "auto"`) for deterministic task-based tier routing (`fast` / `balanced` / `frontier`) across healthy models (`X-Router-Model`, `X-Router-Auto-Tier`, `X-Router-Auto-Reason`).
+- **Strict availability & smart auto-routing:** explicit models on the public paid and API-key paths enforce strict availability (`fallbackOnQuota: false`) — cooled-down or unreachable models are hidden from `/v1/models`, return `429`/`503` with `reset_at` instead of silently downgrading, and auto-reappear within 60s once `reset_at` passes. The internal bearer endpoint `/v1/internal/chat/completions` fails over by default to the next healthy model when the requested one is exhausted (the answer carries `X-Router-Model`); send `X-No-Fallback: 1` for the strict per-model answer. Use **`POST /v1/auto/chat/completions`** (or `"model": "auto"`) for deterministic task-based tier routing (`fast` / `balanced` / `frontier`) across healthy models (`X-Router-Model`, `X-Router-Auto-Tier`, `X-Router-Auto-Reason`). Healthy `minimax-m4` is always first; the remaining candidates follow `autoTierOrder`.
 - **No rate limits on the request path:** the router imposes no outstanding-quote, concurrency or per-payer cap on chat generation — an upstream's own quota (`429` with the provider's message) is passed through, never a router throttle.
 
 ## Quickstart 2 — Connect MCP or dispatch a job (pay per call, no credit needed)
@@ -127,6 +127,8 @@ curl -fsS https://router.paymentrequired.com/v1/models
 
 Use an exact `data[].id` from that response. Availability changes with upstream health; a configured model is not necessarily available. Read each model's `payment.pricing`, not a historical model count or a guessed provider name.
 
+For Pi and other clients that need every configured ID, including temporarily unavailable models and virtual `auto`, use `GET /v1/models?all=1`. This read-only view does not change the healthy-only default or MCP `list_models`. The included [Pi provider extension](clients/README.md#pi-live-model-discovery) refreshes this full catalog when Pi starts or its model picker opens.
+
 ### Connect Codex
 
 ```sh
@@ -183,7 +185,7 @@ Expected: HTTP `402`, not an answer. Do not paste a real invoice token, payment,
 
 | Endpoint | Purpose |
 | --- | --- |
-| `GET /v1/models` | Health-filtered model IDs, per-model prices, payment metadata |
+| `GET /v1/models` | Health-filtered model IDs, per-model prices, payment metadata; add `?all=1` for every configured ID |
 | `GET /healthz` | Process/build metadata and `orbs_healthy` reachability; not a guarantee every provider is available |
 | `GET /v1/model-tests` | All configured paid and token-only models, prices where published, sanitized status and reset timestamps |
 | `POST /v1/model-tests` | Fixed mini-test; send only `{"model":"MODEL_ID"}`. Free for visitors; consumes operator provider credits |
@@ -251,7 +253,7 @@ The same provider route serves paid chat, internal token access (including SSE),
 
 ### MiniMax M4 (M Plan)
 
-`minimax-m4` is MiniMax's `MiniMax-M4` (released 2026-12-03, 1M context, text, image and video input) on the operator's MiniMax M Plan through the plan's OpenAI-compatible endpoint `https://api.minimax.io/v1`. Inject the plan's API key (prefix `sk-cp-`) as `MINIMAX_API_KEY` through the server's secret configuration; never commit it. Startup refuses the ID without a valid key. M4 always reasons and cannot switch thinking off: the router sends `reasoning_effort: max` unless the caller sets `low`, `medium`, `high` or `xhigh`, and `low` for probes and the public mini-tests. The route serves paid chat, internal token access (including SSE), health probes and public mini-tests; `minimax-m4` is the second model in the frontier order behind `k3.1-pro`. Prices are the router's published tariff (MiniMax's M4 API price plus 2% margin), not a claim about MiniMax's own pricing. The model consumes the operator's shared plan quota.
+`minimax-m4` is MiniMax's `MiniMax-M4` (released 2026-12-03, 1M context, text, image and video input) on the operator's MiniMax M Plan through the plan's OpenAI-compatible endpoint `https://api.minimax.io/v1`. Inject the plan's API key (prefix `sk-cp-`) as `MINIMAX_API_KEY` through the server's secret configuration; never commit it. Startup refuses the ID without a valid key. M4 always reasons and cannot switch thinking off: the router sends `reasoning_effort: max` unless the caller sets `low`, `medium`, `high` or `xhigh`, and `low` for probes and the public mini-tests. The route serves paid chat, internal token access (including SSE), health probes and public mini-tests; healthy `minimax-m4` is first in every automatic tier and the first fallback, followed by the remaining `autoTierOrder`. Prices are the router's published tariff (MiniMax's M4 API price plus 2% margin), not a claim about MiniMax's own pricing. The model consumes the operator's shared plan quota.
 
 ### Abliterated allmodels models (CPA)
 

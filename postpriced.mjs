@@ -1087,7 +1087,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   mountPublicModelTests(app, { db, models: { ...models, data: models.data.filter(row => !isBlockrun(row.id) && !isNumes(row.id) && row.id !== AUTO_MODEL), tariffs: models.tariffs.filter(row => !isBlockrun(row.model) && !isNumes(row.model) && row.model !== AUTO_MODEL) }, displayModels: { ...models, data: [...models.data.filter(row => !isNumes(row.id) && row.id !== AUTO_MODEL), ...buildFreeCatalog(openrouterFree).data] }, health, routeForModel, adaptiveThinking, answerable, origin: publicUrl.origin });
   app.use(express.json({ limit: '100mb', strict: true }));
   app.get('/healthz', (_req, res) => res.json({ status: 'ok', version: APP_VERSION, built_at: process.env.BUILT_AT || null, built_by: process.env.BUILT_BY || null, revision, network: BASE_NETWORK, mode: POSTPRICED_MODE, streaming: 'prepaid-realtime-sse', rails: ['x402', ...(l402 ? ['l402'] : [])], ...(orbsContract ? { orbs: true, orbs_healthy: orbsContract.healthStatus().healthy } : {}), ...(numesClient ? { numes: { enabled: true, currency: numesClient.currency, models: numesModels.length } } : {}) }));
-  app.get('/v1/models', (_req, res) => res.json(servableModels()));
+  app.get('/v1/models', (req, res) => res.json(req.query.all === '1' ? models : servableModels()));
   app.get(/^\/v1\/models\/(.+)$/, (req, res) => {
     const requested = decodeURIComponent(req.params[0] || '').toLowerCase();
     const found = servableModels().data.find(model => model.id.toLowerCase() === requested);

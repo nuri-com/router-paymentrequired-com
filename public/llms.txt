@@ -3,7 +3,7 @@
 > Registration-free, OpenRouter-compatible LLM router for coding harnesses and AI agents. Pay on the go with Base USDC (x402 v2), Bitcoin Lightning (L402), or MPP — best paired with Agent Wallet (`https://wallet.nuri.com`, MCP `https://wallet.nuri.com/mcp`) — or use owner-issued API keys (`Authorization: Bearer nuri_sk_...`).
 
 Origins: `https://router.nuri.com` (alias: `https://router.paymentrequired.com`)
-Models & live pricing: `GET https://router.nuri.com/v1/models`
+Models & live pricing: `GET https://router.nuri.com/v1/models` · every configured ID: `GET /v1/models?all=1`
 Smart auto-router: `POST https://router.nuri.com/v1/auto/chat/completions`
 MCP: `POST https://router.nuri.com/mcp` (or `/mcp/`) · Expert-only MCP: `POST https://router.nuri.com/mcp/expert`
 
@@ -92,7 +92,7 @@ Pass thinking controls the same way as OpenRouter, OpenAI, or Anthropic — all 
 
 ## 4. Smart auto-router, strict availability & pricing (`beta-3`)
 
-Explicit model requests on `/v1/chat/completions` enforce strict availability (`fallbackOnQuota: false`): cooled-down or broken models are hidden from `/v1/models` and return `429`/`503` with `reset_at` instead of silently downgrading, and auto-reappear within 60s of reset. Use **`POST /v1/auto/chat/completions`** (optional `X-Router-Tier` header or `routing_mode`: `fast` | `balanced` | `frontier`) or `"model": "auto"` to select the best healthy model automatically (`X-Router-Model`, `X-Router-Auto-Tier`, `X-Router-Auto-Reason`).
+Explicit model requests on `/v1/chat/completions` enforce strict availability (`fallbackOnQuota: false`): cooled-down or broken models are hidden from `/v1/models` and return `429`/`503` with `reset_at` instead of silently downgrading, and auto-reappear within 60s of reset. Use **`POST /v1/auto/chat/completions`** (optional `X-Router-Tier` header or `routing_mode`: `fast` | `balanced` | `frontier`) or `"model": "auto"` to select a healthy model automatically (`X-Router-Model`, `X-Router-Auto-Tier`, `X-Router-Auto-Reason`). Healthy `minimax-m4` is always first; later candidates follow `autoTierOrder`.
 
 - **Pro / Coding ($2/M in, $8/M out, $0.002/req):** `glm-5.4`, `k3.1-pro`, `k3.1-pro-highspeed`.
 - **Workhorse ($0.80/M in, $2.50/M out, $0.002/req):** `k3`, `k3-256k`, `kimi-for-coding`, `kimi-for-coding-highspeed`, `glm-5.3`..`glm-5-turbo`.
@@ -103,4 +103,4 @@ Explicit model requests on `/v1/chat/completions` enforce strict availability (`
 
 Keep `Idempotency-Key`, `request_id`, `credit_key`, and invoice URLs private. On `settlement_unknown`, do not pay again — retain the request ID and receipt for reconciliation.
 
-Public discovery endpoints: `GET /v1/models`, `GET /v1/model-tests`, `GET /v1/orbs/limits`, `GET /healthz`, `GET /llms.txt`.
+Public discovery endpoints: `GET /v1/models` (healthy only), `GET /v1/models?all=1` (all configured), `GET /v1/model-tests`, `GET /v1/orbs/limits`, `GET /healthz`, `GET /llms.txt`. Catalog reads never run inference or create payments.

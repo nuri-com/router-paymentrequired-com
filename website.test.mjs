@@ -44,6 +44,12 @@ function documentFixture() {
 }
 const response = body => ({ ok: true, json: async () => body });
 
+test('discovery documentation distinguishes full configuration from health and stays read-only', () => {
+  assert.match(html, /GET \/v1\/models\?all=1/);
+  assert.match(html, /Default discovery lists healthy models/);
+  assert.match(html, /Catalog reads never run inference or create payments/);
+});
+
 test('catalog validates shape, preserves exact IDs, sorts by ID and filters coding models', () => {
   assert.throws(() => readModels({ models: [] }), /model list/);
   const models = readModels({ data: [...fixture.data, null, { id: '' }, fixture.data[0], { id: '<unsafe-model>' }] });
