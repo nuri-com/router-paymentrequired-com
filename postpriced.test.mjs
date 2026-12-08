@@ -51,7 +51,7 @@ async function listen(app) {
 // facilitator and a loopback upstream. Nothing here reaches a chain or a wallet.
 async function harness(t, opts = {}) {
   const counters = { verify: 0, settle: 0, inference: 0 };
-  const state = { upstreamStatus: 200, upstreamBody: undefined, usage: BASE_USAGE, gate: null, inflight: 0, maxInflight: 0, lastUpstreamBody: null };
+  const state = { upstreamStatus: 200, upstreamBody: undefined, usage: BASE_USAGE, gate: null, inflight: 0, maxInflight: 0, lastUpstreamBody: null, minimaxCalls: [], minimaxStatus: 200 };
   const seen = { verify: [], settle: [] };
   const payer = privateKeyToAccount(generatePrivateKey()); // fixture payer, unfunded
   const seller = privateKeyToAccount(generatePrivateKey()).address; // fixture seller
@@ -71,6 +71,18 @@ async function harness(t, opts = {}) {
     } finally { state.inflight--; }
   });
   const upstreamHost = await listen(upstream);
+  if (opts.minimaxKey) {
+    const realFetch = globalThis.fetch;
+    t.mock.method(globalThis, 'fetch', async (url, init) => {
+      if (String(url) !== 'https://api.minimax.io/v1/chat/completions') return realFetch(url, init);
+      const request = JSON.parse(init.body);
+      assert.equal(init.headers.Authorization, `Bearer ${opts.minimaxKey}`);
+      state.minimaxCalls.push(request);
+      return Response.json(state.minimaxStatus === 200
+        ? { ...FIXTURE_BODY, model: request.model, usage: state.usage }
+        : { error: { code: 429, message: 'fixture MiniMax quota exhausted' } }, { status: state.minimaxStatus });
+    });
+  }
   const facilitator = {
     getSupported: async () => ({ kinds: [{ x402Version: 2, scheme: 'exact', network: NETWORK_BASE }], signers: { 'eip155:*': [] } }),
     verify: async (payment, requirements) => { counters.verify++; seen.verify.push(requirements); return { isValid: true, payer: payment.payload.authorization.from }; },
@@ -79,7 +91,7 @@ async function harness(t, opts = {}) {
       return { success: true, payer: payment.payload.authorization.from, network: NETWORK_BASE, transaction: TRANSACTION, amount: requirements.amount };
     },
   };
-  const core = await createApp({ paymentMode: 'exact-after-answer', network: NETWORK_BASE, sellerAddress: seller, endpoint: ENDPOINT, endpointAliases: opts.endpointAliases, upstreamKey: 'unit-fixture-key', upstreamUrl: `${upstreamHost.url}/v1/chat/completions`, dbPath: ':memory:', modelIds: opts.modelIds ?? MODEL_IDS, facilitator, internalBearer: opts.internalBearer, adaptiveThinkingModelIds: opts.adaptiveThinkingModelIds, thinkingConsumingModelIds: opts.thinkingConsumingModelIds, answerableModelIds: opts.answerableModelIds, abliteratedModelIds: opts.abliteratedModelIds, subscriptionModelIds: opts.subscriptionModelIds });
+  const core = await createApp({ paymentMode: 'exact-after-answer', network: NETWORK_BASE, sellerAddress: seller, endpoint: ENDPOINT, endpointAliases: opts.endpointAliases, upstreamKey: 'unit-fixture-key', upstreamUrl: `${upstreamHost.url}/v1/chat/completions`, dbPath: ':memory:', modelIds: opts.modelIds ?? MODEL_IDS, facilitator, internalBearer: opts.internalBearer, adaptiveThinkingModelIds: opts.adaptiveThinkingModelIds, thinkingConsumingModelIds: opts.thinkingConsumingModelIds, answerableModelIds: opts.answerableModelIds, abliteratedModelIds: opts.abliteratedModelIds, subscriptionModelIds: opts.subscriptionModelIds, autoTierOrder: opts.autoTierOrder, fallbackOnQuota: opts.fallbackOnQuota, minimaxKey: opts.minimaxKey });
   const gate = await listen(core.app);
   t.after(async () => {
     await new Promise(r => gate.server.close(r));
@@ -265,6 +277,41 @@ test('the paid retry settles the exact metered amount, never the ceiling, and re
   assert.equal(h.seen.verify[0].amount, ATOMIC, 'the facilitator verifies the exact invoice amount');
   assert.equal(h.seen.settle[0].amount, ATOMIC);
   assert.deepEqual(h.counters, { verify: 1, settle: 1, inference: 1 }, 'the answer is settled, never regenerated');
+});
+
+test('smart auto falls back from MiniMax and preserves paid recovery', async t => {
+  const h = await harness(t, {
+    modelIds: ['auto', 'minimax-m4', MODEL_IDS[0]],
+    autoTierOrder: ['minimax-m4', MODEL_IDS[0]],
+    thinkingConsumingModelIds: ['minimax-m4'],
+    minimaxKey: 'fixture-minimax-plan-key',
+  });
+  h.core.health.record({ model: 'minimax-m4', status: 'healthy' });
+  h.core.health.record({ model: MODEL_IDS[0], status: 'healthy' });
+  h.state.minimaxStatus = 429;
+  const key = randomUUID();
+  const requestBody = { messages, max_tokens: 8 };
+  const sendAuto = (headers = {}) => fetch(`${h.url}/v1/auto/chat/completions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key, ...headers },
+    body: JSON.stringify(requestBody),
+  });
+  const unpaid = await sendAuto();
+  assert.equal(unpaid.status, 402);
+  const quote = decodePaymentRequiredHeader(unpaid.headers.get('PAYMENT-REQUIRED'));
+  assert.equal(quote.model, MODEL_IDS[0], 'the next healthy candidate answered after MiniMax failed');
+  assert.equal(h.state.minimaxCalls.length, 1);
+  assert.equal(h.counters.inference, 1, 'only the successful fallback generated on the CPA route');
+
+  const signed = header(await h.sign(quote));
+  const paid = await sendAuto(signed);
+  assert.equal(paid.status, 200);
+  assert.equal((await paid.json()).choices[0].message.content, ANSWER);
+  const replay = await sendAuto(signed);
+  assert.equal(replay.status, 200);
+  assert.equal(replay.headers.get('X-Charged-USDC'), '0');
+  assert.deepEqual(h.counters, { verify: 1, settle: 1, inference: 1 }, 'settlement and replay never regenerate or reroute the answer');
+  assert.equal(h.state.minimaxCalls.length, 1);
 });
 
 test('a tampered invoice token is refused without settlement', async t => {

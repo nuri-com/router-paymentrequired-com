@@ -444,10 +444,10 @@ test('/v1/internal/quota and /v1/internal/health report buckets, cooldown ISO re
 
 test('auto virtual tier and fallbackOnQuota downgrade to highest healthy model on cooldown or 429, and classify zai bucket', async t => {
   const h = await harness(t, {
-    modelIds: ['auto', 'k3.1-pro', 'glm-5.4', 'deepseek-v4.1-flash-abliterated'],
-    autoTierOrder: ['k3.1-pro', 'glm-5.4', 'deepseek-v4.1-flash-abliterated'],
+    modelIds: ['auto', 'minimax-m4', 'glm-5.4', 'deepseek-v4.1-flash-abliterated'],
+    autoTierOrder: ['minimax-m4', 'glm-5.4', 'deepseek-v4.1-flash-abliterated'],
     fallbackOnQuota: true,
-    kimiKey: KIMI_KEY,
+    minimaxKey: MINIMAX_KEY,
     openrouterFreeModelIds: [],
   });
   await h.probe();
@@ -457,17 +457,17 @@ test('auto virtual tier and fallbackOnQuota downgrade to highest healthy model o
     body: JSON.stringify({ model: 'auto', messages: [{ role: 'user', content: 'hi' }] }),
   });
   assert.equal(first.status, 200);
-  assert.equal(first.headers.get('x-router-model'), 'k3.1-pro');
+  assert.equal(first.headers.get('x-router-model'), 'minimax-m4');
 
   // Cool down the preferred model -> auto and an explicit request move to glm-5.4.
-  h.core.health.record({ model: 'k3.1-pro', status: 'quota_cooldown', severity: 'warn', detail: 'cooldown', resets_in_seconds: 3600 });
+  h.core.health.record({ model: 'minimax-m4', status: 'quota_cooldown', severity: 'warn', detail: 'cooldown', resets_in_seconds: 3600 });
   const downgraded = await fetch(h.url + '/v1/internal/chat/completions', {
     method: 'POST', headers: h.headers,
-    body: JSON.stringify({ model: 'k3.1-pro', messages: [{ role: 'user', content: 'hi' }] }),
+    body: JSON.stringify({ model: 'minimax-m4', messages: [{ role: 'user', content: 'hi' }] }),
   });
   assert.equal(downgraded.status, 200);
   assert.equal(downgraded.headers.get('x-router-model'), 'glm-5.4');
-  assert.equal(downgraded.headers.get('x-router-fallback-from'), 'k3.1-pro');
+  assert.equal(downgraded.headers.get('x-router-fallback-from'), 'minimax-m4');
 
   // Quota classifies glm-5.4 under zai and reports the next active auto model.
   const q = await (await fetch(h.url + '/v1/internal/quota', { headers: h.headers })).json();
@@ -478,10 +478,10 @@ test('auto virtual tier and fallbackOnQuota downgrade to highest healthy model o
   // X-No-Fallback disables downgrade for diagnostic probes (and a 200 answer heals it back).
   const strict = await fetch(h.url + '/v1/internal/chat/completions', {
     method: 'POST', headers: { ...h.headers, 'X-No-Fallback': '1' },
-    body: JSON.stringify({ model: 'k3.1-pro', messages: [{ role: 'user', content: 'hi' }] }),
+    body: JSON.stringify({ model: 'minimax-m4', messages: [{ role: 'user', content: 'hi' }] }),
   });
   assert.equal(strict.status, 200);
-  assert.equal(strict.headers.get('x-router-model'), 'k3.1-pro');
+  assert.equal(strict.headers.get('x-router-model'), 'minimax-m4');
 });
 
 test('MiniMax M4 routes paid, internal, health and public tests through the M Plan key under its upstream model ID', async t => {

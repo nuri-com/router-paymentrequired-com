@@ -55,8 +55,8 @@
     "qwen3.8-27b-abliterated-nitro"
   ],
   "autoTierOrder": [
-    "k3.1-pro",
     "minimax-m4",
+    "k3.1-pro",
     "glm-5.4",
     "kimi-k3.1-pro",
     "glm-5.3",

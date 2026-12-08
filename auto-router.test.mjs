@@ -164,6 +164,39 @@ test('selectAutoCandidates intersects with servable, preserves order, and falls 
   assert.deepEqual(frontier.candidates, ['kimi-k3.1-pro', 'glm-5.4', 'k3.1-pro']);
 });
 
+test('healthy MiniMax M4 leads every smart tier and tier override, with deterministic successors', () => {
+  const cases = [
+    ['fast', { messages: [{ role: 'user', content: 'Hello' }] }, 'glm-5.3-flash'],
+    ['balanced', { messages: [{ role: 'user', content: 'Summarize the key economic factors in industrialization. '.repeat(5) }] }, 'glm-5.4'],
+    ['frontier', { messages: [{ role: 'user', content: 'Hello' }], reasoning_effort: 'max' }, 'glm-5.4'],
+  ];
+  for (const [tier, body, successor] of cases) {
+    const options = {
+      servable: ['k3.1-pro', 'glm-5.4', 'minimax-m4', 'glm-5.3-flash'],
+      tierOrder: ['glm-5.4', 'minimax-m4', 'k3.1-pro'],
+    };
+    const selected = selectAutoCandidates(body, options);
+    assert.equal(selected.decision.tier, tier);
+    assert.equal(selected.candidates[0], 'minimax-m4');
+    const withoutMiniMax = selectAutoCandidates(body, { ...options, servable: options.servable.filter(id => id !== 'minimax-m4') });
+    assert.equal(withoutMiniMax.candidates[0], successor);
+    const override = selectAutoCandidates(body, { ...options, overrideTier: tier });
+    assert.equal(override.candidates[0], 'minimax-m4');
+  }
+});
+
+test('MiniMax M4 leads vision candidates when healthy and is skipped when unavailable', () => {
+  const body = {
+    messages: [{ role: 'user', content: [
+      { type: 'text', text: 'Describe this image' },
+      { type: 'image_url', image_url: { url: 'https://example.com/a.png' } },
+    ] }],
+  };
+  const options = { servable: ['deepseek-v4.1-flash-abliterated', 'minimax-m4', 'glm-5.4'] };
+  assert.equal(selectAutoCandidates(body, options).candidates[0], 'minimax-m4');
+  assert.equal(selectAutoCandidates(body, { ...options, servable: options.servable.filter(id => id !== 'minimax-m4') }).candidates[0], 'deepseek-v4.1-flash-abliterated');
+});
+
 test('selectAutoCandidates prefers VISION_MODELS when needsVision and falls back if none match', () => {
   const visionBody = {
     messages: [{

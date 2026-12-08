@@ -42,7 +42,7 @@ import { mountPrepaidStreaming } from './prepaid-streaming.mjs';
 import { BLOCKRUN_PREFIX } from './blockrun-upstream.mjs';
 import { isNumesModel, upstreamNumesModelId } from './numes-upstream.mjs';
 import { createApiKeysStore, isApiKeyCandidate } from './api-keys.mjs';
-import { selectAutoCandidates } from './auto-router.mjs';
+import { PREFERRED_AUTO_MODEL, prioritizeAutoModel, selectAutoCandidates } from './auto-router.mjs';
 import { mountJobs } from './jobs.mjs';
 
 export const POSTPRICED_MODE = 'exact-after-answer';
@@ -383,19 +383,17 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   };
   const resolveCandidates = (requestedModel, { allowFallback = fallbackOnQuota, respectTariffCap = true } = {}) => {
     if (requestedModel !== AUTO_MODEL && !allowFallback) return [requestedModel];
-    const basePool = tierOrder.length ? tierOrder : concretePriced;
-    const eligiblePool = basePool.filter(id => id !== requestedModel && (!respectTariffCap || sameOrCheaperTariff(id, requestedModel)));
+    const basePool = prioritizeAutoModel(tierOrder.length ? tierOrder : concretePriced);
+    const eligiblePool = basePool.filter(id => id !== requestedModel && (id === PREFERRED_AUTO_MODEL || !respectTariffCap || sameOrCheaperTariff(id, requestedModel)));
     const healthyFirst = [];
     const unprobedNext = [];
-    const cooledLast = [];
     for (const id of eligiblePool) {
       const entry = health.get(id);
       if (entry?.severity === 'ok' && !entry.stale) healthyFirst.push(id);
       else if (!isCooledDown(id)) unprobedNext.push(id);
-      else cooledLast.push(id);
     }
     if (requestedModel === AUTO_MODEL) {
-      return [...healthyFirst, ...unprobedNext, ...cooledLast];
+      return [...healthyFirst, ...unprobedNext];
     }
     if (!isCooledDown(requestedModel)) {
       return [requestedModel, ...healthyFirst, ...unprobedNext];
@@ -505,7 +503,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
 
   // Unpaid: generate the real answer, meter the ACTUAL reported usage, persist it
   // durably and hand back an exact invoice. The answer itself is never returned.
-  async function prepareUnpaid(body, requestHash, base, keyHash, generate, allowGeneration) {
+  async function prepareUnpaid(body, requestHash, base, keyHash, generate, allowGeneration, autoCandidates) {
     prune();
     if (keyHash) {
       const existing = byKey.get(keyHash, requestHash);
@@ -541,7 +539,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
               return { status, headers: {}, body: { error: 'Model temporarily unavailable', model: body.model, status: entry.status, ...(resetAt ? { reset_at: resetAt } : {}), requestId } };
             }
           }
-          const candidates = resolveCandidates(body.model, { allowFallback: fallbackOnQuota, respectTariffCap: true }).slice(0, 6);
+          const candidates = (autoCandidates ?? resolveCandidates(body.model, { allowFallback: fallbackOnQuota, respectTariffCap: true })).slice(0, 6);
           if (!candidates.length) throw new Error('No healthy model available');
           for (let i = 0; i < candidates.length; i++) {
             const candidate = candidates[i];
@@ -694,12 +692,13 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     return success(byToken.get(tokenHash), false);
   }
 
-  async function executePaid({ body: input, paymentHeader, authorization, resourceUrl = endpoint, idempotencyKey, generate, allowGeneration = true }) {
+  async function executePaid({ body: input, paymentHeader, authorization, resourceUrl = endpoint, idempotencyKey, generate, allowGeneration = true, autoCandidates }) {
     let body;
     try {
       // Only the internal GPU service supplies this callback. HTTP/MCP input cannot select it.
       if (generate && (typeof generate !== 'function' || input?.model !== ABL_MODEL)) throw new Error('Invalid GPU billing route');
       body = validateBody(input, generate ? [ABL_MODEL] : pricedModels);
+      if (autoCandidates !== undefined && (body.model !== AUTO_MODEL || !Array.isArray(autoCandidates) || autoCandidates.length === 0 || autoCandidates.some(id => id === AUTO_MODEL || !pricedModels.includes(id)))) throw new Error('Invalid auto candidate list');
       if (!allPaidEndpoints.includes(resourceUrl)) throw new Error('Unknown paid resource');
       if (idempotencyKey !== undefined && (typeof idempotencyKey !== 'string' || !IDEMPOTENCY_KEY.test(idempotencyKey))) throw new Error('Idempotency-Key must be 8–128 letters, digits, dots, underscores or hyphens');
     } catch (error) { return failure(400, error.message); }
@@ -709,7 +708,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
       if (!l402) return failure(402, 'Lightning payments are not enabled');
       return l402.settlePaid(authorization, requestHash, keyHash);
     }
-    return paymentHeader ? settlePaid(paymentHeader, requestHash, keyHash) : prepareUnpaid(body, requestHash, resourceUrl, keyHash, generate, allowGeneration);
+    return paymentHeader ? settlePaid(paymentHeader, requestHash, keyHash) : prepareUnpaid(body, requestHash, resourceUrl, keyHash, generate, allowGeneration, autoCandidates);
   }
 
   const executeFreeExpert = async body => {
@@ -1151,33 +1150,38 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
 
     // Paid retry recovery on /v1/auto/chat/completions must preserve the originally
     // invoiced model even if live availability shifted between challenge and settle.
-    let pinnedModel = null;
+    let pinnedInvoice = null;
     const paymentHeader = req.get('PAYMENT-SIGNATURE');
     if (paymentHeader) {
       try {
         const payment = decodePaymentSignatureHeader(paymentHeader);
         const paid = new URL(payment.resource?.url);
         const invToken = paid.searchParams.get('invoice');
-        if (INVOICE_TOKEN.test(invToken ?? '')) pinnedModel = byToken.get(hash(invToken))?.model ?? null;
+        if (INVOICE_TOKEN.test(invToken ?? '')) pinnedInvoice = byToken.get(hash(invToken)) ?? null;
       } catch { /* let settlePaid handle invalid payment */ }
     }
-    if (!pinnedModel) {
+    if (!pinnedInvoice) {
       const idempotencyKey = req.get('Idempotency-Key');
       if (idempotencyKey && IDEMPOTENCY_KEY.test(idempotencyKey)) {
         const rows = db.prepare('SELECT model, request_hash FROM postpriced_invoices WHERE key_hash=?').all(hash(idempotencyKey));
         for (const row of rows) {
-          if (hash(JSON.stringify({ ...cleanBody, model: row.model })) === row.request_hash) { pinnedModel = row.model; break; }
+          const legacyHash = hash(JSON.stringify({ ...cleanBody, model: row.model }));
+          const autoHash = hash(JSON.stringify({ ...cleanBody, model: AUTO_MODEL }));
+          if (row.request_hash === legacyHash || row.request_hash === autoHash) { pinnedInvoice = row; break; }
         }
       }
     }
-    if (pinnedModel) {
-      req.autoSmart = { decision, candidates: [pinnedModel] };
-      req.body = { ...cleanBody, model: pinnedModel };
+    if (pinnedInvoice) {
+      const autoBody = { ...cleanBody, model: AUTO_MODEL };
+      req.autoSmart = { decision, candidates: [pinnedInvoice.model] };
+      // New invoices hash the stable virtual ID. Older invoices hashed the first
+      // concrete candidate and remain recoverable under their original contract.
+      req.body = pinnedInvoice.request_hash === hash(JSON.stringify(autoBody)) ? autoBody : { ...cleanBody, model: pinnedInvoice.model };
       return next();
     }
     if (!candidates.length) return res.status(503).json({ error: 'No healthy upstream model available' });
     req.autoSmart = { decision, candidates };
-    req.body = { ...cleanBody, model: candidates[0] };
+    req.body = { ...cleanBody, model: AUTO_MODEL };
     return next();
   });
   const prepaid = mountPrepaidStreaming({
@@ -1195,7 +1199,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   const schedulerIntervalMs = internalBearer != null && Number.isFinite(creditProbeIntervalMs) && creditProbeIntervalMs > 0 ? 15_000 : 0;
   const jobs = mountJobs({ app, db, prepaid, modelIds: pricedModels, isBlockedModel: id => isBlockrun(id) || isNumes(id) || id === AUTO_MODEL, routeForModel, shapeBody: withAnswerableBody, maxOutputFor: maxOutputForModel, noteUpstream, health, tickIntervalMs: schedulerIntervalMs });
   app.post([PATH, AUTO_PATH], async (req, res) => {
-    const result = await executePaid({ body: req.body, paymentHeader: req.get('PAYMENT-SIGNATURE'), authorization: /^(?:L402|Payment)(?:\s|$)/i.test(req.get('Authorization') || '') ? req.get('Authorization') : undefined, resourceUrl: req.path === AUTO_PATH ? autoEndpointForHost(req) : endpointForHost(req), idempotencyKey: req.get('Idempotency-Key') });
+    const result = await executePaid({ body: req.body, paymentHeader: req.get('PAYMENT-SIGNATURE'), authorization: /^(?:L402|Payment)(?:\s|$)/i.test(req.get('Authorization') || '') ? req.get('Authorization') : undefined, resourceUrl: req.path === AUTO_PATH ? autoEndpointForHost(req) : endpointForHost(req), idempotencyKey: req.get('Idempotency-Key'), autoCandidates: req.body.model === AUTO_MODEL ? req.autoSmart?.candidates : undefined });
     res.status(result.status).set(result.headers).send(result.body);
   });
   const core = { probeDue, app, db, l402, prepaid, jobs, apiKeys, authorizeApiKey, executeFreeChat, version: APP_VERSION, executePaid, askExpert, authorizeExpert, askAbliterated, gpuStatus, authorizeGpuOwner, gpuStart: abliterated?.arm, gpuStop: abliterated?.stop, getPaymentRequired, estimateQuote, models, availableModels: () => buildCatalog(servablePriced()), mcpEndpoint, modelIds: pricedModels, pricing: { ...TARIFF }, tariffs: modelTariffMap(pricedModels), health, limits, paymentMode: POSTPRICED_MODE, network: BASE_NETWORK, asset: BASE_USDC, facilitatorUrl, orbs: orbsContract };

@@ -33,7 +33,8 @@ test('the live deployment excludes Antigravity and matches its billing ceiling',
   for (const model of ANTIGRAVITY_MODELS) assert.ok(!config.modelIds.includes(model), `${model} is not exposed`);
   assert.ok(config.modelIds.includes('auto') && config.fallbackOnQuota === false, 'strict availability is enforced for explicit models; auto uses tiered fallback');
   assert.ok(config.modelIds.includes('glm-5.4') && config.modelIds.includes('glm-5.3-flash'), 'Z.ai Coding Plan GLM 5.4 family is configured');
-  assert.equal(config.autoTierOrder[0], 'k3.1-pro');
+  assert.equal(config.autoTierOrder[0], 'minimax-m4');
+  assert.equal(config.autoTierOrder[1], 'k3.1-pro');
   assert.ok(config.autoTierOrder.every(id => config.modelIds.includes(id) && id !== 'auto'));
   // The router publishes how every model is paid for upstream: subscription =
   // flat-rate plan quota, tokens = the AllModels catalog, paid per token.
@@ -74,7 +75,7 @@ test('the live deployment excludes Antigravity and matches its billing ceiling',
   }
   for (const model of ['k3', 'k3-256k', 'k3.1-pro', 'k3.1-pro-highspeed', 'kimi-for-coding', 'kimi-for-coding-highspeed']) assert.ok(config.modelIds.includes(model));
   assert.ok(config.modelIds.includes('minimax-m4') && config.thinkingConsumingModelIds.includes('minimax-m4'), 'MiniMax M4 is configured as a thinking-consuming model');
-  assert.equal(config.autoTierOrder[1], 'minimax-m4', 'MiniMax M4 sits directly behind Kimi in the frontier order');
+  assert.equal(config.autoTierOrder.filter(id => id === 'minimax-m4').length, 1, 'MiniMax M4 appears once at the front of the auto order');
   assert.equal(config.kimiKey, undefined, 'the provider credential must not be stored in public configuration');
   assert.equal(config.minimaxKey, undefined, 'the MiniMax credential must not be stored in public configuration');
   assert.equal(config.ceilingAtomic, MAX_AUTHORIZED_ATOMIC);
