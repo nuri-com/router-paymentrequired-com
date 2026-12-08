@@ -336,6 +336,27 @@ test('smart auto transport failures mark the concrete model down and try the nex
   assert.equal(h.counters.inference, 1);
 });
 
+test('smart auto marks an invalid fallback completion against the fallback model after an earlier failure', async t => {
+  const h = await harness(t, {
+    modelIds: ['auto', 'minimax-m4', MODEL_IDS[0]],
+    autoTierOrder: ['minimax-m4', MODEL_IDS[0]],
+    thinkingConsumingModelIds: ['minimax-m4'],
+    minimaxKey: 'fixture-minimax-plan-key',
+  });
+  h.core.health.record({ model: 'minimax-m4', status: 'healthy' });
+  h.core.health.record({ model: MODEL_IDS[0], status: 'healthy' });
+  h.state.minimaxStatus = 429;
+  h.state.upstreamBody = {};
+  const response = await fetch(`${h.url}/v1/auto/chat/completions`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ messages, max_tokens: 8 }),
+  });
+  assert.equal(response.status, 502);
+  assert.equal(h.core.health.get('auto'), null);
+  assert.equal(h.core.health.servable(['minimax-m4']).length, 0);
+  assert.equal(h.core.health.get(MODEL_IDS[0]).severity, 'down', 'the earlier failure does not hide the fallback failure');
+  assert.equal(h.count('postpriced_invoices'), 0, 'no answer or invoice exists');
+});
+
 test('legacy smart-auto fallback invoices retain their original candidate hash for unsigned and paid recovery', async t => {
   const h = await harness(t, {
     modelIds: ['auto', 'minimax-m4', MODEL_IDS[0]],

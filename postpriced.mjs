@@ -544,6 +544,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
           if (!candidates.length) throw new Error('No healthy model available');
           for (let i = 0; i < candidates.length; i++) {
             const candidate = candidates[i];
+            notedFailure = false;
             const route = routeForModel(candidate);
             const targetModel = route.model ?? candidate;
             servedModel = targetModel;
