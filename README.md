@@ -76,7 +76,7 @@ Tools exposed on `/mcp` (and `/mcp/`): `list_models` (free), `quote` (free), `ch
 
 ## Current models & pricing (`GET /v1/models`, tariff `beta-3`)
 
-Every catalog entry carries `upstream_billing`: `subscription` for models served from a flat-rate plan (Z.ai Coding Plan, Kimi Coding, Google Antigravity, MiniMax M Plan) and `tokens` for models the operator pays per token upstream (the AllModels catalog, including `kimi-k3.1-pro`). The website's status table shows the same label for each model.
+Every catalog entry carries `upstream_billing`: `subscription` for models served from a flat-rate plan (Z.ai Coding Plan, Kimi Coding, MiniMax M Plan) and `tokens` for models the operator pays per token upstream (the AllModels catalog, including `kimi-k3.1-pro`). The website's status table shows the same label for each model.
 
 | Tier / Upstream | Models | Context | Price (USDC: in / out per 1M + req fee) |
 | --- | --- | --- | --- |
@@ -90,7 +90,7 @@ Every catalog entry carries `upstream_billing`: `subscription` for models served
 | **MiniMax M4 (+2% margin)** | `minimax-m4` | 1M | `$0.816 / $3.162 + $0.002` |
 | **AllModels (+2% margin)** | `glm-5.3-abliterated` (1M), `qwen3.8-27b-abliterated` (256K) | 1M / 256K | `$3.2283 / $5.3805` · `$2.1522 / $8.6088` (`+$0.002`) |
 
-No OpenRouter, Google Antigravity, direct Anthropic, or Codex accounts are used. Operators manage auth & friend keys on the server via `router-auth kimi|kimi-key|minimax-key|zai-key|key|status`.
+No OpenRouter, direct Anthropic, or Codex accounts are used. Operators manage auth & friend keys on the server via `router-auth kimi|kimi-key|minimax-key|zai-key|key|status`.
 
 ## Logs
 
@@ -220,7 +220,7 @@ These routes exist only when `INTERNAL_BEARER` is configured and require that be
 - `/v1/internal/chat/completions`: upstream passthrough, including realtime SSE; no router payment. This is **not public free inference** and can consume provider credits.
 - `/internal/health/credits`: cached provider health. `?probe=1` performs inference; do not treat it as a read-only check.
 
-Internal streaming, model shaping, optional OpenRouter free-model routing, and immediate quota feedback are preserved. Legacy internal requests for retired Gemini 4 Neon execute on `kimi-k3.1-pro` and return `X-Router-Model: kimi-k3.1-pro`, keeping older orchestrators on Kimi with their requested reasoning level; the retired ID remains absent from every catalog. Other retired Antigravity IDs return HTTP 429 for legacy failover. Private credentials never belong in the public config, repository, screenshots, or logs.
+Internal streaming, model shaping, optional OpenRouter free-model routing, and immediate quota feedback are preserved. Removed provider IDs are absent from every catalog and receive the normal unknown-model response. Private credentials never belong in the public config, repository, screenshots, or logs.
 
 ### Retired upstreams
 

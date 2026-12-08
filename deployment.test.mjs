@@ -22,18 +22,15 @@ const ANTIGRAVITY_MODELS = [
   'gpt-oss-120b-medium',
   'gemini-3-flash', 'gemini-3.1-flash-image', 'gemini-3.1-flash-lite',
   'gemini-3.5-flash-lite', 'gemini-3.8-flash-high', 'gemini-3.8-flash-tiered',
-];
-// Re-enabled 2026-12-05 on the new Antigravity account, all probed HTTP 200.
-const ANTIGRAVITY_FRONTIER = [
   'gemini-4-neon-xhigh', 'gemini-4-hydrogen-xhigh', 'gemini-4-carbon-high',
   'claude-opus-5-5-high', 'claude-sonnet-5-5-high',
 ];
 
-test('the live deployment enables the probed Antigravity frontier and matches its billing ceiling', () => {
+test('the live deployment excludes Antigravity and matches its billing ceiling', () => {
   const config = JSON.parse(readFileSync(new URL('./deployment-direct.json', import.meta.url), 'utf8'));
   assert.deepEqual(normalizeModelIds(config.modelIds), config.modelIds);
-  assert.equal(config.modelIds.length, 49, 'auto + 10 Z.ai + 26 allmodels/open-weights incl. floor/nitro + 6 Kimi + 1 MiniMax + 5 Antigravity frontier');
-  for (const model of ANTIGRAVITY_FRONTIER) assert.ok(config.modelIds.includes(model), `${model} is exposed on the new Antigravity account`);
+  assert.equal(config.modelIds.length, 44, 'auto + 11 Z.ai + 25 AllModels variants + 6 Kimi + 1 MiniMax');
+  for (const model of ANTIGRAVITY_MODELS) assert.ok(!config.modelIds.includes(model), `${model} is not exposed`);
   assert.ok(config.modelIds.includes('auto') && config.fallbackOnQuota === false, 'strict availability is enforced for explicit models; auto uses tiered fallback');
   assert.ok(config.modelIds.includes('glm-5.4') && config.modelIds.includes('glm-5.3-flash'), 'Z.ai Coding Plan GLM 5.4 family is configured');
   assert.equal(config.autoTierOrder[0], 'k3.1-pro');
@@ -41,8 +38,6 @@ test('the live deployment enables the probed Antigravity frontier and matches it
   // The router publishes how every model is paid for upstream: subscription =
   // flat-rate plan quota, tokens = the AllModels catalog, paid per token.
   assert.deepEqual(config.subscriptionModelIds, [
-    'claude-opus-5-5-high', 'claude-sonnet-5-5-high',
-    'gemini-4-carbon-high', 'gemini-4-hydrogen-xhigh', 'gemini-4-neon-xhigh',
     'glm-4.5', 'glm-4.5-air', 'glm-4.6', 'glm-4.7', 'glm-5', 'glm-5-turbo', 'glm-5.1', 'glm-5.2', 'glm-5.3', 'glm-5.3-flash', 'glm-5.4',
     'k3', 'k3-256k', 'k3.1-pro', 'k3.1-pro-highspeed', 'kimi-for-coding', 'kimi-for-coding-highspeed',
     'minimax-m4',

@@ -52,11 +52,6 @@ export const BASE_USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';
 export const QUOTE_TTL_MS = 10 * 60 * 1000;
 const PATH = '/v1/chat/completions';
 const AUTO_PATH = '/v1/auto/chat/completions';
-// Keep retired IDs out of the catalog. Legacy Neon orchestrators move directly to
-// Kimi K3.1 Pro; other retired IDs return 429 so older clients reach DeepSeek failover.
-const RETIRED_ANTIGRAVITY_MODEL = /^(?:gemini-|claude-(?:opus|sonnet)-5-5-high$|gpt-oss-120b-medium$)/;
-const LEGACY_NEON_MODEL = 'gemini-4-neon-xhigh';
-const LEGACY_ORCHESTRATOR_MODEL = 'kimi-k3.1-pro';
 const CEILING = BigInt(MAX_AUTHORIZED_ATOMIC);
 const IDEMPOTENCY_KEY = /^[A-Za-z0-9._-]{8,128}$/;
 const INVOICE_TOKEN = /^[0-9a-f]{48}$/;
@@ -110,15 +105,6 @@ for (const base of ['deepseek-v4.1-flash-abliterated', 'glm-5.3-flash-abliterate
   MODEL_CONTEXT[`${base}-nitro`] = MODEL_CONTEXT[base];
 }
 const AUTO_MODEL = 'auto';
-// Google Antigravity subscription (new account 2026-12-05, probed live with HTTP
-// 200). Context windows are the public family values: Gemini 1M, Claude 200k.
-Object.assign(MODEL_CONTEXT, {
-  'gemini-4-neon-xhigh': 1048576,
-  'gemini-4-hydrogen-xhigh': 1048576,
-  'gemini-4-carbon-high': 1048576,
-  'claude-opus-5-5-high': 200000,
-  'claude-sonnet-5-5-high': 200000,
-});
 const ZAI_MODELS = new Set([
   'glm-5.4', 'glm-5.3', 'glm-5.3-flash', 'glm-5.2', 'glm-5.1',
   'glm-5-turbo', 'glm-5', 'glm-4.7', 'glm-4.6', 'glm-4.5', 'glm-4.5-air',
@@ -181,7 +167,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   if (minimaxModels.length && (typeof minimaxKey !== 'string' || !/^[A-Za-z0-9._-]{16,512}$/.test(minimaxKey))) throw new Error('Configured MiniMax models require a valid MINIMAX_API_KEY');
   // How the operator pays for a model upstream: a flat-rate subscription with
   // plan quota (`subscriptionModelIds`: Z.ai Coding Plan, Kimi Coding,
-  // Antigravity, MiniMax M Plan) or per token (every other model: AllModels).
+  // MiniMax M Plan) or per token (every other model: AllModels).
   // Published on each catalog entry as `upstream_billing`, so nobody has to
   // guess which requests burn plan quota and which burn token credits.
   const subscriptionModels = new Set((Array.isArray(subscriptionModelIds) ? subscriptionModelIds : []).map(id => String(id).toLowerCase()));
@@ -988,7 +974,6 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
       if (abliterated?.status().enabled) catalog.data.push({ ...abliterated.catalog, availability: abliterated.status().state });
       res.json(catalog);
     });
-    const ALLMODELS_FALLBACKS = new Set(['kimi-k3.1-pro', 'deepseek-v4.1-flash-uncensored']);
     const bucketForModel = id => isNumes(id)
       ? 'numes'
       : kimiModels.includes(id)
@@ -997,11 +982,9 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
         ? 'minimax'
         : ZAI_MODELS.has(id)
           ? 'zai'
-          : (id.includes('abliterated') || ALLMODELS_FALLBACKS.has(id))
-            ? 'allmodels'
-            : openrouterFree.includes(id)
-              ? 'openrouter'
-              : 'antigravity';
+          : openrouterFree.includes(id)
+            ? 'openrouter'
+            : 'allmodels';
     const quotaHandler = (req, res) => {
       if (!bearerTokenMatches(readBearerToken(req), internalBearer)) return res.status(401).json({ error: 'Unauthorized' });
       const snap = health.snapshot(allModels.filter(id => !isBlockrun(id) && id !== AUTO_MODEL));
@@ -1086,11 +1069,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
       const autoAlias = (requestedRaw === 'router/auto' || requestedRaw === 'best') && pricedModels.includes(AUTO_MODEL) ? AUTO_MODEL : null;
       const freeMatch = openrouterFree.find(id => typeof id === 'string' && id.toLowerCase() === requestedRaw);
       const pricedMatch = autoAlias ?? pricedModels.find(id => typeof id === 'string' && id.toLowerCase() === requestedRaw);
-      const legacyOrchestratorMatch = requestedRaw === LEGACY_NEON_MODEL && pricedModels.includes(LEGACY_ORCHESTRATOR_MODEL) ? LEGACY_ORCHESTRATOR_MODEL : null;
-      const match = freeMatch ?? pricedMatch ?? legacyOrchestratorMatch;
-      if (!match && RETIRED_ANTIGRAVITY_MODEL.test(requestedRaw)) {
-        return res.status(429).json({ error: 'Model retired: Antigravity upstream removed', model: requestedRaw });
-      }
+      const match = freeMatch ?? pricedMatch;
       if (!match) return res.status(404).json({ error: 'Unknown model' });
       // Internal callers fail over by default: one exhausted subscription must not
       // end the turn while a healthy model exists. X-No-Fallback keeps the strict
