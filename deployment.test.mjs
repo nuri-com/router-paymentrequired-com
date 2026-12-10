@@ -98,3 +98,17 @@ test('the live deployment excludes Antigravity and matches its billing ceiling',
   assert.equal(config.upstreamUrl, 'http://127.0.0.1:8317/v1/chat/completions');
   assert.equal(config.paymentMode, 'exact-after-answer');
 });
+
+test('the direct provider adapters stay off by default and carry no credential', () => {
+  const config = JSON.parse(readFileSync(new URL('./deployment-direct.json', import.meta.url), 'utf8'));
+  assert.equal(config.directAdapters, false, 'production keeps routing the 36 loopback ids through CLIProxyAPI until the flag flips');
+  assert.equal(config.zaiKey, undefined, 'the Z.ai credential must not be stored in public configuration');
+  assert.equal(config.allmodelsKey, undefined, 'the AllModels credential must not be stored in public configuration');
+  assert.equal(config.upstreamUrl, 'http://127.0.0.1:8317/v1/chat/completions', 'the loopback upstream is untouched');
+  // The 36 ids the direct adapters would take over: 11 Z.ai Coding Plan + 25 AllModels.
+  const zai = ['glm-4.5', 'glm-4.5-air', 'glm-4.6', 'glm-4.7', 'glm-5', 'glm-5-turbo', 'glm-5.1', 'glm-5.2', 'glm-5.3', 'glm-5.3-flash', 'glm-5.4'];
+  const allmodels = ['deepseek-v4.1-flash-abliterated', 'deepseek-v4.1-flash-ultrafast', 'deepseek-v4.1-flash-uncensored', 'ergo-abliterated', 'glm-5.3-abliterated', 'glm-5.3-flash-abliterated', 'glm-5.3-flash-ultrafast', 'kimi-k3.1-pro', 'qwen3.8-27b-abliterated'];
+  for (const id of zai) assert.ok(config.modelIds.includes(id) && config.subscriptionModelIds.includes(id), `${id} is a Z.ai subscription model`);
+  assert.deepEqual(allmodels.flatMap(id => (id === 'deepseek-v4.1-flash-uncensored' ? [id] : [id, `${id}-floor`, `${id}-nitro`])).filter(id => !config.modelIds.includes(id)), [], 'every AllModels base and variant id is configured');
+  assert.equal(zai.length + allmodels.reduce((n, id) => n + (id === 'deepseek-v4.1-flash-uncensored' ? 1 : 3), 0), 36);
+});

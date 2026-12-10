@@ -21,12 +21,21 @@ import { x402MCPClient } from '@x402/mcp';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { createApp } from './server.mjs';
+import { ALLMODELS_MODEL_IDS, allmodelsUpstreamModelId, allmodelsPayloadOverride } from './postpriced.mjs';
 import { MCP_PATH, PAID_TOOL } from './mcp.mjs';
 import { MAX_AUTHORIZED_ATOMIC, TARIFF, formatAtomic } from './metering.mjs';
 import { MODEL_TARIFFS, billUsageForModel } from './tariff.mjs';
 import { WEAVE_CHAT_URL, createWeaveClient } from './weave-upstream.mjs';
 
 const ENDPOINT = 'https://postpriced.invalid/v1/chat/completions';
+// The two direct provider endpoints the opt-in adapters must hit (fixture only: no
+// test ever reaches the network, globalThis.fetch is mocked for both URLs).
+const ZAI_UPSTREAM_URL = 'https://api.z.ai/api/coding/paas/v4/chat/completions';
+const ALLMODELS_UPSTREAM_URL = 'https://api.allmodels.io/oai/chat/completions';
+const ZAI_DIRECT_IDS = ['glm-4.5', 'glm-4.5-air', 'glm-4.6', 'glm-4.7', 'glm-5', 'glm-5-turbo', 'glm-5.1', 'glm-5.2', 'glm-5.3', 'glm-5.3-flash', 'glm-5.4'];
+const ZAI_FIXTURE_KEY = 'fixture-zai-coding-plan-key';
+const ALLMODELS_FIXTURE_KEY = 'fixture-allmodels-catalog-key';
+const DIRECT_IDS = [...ZAI_DIRECT_IDS, ...ALLMODELS_MODEL_IDS];
 const NETWORK_BASE = 'eip155:8453';
 const MODEL_IDS = ['subs/gpt-6-astra', 'subs/gpt-5.6-luna'];
 // allmodels abliterated IDs on the CPA route; exact context windows from the probe.
@@ -52,7 +61,7 @@ async function listen(app) {
 // facilitator and a loopback upstream. Nothing here reaches a chain or a wallet.
 async function harness(t, opts = {}) {
   const counters = { verify: 0, settle: 0, inference: 0 };
-  const state = { upstreamStatus: 200, upstreamBody: undefined, usage: BASE_USAGE, gate: null, inflight: 0, maxInflight: 0, lastUpstreamBody: null, minimaxCalls: [], minimaxStatus: 200, minimaxError: null, minimaxBody: undefined, weaveCalls: [], weaveUrls: [], weaveAuth: [] };
+  const state = { upstreamStatus: 200, upstreamBody: undefined, usage: BASE_USAGE, gate: null, inflight: 0, maxInflight: 0, lastUpstreamBody: null, upstreamCalls: [], minimaxCalls: [], minimaxStatus: 200, minimaxError: null, minimaxBody: undefined, weaveCalls: [], weaveUrls: [], weaveAuth: [], directCalls: [] };
   const seen = { verify: [], settle: [] };
   const payer = privateKeyToAccount(generatePrivateKey()); // fixture payer, unfunded
   const seller = privateKeyToAccount(generatePrivateKey()).address; // fixture seller
@@ -65,6 +74,7 @@ async function harness(t, opts = {}) {
       assert.equal(req.get('PAYMENT-SIGNATURE'), undefined, 'the x402 envelope must never leak upstream');
       assert.equal(req.body.stream, false);
       state.lastUpstreamBody = req.body;
+      state.upstreamCalls.push({ auth: req.get('Authorization'), body: req.body });
       if (state.gate) await state.gate;
       if (state.upstreamStatus !== 200) return res.status(state.upstreamStatus).json({ error: { code: 429, message: 'You have exhausted your capacity on this model. Reset in 00:00:59' } });
       if (state.upstreamBody !== undefined) return res.type('application/json').send(typeof state.upstreamBody === 'string' ? state.upstreamBody : JSON.stringify(state.upstreamBody));
@@ -75,9 +85,16 @@ async function harness(t, opts = {}) {
   // Fixture key for the Weave route: a locally invented string that satisfies the
   // documented charset, never a real credential.
   const weaveClient = opts.weaveClient;
-  if (opts.minimaxKey || weaveClient) {
+  if (opts.minimaxKey || weaveClient || opts.directAdapters) {
     const realFetch = globalThis.fetch;
     t.mock.method(globalThis, 'fetch', async (url, init) => {
+      // Direct provider adapters: the fixture records the URL, the auth header and the
+      // outgoing body so the tests can assert the exact upstream contract.
+      if (opts.directAdapters && (String(url) === ZAI_UPSTREAM_URL || String(url) === ALLMODELS_UPSTREAM_URL)) {
+        const request = JSON.parse(init.body);
+        state.directCalls.push({ url: String(url), auth: init.headers.Authorization, body: request });
+        return Response.json({ ...FIXTURE_BODY, model: request.model, usage: state.usage });
+      }
       if (String(url) === WEAVE_CHAT_URL) {
         const request = JSON.parse(init.body);
         state.weaveUrls.push(String(url));
@@ -103,7 +120,7 @@ async function harness(t, opts = {}) {
       return { success: true, payer: payment.payload.authorization.from, network: NETWORK_BASE, transaction: TRANSACTION, amount: requirements.amount };
     },
   };
-  const core = await createApp({ paymentMode: 'exact-after-answer', network: NETWORK_BASE, sellerAddress: seller, endpoint: ENDPOINT, endpointAliases: opts.endpointAliases, upstreamKey: 'unit-fixture-key', upstreamUrl: `${upstreamHost.url}/v1/chat/completions`, dbPath: ':memory:', modelIds: opts.modelIds ?? MODEL_IDS, facilitator, internalBearer: opts.internalBearer, adaptiveThinkingModelIds: opts.adaptiveThinkingModelIds, thinkingConsumingModelIds: opts.thinkingConsumingModelIds, answerableModelIds: opts.answerableModelIds, abliteratedModelIds: opts.abliteratedModelIds, subscriptionModelIds: opts.subscriptionModelIds, x402ModelIds: opts.x402ModelIds, autoTierOrder: opts.autoTierOrder, fallbackOnQuota: opts.fallbackOnQuota, minimaxKey: opts.minimaxKey, weaveClient: opts.weaveClient, weaveModelIds: opts.weaveModelIds });
+  const core = await createApp({ paymentMode: 'exact-after-answer', network: NETWORK_BASE, sellerAddress: seller, endpoint: ENDPOINT, endpointAliases: opts.endpointAliases, upstreamKey: 'unit-fixture-key', upstreamUrl: `${upstreamHost.url}/v1/chat/completions`, dbPath: ':memory:', modelIds: opts.modelIds ?? MODEL_IDS, facilitator, internalBearer: opts.internalBearer, adaptiveThinkingModelIds: opts.adaptiveThinkingModelIds, thinkingConsumingModelIds: opts.thinkingConsumingModelIds, answerableModelIds: opts.answerableModelIds, abliteratedModelIds: opts.abliteratedModelIds, subscriptionModelIds: opts.subscriptionModelIds, x402ModelIds: opts.x402ModelIds, autoTierOrder: opts.autoTierOrder, fallbackOnQuota: opts.fallbackOnQuota, minimaxKey: opts.minimaxKey, weaveClient: opts.weaveClient, weaveModelIds: opts.weaveModelIds, directAdapters: opts.directAdapters, zaiKey: opts.zaiKey, allmodelsKey: opts.allmodelsKey });
   const gate = await listen(core.app);
   t.after(async () => {
     await new Promise(r => gate.server.close(r));
@@ -956,4 +973,137 @@ test('startup fails closed when weave ids are configured without a client or wit
     createApp({ ...base, weaveModelIds: [MODEL_IDS[0]], weaveClient: createWeaveClient({ apiKey: WEAVE_FIXTURE_KEY }) }),
     /Weave models must be Weave model ids and be included in modelIds/,
   );
+});
+
+// Direct provider adapters (deployment flag `directAdapters`, default off). The fixtures
+// below never reach a network: globalThis.fetch is mocked for the two provider URLs.
+//
+// The expected upstream ids and provider params are transcribed from the real
+// CLIProxyAPI capture (docs/CPA-UPSTREAM-MAP.md, docs/CPA-CONFIG-REDACTED.yaml), so
+// they are asserted as literals and never derived from the implementation.
+const ALLMODELS_UPSTREAM_EXPECTED = {
+  'deepseek-v4.1-flash-abliterated': 'deepseek/deepseek-v4.1-flash-abliterated',
+  'deepseek-v4.1-flash-abliterated-floor': 'deepseek/deepseek-v4.1-flash-abliterated:floor',
+  'deepseek-v4.1-flash-abliterated-nitro': 'deepseek/deepseek-v4.1-flash-abliterated:nitro',
+  'deepseek-v4.1-flash-ultrafast': 'deepseek/deepseek-v4.1-flash-ultrafast',
+  'deepseek-v4.1-flash-ultrafast-floor': 'deepseek/deepseek-v4.1-flash-ultrafast:floor',
+  'deepseek-v4.1-flash-ultrafast-nitro': 'deepseek/deepseek-v4.1-flash-ultrafast:nitro',
+  'deepseek-v4.1-flash-uncensored': 'deepseek/deepseek-v4.1-flash-abliterated',
+  'ergo-abliterated': 'amazon/ergo-abliterated',
+  'ergo-abliterated-floor': 'amazon/ergo-abliterated:floor',
+  'ergo-abliterated-nitro': 'amazon/ergo-abliterated:nitro',
+  'glm-5.3-abliterated': 'z-ai/glm-5.3-abliterated',
+  'glm-5.3-abliterated-floor': 'z-ai/glm-5.3-abliterated:floor',
+  'glm-5.3-abliterated-nitro': 'z-ai/glm-5.3-abliterated:nitro',
+  'glm-5.3-flash-abliterated': 'z-ai/glm-5.3-flash-abliterated',
+  'glm-5.3-flash-abliterated-floor': 'z-ai/glm-5.3-flash-abliterated:floor',
+  'glm-5.3-flash-abliterated-nitro': 'z-ai/glm-5.3-flash-abliterated:nitro',
+  'glm-5.3-flash-ultrafast': 'z-ai/glm-5.3-flash-ultrafast',
+  'glm-5.3-flash-ultrafast-floor': 'z-ai/glm-5.3-flash-ultrafast:floor',
+  'glm-5.3-flash-ultrafast-nitro': 'z-ai/glm-5.3-flash-ultrafast:nitro',
+  'kimi-k3.1-pro': 'moonshotai/kimi-k3.1-pro-abliterated',
+  'kimi-k3.1-pro-floor': 'moonshotai/kimi-k3.1-pro-abliterated:floor',
+  'kimi-k3.1-pro-nitro': 'moonshotai/kimi-k3.1-pro-abliterated:nitro',
+  'qwen3.8-27b-abliterated': 'qwen/qwen3.8-27b-abliterated',
+  'qwen3.8-27b-abliterated-floor': 'qwen/qwen3.8-27b-abliterated:floor',
+  'qwen3.8-27b-abliterated-nitro': 'qwen/qwen3.8-27b-abliterated:nitro',
+};
+// The only six ids that carry a payload override, exactly as captured.
+const ALLMODELS_OVERRIDE_EXPECTED = {
+  'deepseek-v4.1-flash-abliterated': { order: ['experiential', 'lyber', 'hopper', 'refuseless'], allow_fallbacks: true },
+  'deepseek-v4.1-flash-uncensored': { order: ['experiential', 'lyber', 'hopper', 'refuseless'], allow_fallbacks: true },
+  'glm-5.3-abliterated': { order: ['abliteration', 'experiential', 'refuseless'], allow_fallbacks: true },
+  'glm-5.3-flash-abliterated': { order: ['experiential', 'refuseless'], allow_fallbacks: true },
+  'qwen3.8-27b-abliterated': { order: ['audn'], allow_fallbacks: true },
+  'kimi-k3.1-pro': { allow_fallbacks: true },
+};
+// One direct call for one id: the fixture records the exact outgoing contract.
+async function directCall(t, id) {
+  const h = await harness(t, { modelIds: [id], directAdapters: true, zaiKey: ZAI_FIXTURE_KEY, allmodelsKey: ALLMODELS_FIXTURE_KEY });
+  const { res } = await h.unpaid(id);
+  assert.equal(res.status, 402, `${id} generated and metered an answer`);
+  assert.equal(h.state.directCalls.length, 1, `${id} was served directly exactly once`);
+  assert.equal(h.counters.inference, 0, `${id} never rode the loopback CLIProxyAPI upstream`);
+  return h.state.directCalls[0];
+}
+
+test('with directAdapters on, every Z.ai and AllModels id routes straight to its provider', async t => {
+  assert.equal(ZAI_DIRECT_IDS.length, 11);
+  assert.equal(ALLMODELS_MODEL_IDS.length, 25);
+  assert.deepEqual([...ALLMODELS_MODEL_IDS].sort(), Object.keys(ALLMODELS_UPSTREAM_EXPECTED).sort(), 'the map and the adapter cover exactly the same 25 AllModels ids');
+  const h = await harness(t, { modelIds: DIRECT_IDS, directAdapters: true, zaiKey: ZAI_FIXTURE_KEY, allmodelsKey: ALLMODELS_FIXTURE_KEY });
+  for (const id of DIRECT_IDS) {
+    const { res } = await h.unpaid(id);
+    assert.equal(res.status, 402, `${id} generated and metered an answer`);
+  }
+  assert.equal(h.state.directCalls.length, 36, 'all 36 loopback ids were served directly');
+  assert.equal(h.counters.inference, 0, 'the loopback CLIProxyAPI upstream was never called');
+  for (const [i, id] of DIRECT_IDS.entries()) {
+    const call = h.state.directCalls[i];
+    if (ZAI_DIRECT_IDS.includes(id)) {
+      assert.equal(call.url, ZAI_UPSTREAM_URL, `${id} hits the Z.ai Coding Plan endpoint`);
+      assert.equal(call.auth, `Bearer ${ZAI_FIXTURE_KEY}`);
+      assert.equal(call.body.model, id, `${id} keeps its upstream model id`);
+      assert.equal(call.body.provider, undefined, 'Z.ai takes no payload override');
+    } else {
+      assert.equal(call.url, ALLMODELS_UPSTREAM_URL, `${id} hits the AllModels endpoint`);
+      assert.equal(call.auth, `Bearer ${ALLMODELS_FIXTURE_KEY}`);
+      assert.equal(call.body.model, ALLMODELS_UPSTREAM_EXPECTED[id], `${id} maps to the exact captured upstream id`);
+      assert.equal(call.body.model, allmodelsUpstreamModelId(id));
+      assert.equal(call.body.model.includes(':floor') || call.body.model.includes(':nitro'), /-(floor|nitro)$/.test(id), 'a dash variant becomes a colon variant');
+    }
+  }
+  assert.deepEqual(allmodelsPayloadOverride('not-an-allmodels-id'), null);
+});
+
+// One test per override id: the exact upstream model id AND the exact provider params.
+for (const [id, provider] of Object.entries(ALLMODELS_OVERRIDE_EXPECTED)) {
+  test(`direct AllModels ${id} sends the exact upstream model id and the exact provider params`, async t => {
+    const call = await directCall(t, id);
+    assert.equal(call.url, ALLMODELS_UPSTREAM_URL);
+    assert.equal(call.auth, `Bearer ${ALLMODELS_FIXTURE_KEY}`);
+    assert.equal(call.body.model, ALLMODELS_UPSTREAM_EXPECTED[id]);
+    assert.deepEqual(call.body.provider, provider);
+    assert.deepEqual(allmodelsPayloadOverride(id), { provider });
+  });
+}
+
+test('an AllModels id without a captured override sends no provider params', async t => {
+  for (const id of ['ergo-abliterated', 'deepseek-v4.1-flash-abliterated-floor', 'kimi-k3.1-pro-nitro', 'glm-5.3-flash-ultrafast']) {
+    const call = await directCall(t, id);
+    assert.equal(call.body.model, ALLMODELS_UPSTREAM_EXPECTED[id], `${id} keeps the exact upstream id`);
+    assert.equal(call.body.provider, undefined, `${id} sends no provider params`);
+    assert.equal('provider' in call.body, false, `${id} has no provider key at all`);
+    assert.deepEqual(allmodelsPayloadOverride(id), {});
+  }
+});
+
+test('with directAdapters off, routing and payload shaping are unchanged', async t => {
+  const h = await harness(t, { modelIds: DIRECT_IDS });
+  for (const id of DIRECT_IDS) {
+    const { res } = await h.unpaid(id);
+    assert.equal(res.status, 402, `${id} still answers through the loopback upstream`);
+  }
+  assert.equal(h.state.directCalls.length, 0, 'no direct provider was contacted');
+  assert.equal(h.counters.inference, 36, 'every id rode the loopback CLIProxyAPI upstream');
+  for (const [i, id] of DIRECT_IDS.entries()) {
+    const call = h.state.upstreamCalls[i];
+    assert.equal(call.auth, 'Bearer unit-fixture-key');
+    assert.equal(call.body.model, id, 'the router id is sent verbatim, no variant mapping');
+    assert.equal(call.body.provider, undefined, 'no AllModels provider override is injected');
+  }
+});
+
+test('startup fails closed when a direct model has no valid provider key', async () => {
+  const base = { paymentMode: 'exact-after-answer', network: NETWORK_BASE, sellerAddress: '0xb36322bF12b2d0260d2700fdDf7328774f88722E', endpoint: ENDPOINT, upstreamKey: 'unit-fixture-key', upstreamUrl: 'http://127.0.0.1:8317/v1/chat/completions', dbPath: ':memory:', modelIds: DIRECT_IDS };
+  for (const zaiKey of [undefined, '', 'short', 'has spaces in it here']) {
+    await assert.rejects(createApp({ ...base, directAdapters: true, zaiKey, allmodelsKey: ALLMODELS_FIXTURE_KEY }), /Configured Z.ai Coding Plan models require a valid ZAI_API_KEY/);
+  }
+  for (const allmodelsKey of [undefined, '', 'short', 'has spaces in it here']) {
+    await assert.rejects(createApp({ ...base, directAdapters: true, zaiKey: ZAI_FIXTURE_KEY, allmodelsKey }), /Configured AllModels models require a valid ALLMODELS_API_KEY/);
+  }
+  // A model set without any direct id needs no provider key, flag on or not.
+  const facilitator = { getSupported: async () => ({ kinds: [{ x402Version: 2, scheme: 'exact', network: NETWORK_BASE }], signers: { 'eip155:*': [] } }) };
+  const core = await createApp({ ...base, modelIds: MODEL_IDS, directAdapters: true, facilitator });
+  core.db.close();
 });

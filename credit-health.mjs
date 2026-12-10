@@ -166,7 +166,7 @@ export function classifyProbe({ httpStatus, payload }) {
  * nothing is journaled and no payer is involved. `upstreamUrl` must already be the
  * loopback inference endpoint the router validates at startup.
  */
-export async function probeModel({ model, upstreamModel = null, upstreamUrl, upstreamKey, timeoutMs = 60000, adaptiveThinking = false, thinkingConsuming = null, answerable = null, replyCheck = false }) {
+export async function probeModel({ model, upstreamModel = null, upstreamUrl, upstreamKey, timeoutMs = 60000, adaptiveThinking = false, thinkingConsuming = null, answerable = null, replyCheck = false, payloadOverride = null }) {
   const started = Date.now();
   try {
   // Answer-shaping rules, applied to the probe body exactly like a real request:
@@ -189,6 +189,9 @@ export async function probeModel({ model, upstreamModel = null, upstreamUrl, ups
     probeBody.messages = [{ role: 'user', content: 'Reply with exactly OK.' }];
     probeBody.max_tokens = 64;
   }
+  // Per-route payload overrides (e.g. the direct AllModels provider order) must reach
+  // the probe too, or a probe would exercise a different upstream selection than a call.
+  if (payloadOverride && typeof payloadOverride === 'object') Object.assign(probeBody, payloadOverride);
   const response = await fetch(upstreamUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${upstreamKey}` },
@@ -274,7 +277,7 @@ export function createCreditHealthCatalog({ ttlMs = 60_000, staleMs = 300_000, m
     const run = Promise.resolve().then(async () => {
       try {
         const route = ctx.routeForModel ? ctx.routeForModel(model) : ctx;
-        const result = await probeModel({ model, upstreamModel: route.upstreamModel ?? null, upstreamUrl: route.upstreamUrl, upstreamKey: route.upstreamKey, timeoutMs: ctx.timeoutMs, adaptiveThinking: ctx.adaptiveThinking?.has?.(model) ?? false, thinkingConsuming: ctx.thinkingConsuming ?? null, answerable: ctx.answerable ?? null });
+        const result = await probeModel({ model, upstreamModel: route.upstreamModel ?? null, upstreamUrl: route.upstreamUrl, upstreamKey: route.upstreamKey, payloadOverride: route.payload ?? null, timeoutMs: ctx.timeoutMs, adaptiveThinking: ctx.adaptiveThinking?.has?.(model) ?? false, thinkingConsuming: ctx.thinkingConsuming ?? null, answerable: ctx.answerable ?? null });
         // An in-flight probe must not erase newer real-request failure feedback.
         if (entries.get(model) !== existing) return entries.get(model);
         return record(result);
