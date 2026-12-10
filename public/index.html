@@ -71,6 +71,13 @@
         </table>
         </div>
         <p class="note">The model status table below names each model’s class in the “Upstream is paid” column.</p>
+        <h3>Use an access token</h3>
+        <p>Send an owner-issued key as a bearer token and the request skips the 402. It is free to you and spends the operator’s provider supply: subscription and tokens models answer, an x402 model answers 402 even with a key.</p>
+        <div class="copy-area"><p class="label">Token call — replace the placeholder with your own key</p><pre id="token-command" tabindex="0"><code>curl -sS https://router.paymentrequired.com/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -H 'Authorization: Bearer nuri_sk_...' \
+  --data-raw '{"model":"MODEL_ID_FROM_CATALOG","messages":[{"role":"user","content":"Say hello."}],"max_tokens":64,"stream":false}'</code></pre><button type="button" data-copy="token-command" hidden>Copy token example</button><p class="copy-status" role="status"></p></div>
+        <p class="note">An invalid or revoked key stops the request with 401; it never falls back to a payment. Keys are issued by the operator and are never printed on this page.</p>
         <h3>Honest limits</h3>
         <ul class="plain-list">
           <li>A configured model may be unavailable right now. Default discovery lists only recently healthy models; the full catalog makes no availability claim.</li>
