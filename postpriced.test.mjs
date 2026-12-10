@@ -836,3 +836,66 @@ test('a model can never be both a subscription and an x402 upstream', async t =>
 test('x402 model ids must name configured models', async t => {
   await assert.rejects(() => harness(t, { x402ModelIds: ['not/configured'] }), /x402ModelIds may only name configured models/);
 });
+
+test('an x402-class model is never free: friend key, internal bearer and auto all refuse it', async t => {
+  const ids = ['auto', 'subs/gpt-6-astra', 'subs/gpt-5.6-luna'];
+  const internalBearer = '0123456789abcdef0123456789abcdef';
+  const h = await harness(t, { modelIds: ids, x402ModelIds: [ids[2]], internalBearer });
+  for (const id of ids.slice(1)) h.core.health.record({ model: id, status: 'healthy', severity: 'ok', detail: 'fixture' });
+
+  const created = await fetch(`${h.url}/v1/internal/keys`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${internalBearer}` },
+    body: JSON.stringify({ name: 'fixture-friend' }),
+  });
+  assert.equal(created.status, 201, 'the admin endpoint mints a friend key');
+  const { api_key: friendKey } = await created.json();
+  assert.match(friendKey, /^nuri_sk_[0-9a-f]{48}$/);
+
+  const post = (model, headers) => fetch(`${h.url}/v1/chat/completions`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ ...body(model), stream: false }),
+  });
+
+  const withFriend = await post(ids[2], { Authorization: `Bearer ${friendKey}` });
+  assert.equal(withFriend.status, 402, 'a friend key never reaches a caller-paid upstream');
+  const friendBody = await withFriend.json();
+  assert.equal(friendBody.upstream_billing, 'x402');
+  assert.equal(friendBody.model, ids[2]);
+  assert.equal(friendBody.error.includes('never free'), true);
+
+  const withInternal = await post(ids[2], { Authorization: `Bearer ${internalBearer}` });
+  assert.equal(withInternal.status, 402, 'the internal bearer never reaches a caller-paid upstream either');
+
+  // The subscription model next to it stays free for the same key.
+  const free = await post(ids[1], { Authorization: `Bearer ${friendKey}` });
+  const freeText = await free.clone().text();
+  assert.equal(free.status, 200, `a subscription model is still served free (got ${free.status}: ${freeText.slice(0, 400)})`);
+  assert.equal(free.headers.get('X-Router-Auth'), 'api_key');
+
+  // `auto` must never fall over onto the caller-paid model: with only that one
+  // healthy in the pool, there is nothing free to serve.
+  h.core.health.record({ model: ids[1], status: 'quota_unknown', severity: 'warn', detail: 'fixture' });
+  const auto = await post('auto', { Authorization: `Bearer ${friendKey}` });
+  assert.equal(auto.status, 402, 'auto refuses rather than spending on a caller-paid upstream');
+  const autoBody = await auto.json();
+  assert.equal(autoBody.upstream_billing, 'x402');
+});
+
+test('an x402-class model stays sellable and is never background-probed', async t => {
+  const ids = ['subs/gpt-6-astra', 'subs/gpt-5.6-luna'];
+  const internalBearer = '0123456789abcdef0123456789abcdef';
+  const h = await harness(t, { modelIds: ids, x402ModelIds: [ids[1]], internalBearer });
+  // No health observation at all: a caller-paid upstream is never probed, because a
+  // probe would spend the operator's money. It must still be advertised.
+  const all = (await (await fetch(`${h.url}/v1/models?all=1`)).json()).data;
+  assert.ok(all.some(model => model.id === ids[1] && model.upstream_billing === 'x402'));
+  const servable = (await (await fetch(`${h.url}/v1/models`)).json()).data;
+  assert.ok(servable.some(model => model.id === ids[1]), 'never-probed x402 model is still listed as sellable');
+  // The public test button must not be able to spend on it either.
+  const tests = (await (await fetch(`${h.url}/v1/model-tests`)).json()).data;
+  assert.ok(!tests.some(model => model.id === ids[1]), 'the public model tester excludes caller-paid upstreams');
+  const rejected = await fetch(`${h.url}/v1/model-tests`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: ids[1] }),
+  });
+  assert.equal(rejected.status, 400, 'the public tester refuses an x402 model');
+});

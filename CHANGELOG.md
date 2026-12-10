@@ -1,3 +1,11 @@
+## 2026-12-10 — The x402 billing class is never free — eminmahrt
+
+- **No free route to a caller-paid upstream:** a model in `x402ModelIds` is refused on every free path — friend key, internal bearer, and `auto` — with `402` and `upstream_billing: "x402"`. It is never a `503`: the model can answer, it is simply not free.
+- **Refused before availability:** the route-level guard runs before the servability check, so a never-probed caller-paid model answers `402` instead of `503`.
+- **`auto` cannot spend:** `resolveCandidates` drops caller-paid models from every pool, so automatic routing can never fall over onto one. When nothing free is left but a caller-paid model would answer, the free caller gets `402`, not `503`.
+- **Never probed, still sellable:** a caller-paid upstream is excluded from the background prober, from the internal health catalog and from the public model tester — a probe would spend the operator's money. It stays advertised as sellable until a real call reports it down.
+- **Tests:** friend key, internal bearer and `auto` all refuse; a subscription model next to them stays free; never-probed x402 models stay listed; the public tester rejects them. postpriced 49/49.
+
 ## 2026-12-10 — Third billing class: caller-paid x402 upstreams — eminmahrt
 
 - **Three classes:** `upstream_billing` is now `subscription` (flat-rate plan quota), `tokens` (operator credit) or `x402` (the caller pays the upstream per call). `x402ModelIds` in the deployment JSON names the third class; it must be a subset of `modelIds` and disjoint from `subscriptionModelIds`, and startup fails closed otherwise.

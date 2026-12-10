@@ -187,6 +187,37 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     if (x402Models.has(key)) return 'x402';
     return 'tokens';
   };
+  // An x402-class model is paid by the CALLER per call, upstream. The router relays the
+  // upstream's own challenge and never floats the cost, so no free path may reach it:
+  // not a friend key, not the internal bearer, not `auto`. A refusal is a 402 (payment
+  // required), never a 503 — the model is not broken, it simply has no free route.
+  const isX402 = id => x402Models.has(String(id ?? '').toLowerCase());
+  // A free caller whose only remaining option is a caller-paid upstream gets 402
+  // (payment required), not 503 (unavailable): the model can answer, it is simply not free.
+  const freeExhausted = requestedModel => {
+    const paid = concretePriced.filter(id => isX402(id) && (() => {
+      const entry = health.get(id);
+      return !entry || entry.severity === 'ok' || entry.stale;
+    })());
+    return paid.length ? x402Refusal(requestedModel) : null;
+  };
+  // Route-level guard: an explicitly requested caller-paid model is refused before any
+  // availability check, so a never-probed one answers 402 rather than 503.
+  const refuseX402 = (res, match) => {
+    if (!isX402(match)) return false;
+    const refusal = x402Refusal(match);
+    res.status(refusal.status).json(refusal.body);
+    return true;
+  };
+  const x402Refusal = model => ({
+    status: 402,
+    headers: {},
+    body: {
+      error: 'This model is paid per call by the caller upstream (x402) and is never free; settle the 402 or use a subscription or tokens model',
+      model,
+      upstream_billing: 'x402',
+    },
+  });
   // Optional second upstream: Abliteration.ai (uncensored) models, routed on their
   // own key like the Kimi/OpenRouter special-cases above.
   const abliteratedIds = abliteratedModelIds === undefined ? Object.keys(ABLITERATED_CONTEXT) : abliteratedModelIds;
@@ -396,7 +427,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   };
   const resolveCandidates = (requestedModel, { allowFallback = fallbackOnQuota, respectTariffCap = true } = {}) => {
     if (requestedModel !== AUTO_MODEL && !allowFallback) return [requestedModel];
-    const basePool = prioritizeAutoModel(tierOrder.length ? tierOrder : concretePriced);
+    const basePool = prioritizeAutoModel(tierOrder.length ? tierOrder : concretePriced).filter(id => !isX402(id));
     const eligiblePool = basePool.filter(id => id !== requestedModel && (id === PREFERRED_AUTO_MODEL || !respectTariffCap || sameOrCheaperTariff(id, requestedModel)));
     const healthyFirst = [];
     const unprobedNext = [];
@@ -454,8 +485,15 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   const servableNumes = () => numesModels.filter(isNumesServable);
   const servablePriced = () => {
     const healthyConcrete = health.servable(concretePriced);
+    // A caller-paid upstream is never background-probed (that would spend the operator's
+    // money), so it has no healthy observation. It stays sellable unless a real call
+    // reported it down: never probed, or probed and fine, both count as servable.
+    const servableX402 = () => concretePriced.filter(id => isX402(id) && (() => {
+      const entry = health.get(id);
+      return !entry || entry.severity === 'ok' || entry.stale;
+    })());
     const withAuto = pricedModels.includes(AUTO_MODEL) && healthyConcrete.length > 0 ? [AUTO_MODEL, ...healthyConcrete] : healthyConcrete;
-    return [...withAuto, ...servableBlockrun(), ...servableNumes()];
+    return [...withAuto, ...servableX402(), ...servableBlockrun(), ...servableNumes()];
   };
   const servableModels = () => {
     const priced = buildCatalog(servablePriced());
@@ -799,6 +837,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     const pricedMatch = autoAlias ?? pricedModels.find(id => typeof id === 'string' && id.toLowerCase() === requestedRaw);
     const match = freeMatch ?? pricedMatch;
     if (!match) return failure(404, 'Unknown model');
+    if (isX402(match)) return x402Refusal(match);
     let candidates;
     if (freeMatch) {
       if (health.servable([freeMatch]).length === 0) return failure(503, 'Model temporarily unavailable');
@@ -817,6 +856,9 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
       }
       candidates = [match];
     }
+    // Never let a free request fall over onto a caller-paid upstream.
+    candidates = candidates.filter(id => !isX402(id));
+    if (!candidates.length) return x402Refusal(match);
     for (let i = 0; i < candidates.length; i++) {
       const candidate = candidates[i];
       const route = routeForModel(candidate);
@@ -854,7 +896,14 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     }
     return failure(502, 'Upstream unreachable');
   };
-  async function proxyFreeChat(req, res, { candidates, requestedModel, apiKey = null, extraHeaders = {} }) {
+  async function proxyFreeChat(req, res, { candidates: requestedCandidates, requestedModel, apiKey = null, extraHeaders = {} }) {
+    // Free access never reaches a caller-paid upstream: drop those candidates up front
+    // and refuse with 402 when nothing free is left to serve.
+    const candidates = (requestedCandidates ?? []).filter(id => !isX402(id));
+    if (!candidates.length) {
+      const refusal = x402Refusal(requestedModel);
+      return res.status(refusal.status).set(extraHeaders).type('application/json').send(refusal.body);
+    }
     const cleanBody = stripInternalFields(req.body ?? {});
     let lastStatus = 502, lastText = JSON.stringify({ error: 'Upstream unreachable' }), lastType = 'application/json';
     for (let i = 0; i < candidates.length; i++) {
@@ -1110,6 +1159,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
       const pricedMatch = autoAlias ?? pricedModels.find(id => typeof id === 'string' && id.toLowerCase() === requestedRaw);
       const match = freeMatch ?? pricedMatch;
       if (!match) return res.status(404).json({ error: 'Unknown model' });
+      if (refuseX402(res, match)) return;
       // Internal callers fail over by default: one exhausted subscription must not
       // end the turn while a healthy model exists. X-No-Fallback keeps the strict
       // per-model answer for diagnostics.
@@ -1117,14 +1167,18 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
       const candidates = freeMatch
         ? [freeMatch]
         : resolveCandidates(match, { allowFallback, respectTariffCap: false }).slice(0, 6);
-      if (!candidates.length) return res.status(503).json({ error: 'No healthy upstream model available' });
+      if (!candidates.length) {
+        const refusal = freeExhausted(match);
+        if (refusal) return res.status(refusal.status).json(refusal.body);
+        return res.status(503).json({ error: 'No healthy upstream model available' });
+      }
       return proxyFreeChat(req, res, { candidates, requestedModel: match });
     });
     app.use('/v1/internal', internal);
   }
 
   app.use('/mcp/expert', express.json({ limit: '256kb', strict: true }));
-  mountPublicModelTests(app, { db, models: { ...models, data: models.data.filter(row => !isBlockrun(row.id) && !isNumes(row.id) && row.id !== AUTO_MODEL), tariffs: models.tariffs.filter(row => !isBlockrun(row.model) && !isNumes(row.model) && row.model !== AUTO_MODEL) }, displayModels: { ...models, data: [...models.data.filter(row => !isNumes(row.id) && row.id !== AUTO_MODEL), ...buildFreeCatalog(openrouterFree).data] }, health, routeForModel, adaptiveThinking, answerable, origin: publicUrl.origin });
+  mountPublicModelTests(app, { db, models: { ...models, data: models.data.filter(row => !isBlockrun(row.id) && !isNumes(row.id) && !isX402(row.id) && row.id !== AUTO_MODEL), tariffs: models.tariffs.filter(row => !isBlockrun(row.model) && !isNumes(row.model) && !isX402(row.model) && row.model !== AUTO_MODEL) }, displayModels: { ...models, data: [...models.data.filter(row => !isNumes(row.id) && !isX402(row.id) && row.id !== AUTO_MODEL), ...buildFreeCatalog(openrouterFree).data] }, health, routeForModel, adaptiveThinking, answerable, origin: publicUrl.origin });
   app.use(express.json({ limit: '100mb', strict: true }));
   app.get('/healthz', (_req, res) => res.json({ status: 'ok', version: APP_VERSION, built_at: process.env.BUILT_AT || null, built_by: process.env.BUILT_BY || null, revision, network: BASE_NETWORK, mode: POSTPRICED_MODE, streaming: 'prepaid-realtime-sse', rails: ['x402', ...(l402 ? ['l402'] : [])], ...(orbsContract ? { orbs: true, orbs_healthy: orbsContract.healthStatus().healthy } : {}), ...(numesClient ? { numes: { enabled: true, currency: numesClient.currency, models: numesModels.length } } : {}) }));
   app.get('/v1/models', (req, res) => res.json(req.query.all === '1' ? models : servableModels()));
@@ -1149,13 +1203,18 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     const pricedMatch = autoAlias ?? pricedModels.find(id => typeof id === 'string' && id.toLowerCase() === requestedRaw);
     const match = freeMatch ?? pricedMatch;
     if (!match) return res.status(404).json({ error: 'Unknown model' });
+    if (refuseX402(res, match)) return;
     if (freeMatch) {
       if (health.servable([freeMatch]).length === 0) return res.status(503).json({ error: 'Model temporarily unavailable', model: freeMatch });
       return proxyFreeChat(req, res, { candidates: [freeMatch], requestedModel: freeMatch, apiKey });
     }
     if (match === AUTO_MODEL) {
       const candidates = resolveCandidates(AUTO_MODEL, { allowFallback: true, respectTariffCap: false }).filter(id => health.servable([id]).length > 0).slice(0, 6);
-      if (!candidates.length) return res.status(503).json({ error: 'No healthy upstream model available' });
+      if (!candidates.length) {
+        const refusal = freeExhausted(AUTO_MODEL);
+        if (refusal) return res.status(refusal.status).json(refusal.body);
+        return res.status(503).json({ error: 'No healthy upstream model available' });
+      }
       return proxyFreeChat(req, res, { candidates, requestedModel: AUTO_MODEL, apiKey });
     }
     if (!isModelServable(match)) {
@@ -1184,7 +1243,11 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     res.set(autoHeaders);
 
     if (isInternal || apiKey) {
-      if (!candidates.length) return res.status(503).json({ error: 'No healthy upstream model available' });
+      if (!candidates.length) {
+        const refusal = freeExhausted(AUTO_MODEL);
+        if (refusal) return res.status(refusal.status).json(refusal.body);
+        return res.status(503).json({ error: 'No healthy upstream model available' });
+      }
       return proxyFreeChat(req, res, { candidates: candidates.slice(0, 6), requestedModel: AUTO_MODEL, apiKey, extraHeaders: autoHeaders });
     }
 
@@ -1260,7 +1323,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   mountMcp(app, core);
   // The internal credit-health endpoint is only mounted with a bearer, and never on
   // the payment path: it answers no 402, journals nothing and settles nothing.
-  const probableModels = allModels.filter(id => !isBlockrun(id) && !isNumes(id) && id !== AUTO_MODEL);
+  const probableModels = allModels.filter(id => !isBlockrun(id) && !isNumes(id) && !isX402(id) && id !== AUTO_MODEL);
   if (internalBearer != null && probableModels.length > 0) mountCreditHealth(app, { catalog: health, modelIds: probableModels, internalBearer, upstreamUrl, upstreamKey, probeTimeoutMs, routeForModel, adaptiveThinking, thinkingConsuming, answerable });
   // Background credit prober: keeps the catalog warm so /v1/models only ever lists
   // models that still have credit. Opt-in via CREDIT_PROBE_INTERVAL_MS (production);
