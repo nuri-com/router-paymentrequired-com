@@ -137,7 +137,7 @@ const limits = { requestBytes: null, outputTokens: null, messages: null, streami
  * Builds the exact-after-answer core. `validateBody`/`normalizeModelIds` are the
  * shared server.mjs validators passed in by createApp (no import cycle).
  */
-export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath = '.state/postpriced.sqlite', modelIds, network, facilitatorUrl = PAYAI_FACILITATOR, facilitator, revision = 'development', orbs, validateBody, normalizeModelIds, internalBearer, expertBearer, expertModelIds, probeTimeoutMs, openrouterKey, kimiKey, minimaxKey, openrouterFreeModelIds, abliteratedKey, abliteratedModelIds, adaptiveThinkingModelIds, thinkingConsumingModelIds, answerableModelIds, autoTierOrder = [], fallbackOnQuota = false, l402: l402Options, endpointAliases = [], blockrunClient, blockrunModelIds = [], numesClient, numesModelIds = [], subscriptionModelIds = [] }) {
+export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath = '.state/postpriced.sqlite', modelIds, network, facilitatorUrl = PAYAI_FACILITATOR, facilitator, revision = 'development', orbs, validateBody, normalizeModelIds, internalBearer, expertBearer, expertModelIds, probeTimeoutMs, openrouterKey, kimiKey, minimaxKey, openrouterFreeModelIds, abliteratedKey, abliteratedModelIds, adaptiveThinkingModelIds, thinkingConsumingModelIds, answerableModelIds, autoTierOrder = [], fallbackOnQuota = false, l402: l402Options, endpointAliases = [], blockrunClient, blockrunModelIds = [], numesClient, numesModelIds = [], subscriptionModelIds = [], x402ModelIds = [] }) {
   if (facilitatorUrl !== PAYAI_FACILITATOR || (network !== undefined && network !== BASE_NETWORK)) throw new Error('Unsupported or mismatched payment-network policy');
   if (!isAddress(sellerAddress) || !upstreamKey || typeof validateBody !== 'function' || typeof normalizeModelIds !== 'function') throw new Error('Seller, private upstream key and shared validators required');
   if (internalBearer != null && !INTERNAL_BEARER_PATTERN.test(internalBearer)) throw new Error('Internal bearer must be 16–256 letters, digits, dots, underscores or hyphens');
@@ -165,15 +165,28 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   if (kimiModels.length && (typeof kimiKey !== 'string' || !/^[A-Za-z0-9._-]{16,512}$/.test(kimiKey))) throw new Error('Configured Kimi Coding models require a valid KIMI_API_KEY');
   const minimaxModels = pricedModels.filter(id => Object.hasOwn(MINIMAX_MODELS, id));
   if (minimaxModels.length && (typeof minimaxKey !== 'string' || !/^[A-Za-z0-9._-]{16,512}$/.test(minimaxKey))) throw new Error('Configured MiniMax models require a valid MINIMAX_API_KEY');
-  // How the operator pays for a model upstream: a flat-rate subscription with
-  // plan quota (`subscriptionModelIds`: Z.ai Coding Plan, Kimi Coding,
-  // MiniMax M Plan) or per token (every other model: AllModels).
-  // Published on each catalog entry as `upstream_billing`, so nobody has to
-  // guess which requests burn plan quota and which burn token credits.
+  // How the operator pays for a model upstream. Three classes, published on each
+  // catalog entry as `upstream_billing`:
+  //   subscription = a flat-rate plan with plan quota (`subscriptionModelIds`:
+  //     Z.ai Coding Plan, Kimi Coding, MiniMax M Plan) — a bounded pool.
+  //   tokens = per-token upstream credit (every other model: AllModels, Numes) —
+  //     also a bounded pool, funded by the operator's money instead of a plan.
+  //   x402 = the caller pays the upstream per call over x402 (`x402ModelIds`).
+  //     Nothing is bounded and nothing is free: the router relays the upstream's
+  //     own challenge and never floats the cost, so a bearer key must not reach
+  //     such a model.
   const subscriptionModels = new Set((Array.isArray(subscriptionModelIds) ? subscriptionModelIds : []).map(id => String(id).toLowerCase()));
   const configuredLower = new Set(pricedModels.map(id => String(id).toLowerCase()));
   for (const id of subscriptionModels) if (!configuredLower.has(id)) throw new Error('subscriptionModelIds may only name configured models');
-  const upstreamBillingOf = id => (subscriptionModels.has(String(id).toLowerCase()) ? 'subscription' : 'tokens');
+  const x402Models = new Set((Array.isArray(x402ModelIds) ? x402ModelIds : []).map(id => String(id).toLowerCase()));
+  for (const id of x402Models) if (!configuredLower.has(id)) throw new Error('x402ModelIds may only name configured models');
+  for (const id of x402Models) if (subscriptionModels.has(id)) throw new Error('a model cannot be both a subscription and an x402 upstream');
+  const upstreamBillingOf = id => {
+    const key = String(id).toLowerCase();
+    if (subscriptionModels.has(key)) return 'subscription';
+    if (x402Models.has(key)) return 'x402';
+    return 'tokens';
+  };
   // Optional second upstream: Abliteration.ai (uncensored) models, routed on their
   // own key like the Kimi/OpenRouter special-cases above.
   const abliteratedIds = abliteratedModelIds === undefined ? Object.keys(ABLITERATED_CONTEXT) : abliteratedModelIds;

@@ -43,7 +43,9 @@ test('the live deployment excludes Antigravity and matches its billing ceiling',
     'k3', 'k3-256k', 'k3.1-pro', 'k3.1-pro-highspeed', 'kimi-for-coding', 'kimi-for-coding-highspeed',
     'minimax-m4',
   ]);
-  assert.equal(config.subscriptionModelIds.length + config.modelIds.filter(id => id !== 'auto' && !config.subscriptionModelIds.includes(id)).length, config.modelIds.length - 1, 'auto aside, every model is either subscription or tokens');
+  assert.equal(config.subscriptionModelIds.length + config.modelIds.filter(id => id !== 'auto' && !config.subscriptionModelIds.includes(id)).length, config.modelIds.length - 1, 'auto aside, every model is either subscription, tokens or x402');
+  assert.deepEqual(config.x402ModelIds, [], 'no caller-paid x402 upstream is configured yet');
+  assert.ok(config.x402ModelIds.every(id => !config.subscriptionModelIds.includes(id)), 'a model is never both a subscription and an x402 upstream');
   assert.ok(!config.subscriptionModelIds.includes('kimi-k3.1-pro'), 'kimi-k3.1-pro is the AllModels model paid per token, not the Kimi Coding subscription');
   for (const key of ['modelIds', 'autoTierOrder', 'expertModelIds', 'thinkingConsumingModelIds']) {
     assert.ok(config[key].every(id => !ANTIGRAVITY_MODELS.includes(id)), `${key} contains no Antigravity route`);

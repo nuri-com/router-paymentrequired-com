@@ -100,6 +100,7 @@
     "kimi-for-coding-highspeed",
     "minimax-m4"
   ],
+  "x402ModelIds": [],
   "fallbackOnQuota": false,
   "expertModelIds": [
     "k3.1-pro",

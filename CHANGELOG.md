@@ -1,3 +1,10 @@
+## 2026-12-10 — Third billing class: caller-paid x402 upstreams — eminmahrt
+
+- **Three classes:** `upstream_billing` is now `subscription` (flat-rate plan quota), `tokens` (operator credit) or `x402` (the caller pays the upstream per call). `x402ModelIds` in the deployment JSON names the third class; it must be a subset of `modelIds` and disjoint from `subscriptionModelIds`, and startup fails closed otherwise.
+- **Nothing is free in the x402 class:** the router relays the upstream's own challenge and never floats the cost, so a bearer key must not reach such a model. The refusal itself lands in the next slice; this one publishes the basis.
+- **Website:** the status table and the model detail name the third basis ("Per call (x402)"); a missing basis is still never presented as any of them.
+- **Tests:** three-class catalog test, two fail-closed config tests, one website label test; the live deployment asserts an empty `x402ModelIds`. postpriced 47/47, deployment + website green.
+
 ## 2026-12-05 — Deploy outage fixed, catalog names each model's upstream billing — eminmahrt
 
 - **Outage:** deploy run 47493404430 built `e00af33`, then failed with `unknown flag: --mount type`: `scripts/deploy.sh` passed every bind mount as ONE argument. The old container had already been removed, so nginx answered 502 until the router was restarted by hand from the card session with the live container contract on the new image. Proof afterwards: public `/healthz` revision `e00af33`, `minimax-m4` in `/v1/models`, unpaid chat 402.

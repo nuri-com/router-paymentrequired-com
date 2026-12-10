@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { readModels, filterModels, price, unsignedCommand, copyText, initSite, availabilityStatus } from './public/site.mjs';
+import { readModels, filterModels, price, unsignedCommand, copyText, initSite, availabilityStatus, upstreamBilling } from './public/site.mjs';
 
 const html = readFileSync(new URL('./public/index.html', import.meta.url), 'utf8');
 const css = readFileSync(new URL('./public/site.css', import.meta.url), 'utf8');
@@ -62,6 +62,13 @@ test('catalog validates shape, preserves exact IDs, sorts by ID and filters codi
   assert.equal(price('0'), '0 USDC');
   assert.equal(price('0.000001'), '0.000001 USDC');
   assert.equal(price('1', 'OTHER'), 'Not published');
+});
+
+test('the upstream basis names all three billing classes', () => {
+  assert.equal(upstreamBilling('subscription'), 'Subscription', 'a flat-rate plan with plan quota');
+  assert.equal(upstreamBilling('tokens'), 'Per token', 'the operator pays per token upstream');
+  assert.equal(upstreamBilling('x402'), 'Per call (x402)', 'the caller pays the upstream per call');
+  assert.equal(upstreamBilling(undefined), 'Not published', 'a missing basis is never presented as any of them');
 });
 
 test('status table includes unavailable models, safe labels, observations and due resets', async () => {
