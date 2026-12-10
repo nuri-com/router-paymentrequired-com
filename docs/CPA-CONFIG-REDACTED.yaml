@@ -1,0 +1,147 @@
+host: 127.0.0.1
+port: 8317
+auth-dir: /auth
+request-retry: 3
+max-retry-interval: 30
+routing:
+  strategy: round-robin
+quota-exceeded:
+  switch-project: true
+  switch-preview-model: true
+api-keys:
+- <redacted>
+openai-compatibility:
+- name: zai-coding
+  base-url: https://api.z.ai/api/coding/paas/v4
+  api-key-entries:
+  - api-key: <redacted>
+  models:
+  - name: glm-5.4
+    alias: glm-5.4
+  - name: glm-5.3
+    alias: glm-5.3
+  - name: glm-5.3-flash
+    alias: glm-5.3-flash
+  - name: glm-5.2
+    alias: glm-5.2
+  - name: glm-5.1
+    alias: glm-5.1
+  - name: glm-5-turbo
+    alias: glm-5-turbo
+  - name: glm-5
+    alias: glm-5
+  - name: glm-4.7
+    alias: glm-4.7
+  - name: glm-4.6
+    alias: glm-4.6
+  - name: glm-4.5
+    alias: glm-4.5
+  - name: glm-4.5-air
+    alias: glm-4.5-air
+- name: kimi
+  base-url: https://api.kimi.com/coding/v1
+  api-key-entries:
+  - api-key: <redacted>
+  models:
+  - name: k3.1-pro
+    alias: k3.1-pro
+  - name: k3.1-pro-highspeed
+    alias: k3.1-pro-highspeed
+  - name: k3
+    alias: k3
+  - name: k3-256k
+    alias: k3-256k
+  - name: kimi-for-coding
+    alias: kimi-for-coding
+  - name: kimi-for-coding-highspeed
+    alias: kimi-for-coding-highspeed
+- name: allmodels
+  base-url: https://api.allmodels.io/oai
+  headers:
+    User-Agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+  api-key-entries:
+  - api-key: <redacted>
+  models:
+  - name: deepseek/deepseek-v4.1-flash-abliterated:floor
+    alias: deepseek-v4.1-flash-abliterated-floor
+  - name: deepseek/deepseek-v4.1-flash-abliterated:nitro
+    alias: deepseek-v4.1-flash-abliterated-nitro
+  - name: deepseek/deepseek-v4.1-flash-ultrafast
+    alias: deepseek-v4.1-flash-ultrafast
+  - name: deepseek/deepseek-v4.1-flash-ultrafast:floor
+    alias: deepseek-v4.1-flash-ultrafast-floor
+  - name: deepseek/deepseek-v4.1-flash-ultrafast:nitro
+    alias: deepseek-v4.1-flash-ultrafast-nitro
+  - name: amazon/ergo-abliterated
+    alias: ergo-abliterated
+  - name: amazon/ergo-abliterated:floor
+    alias: ergo-abliterated-floor
+  - name: amazon/ergo-abliterated:nitro
+    alias: ergo-abliterated-nitro
+  - name: z-ai/glm-5.3-abliterated:floor
+    alias: glm-5.3-abliterated-floor
+  - name: z-ai/glm-5.3-abliterated:nitro
+    alias: glm-5.3-abliterated-nitro
+  - name: z-ai/glm-5.3-flash-abliterated:floor
+    alias: glm-5.3-flash-abliterated-floor
+  - name: z-ai/glm-5.3-flash-abliterated:nitro
+    alias: glm-5.3-flash-abliterated-nitro
+  - name: z-ai/glm-5.3-flash-ultrafast
+    alias: glm-5.3-flash-ultrafast
+  - name: z-ai/glm-5.3-flash-ultrafast:floor
+    alias: glm-5.3-flash-ultrafast-floor
+  - name: z-ai/glm-5.3-flash-ultrafast:nitro
+    alias: glm-5.3-flash-ultrafast-nitro
+  - name: moonshotai/kimi-k3.1-pro-abliterated:floor
+    alias: kimi-k3.1-pro-floor
+  - name: moonshotai/kimi-k3.1-pro-abliterated:nitro
+    alias: kimi-k3.1-pro-nitro
+  - name: qwen/qwen3.8-27b-abliterated:floor
+    alias: qwen3.8-27b-abliterated-floor
+  - name: qwen/qwen3.8-27b-abliterated:nitro
+    alias: qwen3.8-27b-abliterated-nitro
+  - name: deepseek/deepseek-v4.1-flash-abliterated
+    alias: deepseek-v4.1-flash-abliterated
+  - name: z-ai/glm-5.3-abliterated
+    alias: glm-5.3-abliterated
+  - name: z-ai/glm-5.3-flash-abliterated
+    alias: glm-5.3-flash-abliterated
+  - name: qwen/qwen3.8-27b-abliterated
+    alias: qwen3.8-27b-abliterated
+  - name: moonshotai/kimi-k3.1-pro-abliterated
+    alias: kimi-k3.1-pro
+  - name: deepseek/deepseek-v4.1-flash-abliterated
+    alias: deepseek-v4.1-flash-uncensored
+payload:
+  override:
+  - models:
+  - name: deepseek-v4.1-flash-abliterated
+    params:
+      provider.order: ["experiential", "lyber", "hopper", "refuseless"]
+      provider.allow_fallbacks: true
+  - models:
+  - name: glm-5.3-abliterated
+    params:
+      provider.order: ["abliteration", "experiential", "refuseless"]
+      provider.allow_fallbacks: true
+  - models:
+  - name: glm-5.3-flash-abliterated
+    params:
+      provider.order: ["experiential", "refuseless"]
+      provider.allow_fallbacks: true
+  - models:
+  - name: qwen3.8-27b-abliterated
+    params:
+      provider.order: ["audn"]
+      provider.allow_fallbacks: true
+  - models:
+  - name: deepseek-v4.1-flash-uncensored
+    params:
+      provider.order: ["experiential", "lyber", "hopper", "refuseless"]
+      provider.allow_fallbacks: true
+  - models:
+  - name: kimi-k3.1-pro
+    params:
+      provider.allow_fallbacks: true
+
+# auth reload 2026-12-05
