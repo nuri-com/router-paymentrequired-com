@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { readModels, filterModels, price, unsignedCommand, copyText, initSite, availabilityStatus, upstreamBilling } from './public/site.mjs';
 
@@ -352,6 +352,32 @@ test('the how-it-works section explains the gateway, free reads, the paid path, 
   assert.match(section, /expires after 10 minutes/);
   assert.match(section, /Settlement unknown/);
   assert.match(section, /Do not pay again/);
+});
+
+test('the how-it-works token block shows a copyable token call with a placeholder key', () => {
+  const section = html.slice(html.indexOf('<section id="how-it-works"'), html.indexOf('<section id="expert"'));
+  const block = section.slice(section.indexOf('<h3>Use an access token</h3>'), section.indexOf('<h3>Honest limits</h3>'));
+  assert.ok(block.length > 0, 'the token block sits between the billing classes and the honest limits');
+  assert.match(block, /<pre id="token-command"/);
+  assert.match(block, /data-copy="token-command"/);
+  assert.match(block, /curl -sS https:\/\/router\.paymentrequired\.com\/v1\/chat\/completions/);
+  assert.match(block, /-H 'Authorization: Bearer nuri_sk_\.\.\.'/, 'the example uses a placeholder, never a usable key');
+  assert.match(block, /free to you and spends the operator’s provider supply/);
+  assert.match(block, /subscription and tokens models answer, an x402 model answers 402 even with a key/);
+  assert.match(block, /stops the request with 401/);
+});
+
+test('no file under public/ contains a real nuri_sk_ key literal', () => {
+  const root = new URL('./public/', import.meta.url);
+  const walk = dir => readdirSync(dir, { withFileTypes: true }).flatMap(entry =>
+    entry.isDirectory() ? walk(new URL(`${entry.name}/`, dir)) : [new URL(entry.name, dir)]);
+  const files = walk(root);
+  assert.ok(files.length >= 4, 'the shipped site files are all scanned');
+  for (const file of files) {
+    assert.doesNotMatch(readFileSync(file, 'utf8'), /nuri_sk_[0-9a-f]{48}/, `real key literal in ${file.pathname}`);
+  }
+  // The placeholder itself must stay visible, otherwise the docs stop being copyable.
+  assert.match(html, /nuri_sk_\.\.\./);
 });
 
 test('the GitHub repository is linked from the hero action row and the footer nav', () => {

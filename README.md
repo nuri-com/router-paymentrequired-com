@@ -78,7 +78,7 @@ Tools exposed on `/mcp` (and `/mcp/`): `list_models` (free), `quote` (free), `ch
 
 See [Provider map and runtime behavior](docs/PROVIDERS.md) for every configured upstream, wrapper, and payment path.
 
-Every catalog entry carries `upstream_billing`: `subscription` for models served from a flat-rate plan (Z.ai Coding Plan, Kimi Coding, MiniMax M Plan) and `tokens` for models the operator pays per token upstream (the AllModels catalog, including `kimi-k3.1-pro`). The website's status table shows the same label for each model.
+Every catalog entry carries `upstream_billing`: `subscription` for models served from a flat-rate plan (Z.ai Coding Plan, Kimi Coding, MiniMax M Plan), `tokens` for models the operator pays per token upstream (the AllModels catalog, including `kimi-k3.1-pro`), and `x402` for caller-paid models. See [Billing classes](#billing-classes) for the third class and who may call what. The website's status table shows the same label for each model.
 
 | Tier / Upstream | Models | Context | Price (USDC: in / out per 1M + req fee) |
 | --- | --- | --- | --- |
@@ -207,6 +207,63 @@ MCP tools:
 | `chat` | Text messages, explicit model, optional `max_tokens` and private `request_id`; invoice followed by paid answer |
 
 The paid HTTP path preserves supported upstream fields, while MCP is text-only. Provider capabilities differ: accepting HTTP fields does not guarantee every model supports images or tools. Paid responses are buffered JSON; `stream:true` does not enable paid SSE. HTTP JSON parsing is capped at 100 MB; models retain their own context/output limits. Two concurrent unpaid generations and eight outstanding unexpired quotes bound admission, not total provider spending.
+
+## Billing classes
+
+Every catalog entry publishes `upstream_billing`: the class says who funds the upstream, and therefore who may call the model.
+
+| Class | Who funds the upstream | x402 paid request | Bearer / free access |
+| --- | --- | --- | --- |
+| `subscription` | the operator's flat-rate plan quota | yes | yes, while the plan still has quota |
+| `tokens` | the operator's prepaid credit | yes | yes, while the balance is above zero |
+| `x402` | the caller, per call | yes — the upstream's own `402` is relayed | **never** — a bearer token receives `402` |
+
+The `x402` class is caller-funded, so it never runs dry and is never free: the router relays the upstream challenge and never floats the cost. Only models that can answer right now are advertised in `GET /v1/models`; `GET /v1/models?all=1` lists every configured id and makes no availability claim.
+
+## Access tokens (skip x402)
+
+Endpoint: `POST https://router.paymentrequired.com/v1/chat/completions` (alias host `https://router.nuri.com`).
+
+An owner-issued key of the form `nuri_sk_<48 hex>` in `Authorization: Bearer` skips the `402` and is served from the operator's own supply:
+
+```sh
+curl -sS https://router.paymentrequired.com/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -H 'Authorization: Bearer nuri_sk_...' \
+  --data-raw '{"model":"MODEL_ID_FROM_CATALOG","messages":[{"role":"user","content":"Say hello."}],"max_tokens":64,"stream":false}'
+```
+
+Measured on the live deployment: no token answers `402`, a valid token answers `200` with `x-router-auth: api_key`, an invalid token answers `401`. The key also works on `/v1/auto/chat/completions` and `/mcp`.
+
+What a token covers:
+
+- **Free to the caller, not free to the operator.** It consumes operator supply: plan quota on a `subscription` model, prepaid credit on a `tokens` model. Per-key request and token counters are tracked.
+- **It never reaches an `x402`-class model.** A bearer token on a caller-paid model answers `402`; only a paid request is served.
+- **It fails closed.** An invalid or revoked key answers `401` and never triggers a paid fallback.
+
+Keys are issued, listed and revoked three ways — the secret is shown once at creation and only its SHA-256 hash is stored:
+
+```sh
+# 1. On the box
+router-auth key add <name>
+router-auth key list
+router-auth key revoke <id>
+
+# 2. From a laptop, against the same HTTP API
+ROUTER_URL=https://router.paymentrequired.com INTERNAL_BEARER=... \
+  node bin/router-auth.mjs key add <name>      # also: key list, key revoke <id>
+
+# 3. REST, with the internal bearer
+curl -sS -X POST https://router.paymentrequired.com/v1/internal/keys \
+  -H "Authorization: Bearer $INTERNAL_BEARER" -H 'Content-Type: application/json' \
+  -d '{"name":"alice"}'
+curl -sS https://router.paymentrequired.com/v1/internal/keys \
+  -H "Authorization: Bearer $INTERNAL_BEARER"
+curl -sS -X DELETE https://router.paymentrequired.com/v1/internal/keys/key_0123456789ab \
+  -H "Authorization: Bearer $INTERNAL_BEARER"
+```
+
+Never commit a key, put one in a prompt, or paste one into an issue. This repository ships only the placeholder `nuri_sk_...`.
 
 ## Optional BlockRun upstream
 
