@@ -24,6 +24,7 @@ import { createApp } from './server.mjs';
 import { MCP_PATH, PAID_TOOL } from './mcp.mjs';
 import { MAX_AUTHORIZED_ATOMIC, TARIFF, formatAtomic } from './metering.mjs';
 import { MODEL_TARIFFS, billUsageForModel } from './tariff.mjs';
+import { WEAVE_CHAT_URL, createWeaveClient } from './weave-upstream.mjs';
 
 const ENDPOINT = 'https://postpriced.invalid/v1/chat/completions';
 const NETWORK_BASE = 'eip155:8453';
@@ -51,7 +52,7 @@ async function listen(app) {
 // facilitator and a loopback upstream. Nothing here reaches a chain or a wallet.
 async function harness(t, opts = {}) {
   const counters = { verify: 0, settle: 0, inference: 0 };
-  const state = { upstreamStatus: 200, upstreamBody: undefined, usage: BASE_USAGE, gate: null, inflight: 0, maxInflight: 0, lastUpstreamBody: null, minimaxCalls: [], minimaxStatus: 200, minimaxError: null, minimaxBody: undefined };
+  const state = { upstreamStatus: 200, upstreamBody: undefined, usage: BASE_USAGE, gate: null, inflight: 0, maxInflight: 0, lastUpstreamBody: null, minimaxCalls: [], minimaxStatus: 200, minimaxError: null, minimaxBody: undefined, weaveCalls: [], weaveUrls: [], weaveAuth: [] };
   const seen = { verify: [], settle: [] };
   const payer = privateKeyToAccount(generatePrivateKey()); // fixture payer, unfunded
   const seller = privateKeyToAccount(generatePrivateKey()).address; // fixture seller
@@ -71,9 +72,19 @@ async function harness(t, opts = {}) {
     } finally { state.inflight--; }
   });
   const upstreamHost = await listen(upstream);
-  if (opts.minimaxKey) {
+  // Fixture key for the Weave route: a locally invented string that satisfies the
+  // documented charset, never a real credential.
+  const weaveClient = opts.weaveClient;
+  if (opts.minimaxKey || weaveClient) {
     const realFetch = globalThis.fetch;
     t.mock.method(globalThis, 'fetch', async (url, init) => {
+      if (String(url) === WEAVE_CHAT_URL) {
+        const request = JSON.parse(init.body);
+        state.weaveUrls.push(String(url));
+        state.weaveAuth.push(init.headers.Authorization);
+        state.weaveCalls.push(request);
+        return Response.json({ ...FIXTURE_BODY, model: request.model, usage: state.usage });
+      }
       if (String(url) !== 'https://api.minimax.io/v1/chat/completions') return realFetch(url, init);
       const request = JSON.parse(init.body);
       assert.equal(init.headers.Authorization, `Bearer ${opts.minimaxKey}`);
@@ -92,7 +103,7 @@ async function harness(t, opts = {}) {
       return { success: true, payer: payment.payload.authorization.from, network: NETWORK_BASE, transaction: TRANSACTION, amount: requirements.amount };
     },
   };
-  const core = await createApp({ paymentMode: 'exact-after-answer', network: NETWORK_BASE, sellerAddress: seller, endpoint: ENDPOINT, endpointAliases: opts.endpointAliases, upstreamKey: 'unit-fixture-key', upstreamUrl: `${upstreamHost.url}/v1/chat/completions`, dbPath: ':memory:', modelIds: opts.modelIds ?? MODEL_IDS, facilitator, internalBearer: opts.internalBearer, adaptiveThinkingModelIds: opts.adaptiveThinkingModelIds, thinkingConsumingModelIds: opts.thinkingConsumingModelIds, answerableModelIds: opts.answerableModelIds, abliteratedModelIds: opts.abliteratedModelIds, subscriptionModelIds: opts.subscriptionModelIds, x402ModelIds: opts.x402ModelIds, autoTierOrder: opts.autoTierOrder, fallbackOnQuota: opts.fallbackOnQuota, minimaxKey: opts.minimaxKey });
+  const core = await createApp({ paymentMode: 'exact-after-answer', network: NETWORK_BASE, sellerAddress: seller, endpoint: ENDPOINT, endpointAliases: opts.endpointAliases, upstreamKey: 'unit-fixture-key', upstreamUrl: `${upstreamHost.url}/v1/chat/completions`, dbPath: ':memory:', modelIds: opts.modelIds ?? MODEL_IDS, facilitator, internalBearer: opts.internalBearer, adaptiveThinkingModelIds: opts.adaptiveThinkingModelIds, thinkingConsumingModelIds: opts.thinkingConsumingModelIds, answerableModelIds: opts.answerableModelIds, abliteratedModelIds: opts.abliteratedModelIds, subscriptionModelIds: opts.subscriptionModelIds, x402ModelIds: opts.x402ModelIds, autoTierOrder: opts.autoTierOrder, fallbackOnQuota: opts.fallbackOnQuota, minimaxKey: opts.minimaxKey, weaveClient: opts.weaveClient, weaveModelIds: opts.weaveModelIds });
   const gate = await listen(core.app);
   t.after(async () => {
     await new Promise(r => gate.server.close(r));
@@ -898,4 +909,51 @@ test('an x402-class model stays sellable and is never background-probed', async 
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: ids[1] }),
   });
   assert.equal(rejected.status, 400, 'the public tester refuses an x402 model');
+});
+
+// Weave Router upstream: token-billed by the router's own tariff, routed directly to
+// the Weave chat URL with the operator key from the environment.
+const WEAVE_FIXTURE_KEY = 'fixture-weave-key-not-a-credential';
+
+test('a weave model is routed to the Weave chat URL with its own key and mapped upstream id', async t => {
+  const ids = [MODEL_IDS[0], 'claude-opus-5-5', 'claude-sonnet-5-5-high'];
+  const internalBearer = '0123456789abcdef0123456789abcdef';
+  const h = await harness(t, {
+    modelIds: ids,
+    internalBearer,
+    weaveModelIds: ['claude-opus-5-5', 'claude-sonnet-5-5-high'],
+    weaveClient: createWeaveClient({ apiKey: WEAVE_FIXTURE_KEY }),
+  });
+  const { res } = await h.unpaid('claude-opus-5-5');
+  assert.equal(res.status, 402, 'the answer was generated upstream and metered');
+  assert.equal(h.counters.inference, 0, 'the loopback CPA upstream was never called for a weave model');
+  assert.deepEqual(h.state.weaveUrls, [WEAVE_CHAT_URL]);
+  assert.deepEqual(h.state.weaveAuth, [`Bearer ${WEAVE_FIXTURE_KEY}`]);
+  assert.equal(h.state.weaveCalls[0].model, 'claude-opus-5-5', 'a base id is sent verbatim');
+
+  // The router-level `-high` label is not an upstream id: it must map to the base model.
+  const high = await h.unpaid('claude-sonnet-5-5-high');
+  assert.equal(high.res.status, 402);
+  assert.equal(h.state.weaveCalls.length, 2);
+  assert.equal(h.state.weaveCalls[1].model, 'claude-sonnet-5-5', '-high maps to the Weave base id');
+  assert.equal(h.counters.inference, 0);
+
+  const health = await (await fetch(`${h.url}/healthz`)).json();
+  assert.deepEqual(health.weave, { enabled: true, models: 2 });
+  // Weave is billed by the router's own tariff, so it is never a subscription model.
+  const catalog = (await (await fetch(`${h.url}/v1/models?all=1`)).json()).data;
+  assert.equal(catalog.find(model => model.id === 'claude-opus-5-5').upstream_billing, 'tokens');
+  // The background prober keeps covering weave models: they are only excluded from
+  // the probe set for blockrun, numes, x402 and `auto`.
+  const probe = await fetch(`${h.url}/internal/health/credits?model=claude-opus-5-5`, { headers: { Authorization: `Bearer ${internalBearer}` } });
+  assert.equal(probe.status, 200, 'a weave model is a background health-probe target');
+});
+
+test('startup fails closed when weave ids are configured without a client or with a foreign id', async () => {
+  const base = { paymentMode: 'exact-after-answer', network: NETWORK_BASE, sellerAddress: '0xb36322bF12b2d0260d2700fdDf7328774f88722E', endpoint: ENDPOINT, upstreamKey: 'unit-fixture-key', upstreamUrl: 'http://127.0.0.1:8317/v1/chat/completions', dbPath: ':memory:', modelIds: [...MODEL_IDS, 'claude-opus-5-5'] };
+  await assert.rejects(createApp({ ...base, weaveModelIds: ['claude-opus-5-5'] }), /Configured Weave models require a Weave client/);
+  await assert.rejects(
+    createApp({ ...base, weaveModelIds: [MODEL_IDS[0]], weaveClient: createWeaveClient({ apiKey: WEAVE_FIXTURE_KEY }) }),
+    /Weave models must be Weave model ids and be included in modelIds/,
+  );
 });
