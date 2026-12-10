@@ -44,7 +44,7 @@ export OPENAI_API_KEY="<credit_key>"
 - Check remaining balance anytime: `GET https://router.nuri.com/v1/credits` with `Authorization: Bearer <credit_key>`.
 - **Thinking levels work identically to OpenRouter / OpenAI / Anthropic:** defaults to `reasoning_effort: "max"` and full context (`1M` on frontier models, `65536` max output tokens) unless you pass `reasoning_effort`, OpenRouter `reasoning: {"effort":"..."}`, or Anthropic `thinking: {"type":"enabled","budget_tokens":...}`.
 - **Friend/coworker API keys (`nuri_sk_*`):** bearer keys created via `router-auth key add <name>` (or `/v1/internal/keys`) bypass 402 on `/v1/chat/completions` (JSON + realtime SSE), `/v1/auto/chat/completions`, and `/mcp`, track per-key request/token usage, and fail closed (`401`) on invalid/revoked keys.
-- **Strict availability & smart auto-routing:** explicit models on the public paid and API-key paths enforce strict availability (`fallbackOnQuota: false`) — cooled-down or unreachable models are hidden from `/v1/models`, return `429`/`503` with `reset_at` instead of silently downgrading, and auto-reappear within 60s once `reset_at` passes. The internal bearer endpoint `/v1/internal/chat/completions` fails over by default to the next healthy model when the requested one is exhausted (the answer carries `X-Router-Model`); send `X-No-Fallback: 1` for the strict per-model answer. Use **`POST /v1/auto/chat/completions`** (or `"model": "auto"`) for deterministic task-based tier routing (`fast` / `balanced` / `frontier`) across healthy models (`X-Router-Model`, `X-Router-Auto-Tier`, `X-Router-Auto-Reason`).
+- **Strict availability & smart auto-routing:** explicit models on the public paid and API-key paths enforce strict availability (`fallbackOnQuota: false`) — cooled-down or unreachable models are hidden from `/v1/models`, return `429`/`503` with `reset_at` instead of silently downgrading, and auto-reappear within 60s once `reset_at` passes. The internal bearer endpoint `/v1/internal/chat/completions` fails over by default to the next healthy model when the requested one is exhausted (the answer carries `X-Router-Model`); send `X-No-Fallback: 1` for the strict per-model answer. Use **`POST /v1/auto/chat/completions`** (or `"model": "auto"`) for deterministic task-based tier routing (`fast` / `balanced` / `frontier`) across healthy models (`X-Router-Model`, `X-Router-Auto-Tier`, `X-Router-Auto-Reason`). Healthy `minimax-m4` is always first; the remaining candidates follow `autoTierOrder`.
 - **No rate limits on the request path:** the router imposes no outstanding-quote, concurrency or per-payer cap on chat generation — an upstream's own quota (`429` with the provider's message) is passed through, never a router throttle.
 
 ## Quickstart 2 — Connect MCP or dispatch a job (pay per call, no credit needed)
@@ -76,7 +76,9 @@ Tools exposed on `/mcp` (and `/mcp/`): `list_models` (free), `quote` (free), `ch
 
 ## Current models & pricing (`GET /v1/models`, tariff `beta-3`)
 
-Every catalog entry carries `upstream_billing`: `subscription` for models served from a flat-rate plan (Z.ai Coding Plan, Kimi Coding, Google Antigravity, MiniMax M Plan) and `tokens` for models the operator pays per token upstream (the AllModels catalog, including `kimi-k3.1-pro`). The website's status table shows the same label for each model.
+See [Provider map and runtime behavior](docs/PROVIDERS.md) for every configured upstream, wrapper, and payment path.
+
+Every catalog entry carries `upstream_billing`: `subscription` for models served from a flat-rate plan (Z.ai Coding Plan, Kimi Coding, MiniMax M Plan), `tokens` for models the operator pays per token upstream (the AllModels catalog, including `kimi-k3.1-pro`), and `x402` for caller-paid models. See [Billing classes](#billing-classes) for the third class and who may call what. The website's status table shows the same label for each model.
 
 | Tier / Upstream | Models | Context | Price (USDC: in / out per 1M + req fee) |
 | --- | --- | --- | --- |
@@ -90,7 +92,7 @@ Every catalog entry carries `upstream_billing`: `subscription` for models served
 | **MiniMax M4 (+2% margin)** | `minimax-m4` | 1M | `$0.816 / $3.162 + $0.002` |
 | **AllModels (+2% margin)** | `glm-5.3-abliterated` (1M), `qwen3.8-27b-abliterated` (256K) | 1M / 256K | `$3.2283 / $5.3805` · `$2.1522 / $8.6088` (`+$0.002`) |
 
-No OpenRouter, Google Antigravity, direct Anthropic, or Codex accounts are used. Operators manage auth & friend keys on the server via `router-auth kimi|kimi-key|minimax-key|zai-key|key|status`.
+No OpenRouter, direct Anthropic, or Codex accounts are used. Operators manage auth & friend keys on the server via `router-auth kimi|kimi-key|minimax-key|zai-key|key|status`.
 
 ## Logs
 
@@ -126,6 +128,8 @@ curl -fsS https://router.paymentrequired.com/v1/models
 ```
 
 Use an exact `data[].id` from that response. Availability changes with upstream health; a configured model is not necessarily available. Read each model's `payment.pricing`, not a historical model count or a guessed provider name.
+
+For Pi and other clients that need every configured ID, including temporarily unavailable models and virtual `auto`, use `GET /v1/models?all=1`. This read-only view does not change the healthy-only default or MCP `list_models`. The included [Pi provider extension](clients/README.md#pi-live-model-discovery) refreshes this full catalog when Pi starts or its model picker opens.
 
 ### Connect Codex
 
@@ -183,7 +187,7 @@ Expected: HTTP `402`, not an answer. Do not paste a real invoice token, payment,
 
 | Endpoint | Purpose |
 | --- | --- |
-| `GET /v1/models` | Health-filtered model IDs, per-model prices, payment metadata |
+| `GET /v1/models` | Health-filtered model IDs, per-model prices, payment metadata; add `?all=1` for every configured ID |
 | `GET /healthz` | Process/build metadata and `orbs_healthy` reachability; not a guarantee every provider is available |
 | `GET /v1/model-tests` | All configured paid and token-only models, prices where published, sanitized status and reset timestamps |
 | `POST /v1/model-tests` | Fixed mini-test; send only `{"model":"MODEL_ID"}`. Free for visitors; consumes operator provider credits |
@@ -204,6 +208,63 @@ MCP tools:
 
 The paid HTTP path preserves supported upstream fields, while MCP is text-only. Provider capabilities differ: accepting HTTP fields does not guarantee every model supports images or tools. Paid responses are buffered JSON; `stream:true` does not enable paid SSE. HTTP JSON parsing is capped at 100 MB; models retain their own context/output limits. Two concurrent unpaid generations and eight outstanding unexpired quotes bound admission, not total provider spending.
 
+## Billing classes
+
+Every catalog entry publishes `upstream_billing`: the class says who funds the upstream, and therefore who may call the model.
+
+| Class | Who funds the upstream | x402 paid request | Bearer / free access |
+| --- | --- | --- | --- |
+| `subscription` | the operator's flat-rate plan quota | yes | yes, while the plan still has quota |
+| `tokens` | the operator's prepaid credit | yes | yes, while the balance is above zero |
+| `x402` | the caller, per call | yes — the upstream's own `402` is relayed | **never** — a bearer token receives `402` |
+
+The `x402` class is caller-funded, so it never runs dry and is never free: the router relays the upstream challenge and never floats the cost. Only models that can answer right now are advertised in `GET /v1/models`; `GET /v1/models?all=1` lists every configured id and makes no availability claim.
+
+## Access tokens (skip x402)
+
+Endpoint: `POST https://router.paymentrequired.com/v1/chat/completions` (alias host `https://router.nuri.com`).
+
+An owner-issued key of the form `nuri_sk_<48 hex>` in `Authorization: Bearer` skips the `402` and is served from the operator's own supply:
+
+```sh
+curl -sS https://router.paymentrequired.com/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -H 'Authorization: Bearer nuri_sk_...' \
+  --data-raw '{"model":"MODEL_ID_FROM_CATALOG","messages":[{"role":"user","content":"Say hello."}],"max_tokens":64,"stream":false}'
+```
+
+Measured on the live deployment: no token answers `402`, a valid token answers `200` with `x-router-auth: api_key`, an invalid token answers `401`. The key also works on `/v1/auto/chat/completions` and `/mcp`.
+
+What a token covers:
+
+- **Free to the caller, not free to the operator.** It consumes operator supply: plan quota on a `subscription` model, prepaid credit on a `tokens` model. Per-key request and token counters are tracked.
+- **It never reaches an `x402`-class model.** A bearer token on a caller-paid model answers `402`; only a paid request is served.
+- **It fails closed.** An invalid or revoked key answers `401` and never triggers a paid fallback.
+
+Keys are issued, listed and revoked three ways — the secret is shown once at creation and only its SHA-256 hash is stored:
+
+```sh
+# 1. On the box
+router-auth key add <name>
+router-auth key list
+router-auth key revoke <id>
+
+# 2. From a laptop, against the same HTTP API
+ROUTER_URL=https://router.paymentrequired.com INTERNAL_BEARER=... \
+  node bin/router-auth.mjs key add <name>      # also: key list, key revoke <id>
+
+# 3. REST, with the internal bearer
+curl -sS -X POST https://router.paymentrequired.com/v1/internal/keys \
+  -H "Authorization: Bearer $INTERNAL_BEARER" -H 'Content-Type: application/json' \
+  -d '{"name":"alice"}'
+curl -sS https://router.paymentrequired.com/v1/internal/keys \
+  -H "Authorization: Bearer $INTERNAL_BEARER"
+curl -sS -X DELETE https://router.paymentrequired.com/v1/internal/keys/key_0123456789ab \
+  -H "Authorization: Bearer $INTERNAL_BEARER"
+```
+
+Never commit a key, put one in a prompt, or paste one into an issue. This repository ships only the placeholder `nuri_sk_...`.
+
 ## Optional BlockRun upstream
 
 `blockrun/*` model IDs can route non-stream chat through **l402.space → BlockRun**. The router pays the upstream x402/USDC receipt with a Nuri wallet and invoices the customer that exact receipt plus **2%**, rounded upward. This is cost-plus billing, not token-tariff billing. Existing models and payment flows are unchanged; prepaid streaming is disabled for BlockRun models.
@@ -220,7 +281,7 @@ These routes exist only when `INTERNAL_BEARER` is configured and require that be
 - `/v1/internal/chat/completions`: upstream passthrough, including realtime SSE; no router payment. This is **not public free inference** and can consume provider credits.
 - `/internal/health/credits`: cached provider health. `?probe=1` performs inference; do not treat it as a read-only check.
 
-Internal streaming, model shaping, optional OpenRouter free-model routing, and immediate quota feedback are preserved. Legacy internal requests for retired Gemini 4 Neon execute on `kimi-k3.1-pro` and return `X-Router-Model: kimi-k3.1-pro`, keeping older orchestrators on Kimi with their requested reasoning level; the retired ID remains absent from every catalog. Other retired Antigravity IDs return HTTP 429 for legacy failover. Private credentials never belong in the public config, repository, screenshots, or logs.
+Internal streaming, model shaping, optional OpenRouter free-model routing, and immediate quota feedback are preserved. Removed provider IDs are absent from every catalog and receive the normal unknown-model response. Private credentials never belong in the public config, repository, screenshots, or logs.
 
 ### Retired upstreams
 
@@ -251,7 +312,7 @@ The same provider route serves paid chat, internal token access (including SSE),
 
 ### MiniMax M4 (M Plan)
 
-`minimax-m4` is MiniMax's `MiniMax-M4` (released 2026-12-03, 1M context, text, image and video input) on the operator's MiniMax M Plan through the plan's OpenAI-compatible endpoint `https://api.minimax.io/v1`. Inject the plan's API key (prefix `sk-cp-`) as `MINIMAX_API_KEY` through the server's secret configuration; never commit it. Startup refuses the ID without a valid key. M4 always reasons and cannot switch thinking off: the router sends `reasoning_effort: max` unless the caller sets `low`, `medium`, `high` or `xhigh`, and `low` for probes and the public mini-tests. The route serves paid chat, internal token access (including SSE), health probes and public mini-tests; `minimax-m4` is the second model in the frontier order behind `k3.1-pro`. Prices are the router's published tariff (MiniMax's M4 API price plus 2% margin), not a claim about MiniMax's own pricing. The model consumes the operator's shared plan quota.
+`minimax-m4` is MiniMax's `MiniMax-M4` (released 2026-12-03, 1M context, text, image and video input) on the operator's MiniMax M Plan through the plan's OpenAI-compatible endpoint `https://api.minimax.io/v1`. Inject the plan's API key (prefix `sk-cp-`) as `MINIMAX_API_KEY` through the server's secret configuration; never commit it. Startup refuses the ID without a valid key. M4 always reasons and cannot switch thinking off: the router sends `reasoning_effort: max` unless the caller sets `low`, `medium`, `high` or `xhigh`, and `low` for probes and the public mini-tests. The route serves paid chat, internal token access (including SSE), health probes and public mini-tests; healthy `minimax-m4` is first in every automatic tier and the first fallback, followed by the remaining `autoTierOrder`. Prices are the router's published tariff (MiniMax's M4 API price plus 2% margin), not a claim about MiniMax's own pricing. The model consumes the operator's shared plan quota.
 
 ### Abliterated allmodels models (CPA)
 
@@ -333,6 +394,16 @@ Status refresh does not run inference. Existing operator/background probes suppl
 The website's **Test selected model** button sends only `Reply with exactly OK.` with a 64-token limit and a 20-second timeout. It does not connect a wallet, issue an invoice, or charge a customer. Empty responses are not successful text answers; a failed tiny test is not proof that a larger request cannot work.
 
 Public checks share a durable limit of **20 new tests per rolling hour**, two simultaneous tests, and a **60-second result cache**. Cached results show their original timestamp and duration. Repeated clicks cannot change the prompt or token budget. Operator/background probes have their existing separate limits. Page loading performs no inference.
+
+## Website
+
+`public/index.html` is served by the router itself (`express.static` on `public/`) at **https://router.paymentrequired.com**; **https://router.nuri.com** is the documented alias for the same deployment. There is no build step: the files in `public/` are the shipped files.
+
+The page loads exactly one script, `public/site.mjs`, and one stylesheet, `public/site.css`. No CDN, no external script or stylesheet, and no CSP header is involved; this is a payments page, so nothing is fetched from a third party. The architecture diagram is a committed, pre-rendered inline `<svg>` — there is no Mermaid runtime and the figure renders with JavaScript off. Its Mermaid source stays editable in a `<details>` block directly under the figure; edit the source, re-render, and commit the SVG.
+
+The canonical URL is `https://router.paymentrequired.com/` (`<link rel="canonical">`, plus `og:` and `twitter:` share metadata). There is no `og:image`: no such asset exists yet, and claiming one would advertise a capability the site does not have.
+
+`website.test.mjs` guards the static page: unique element ids, working fragment targets, the five status-table column headers, no invented model names, share metadata without `og:image`, a single local script, and the uniquely prefixed diagram ids.
 
 ## Develop and verify
 

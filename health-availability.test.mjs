@@ -373,8 +373,7 @@ test('background probe forwards answerable shaping: thinking disabled with a rea
 test('internal chat fails over by default when the requested model is exhausted; X-No-Fallback stays strict', async t => {
   const h = await harness(t, { modelIds: [PAID, 'k3.1-pro'], kimiKey: KIMI_KEY, openrouterFreeModelIds: [] });
   await h.probe();
-  // The incident of 2026-12-05: Google Antigravity answers RESOURCE_EXHAUSTED for
-  // the selected model while another provider is healthy.
+  // A selected model can exhaust its quota while another provider is healthy.
   const harnessFetch = globalThis.fetch;
   const tried = [];
   t.mock.method(globalThis, 'fetch', async (url, opts) => {
@@ -419,7 +418,7 @@ test('/v1/internal/quota and /v1/internal/health report buckets, cooldown ISO re
   assert.equal(defCpa.status, 200);
   assert.equal(h.state.paidCalls.at(-1).body.reasoning_effort, 'max', 'CPA models default to max thinking effort');
 
-  // Simulate model_cooldown with an ISO quotaResetTimeStamp on Antigravity model.
+  // Simulate model_cooldown with an ISO quotaResetTimeStamp on the CPA model.
   const resetIso = '2026-11-25T12:00:00.000Z';
   h.state.status = 429;
   h.state.payload = { error: { code: 'model_cooldown', last_upstream_error: `quotaResetTimeStamp: ${resetIso}` } };
@@ -430,9 +429,9 @@ test('/v1/internal/quota and /v1/internal/health report buckets, cooldown ISO re
     assert.equal(q.status, 'ok');
     assert.equal(q.buckets.kimi.status, 'ok');
     assert.equal(q.buckets.kimi.remaining_pct, 100);
-    assert.equal(q.buckets.antigravity.status, 'model_cooldown');
-    assert.equal(q.buckets.antigravity.reset_at, resetIso);
-    assert.equal(q.buckets.antigravity.remaining_pct, 0);
+    assert.equal(q.buckets.allmodels.status, 'model_cooldown');
+    assert.equal(q.buckets.allmodels.reset_at, resetIso);
+    assert.equal(q.buckets.allmodels.remaining_pct, 50, 'one CPA model is healthy and one is cooling down');
     const paidRow = q.models.find(m => m.id === PAID);
     assert.equal(paidRow.status, 'model_cooldown');
     assert.equal(paidRow.reset_at, resetIso);
@@ -445,31 +444,32 @@ test('/v1/internal/quota and /v1/internal/health report buckets, cooldown ISO re
 
 test('auto virtual tier and fallbackOnQuota downgrade to highest healthy model on cooldown or 429, and classify zai bucket', async t => {
   const h = await harness(t, {
-    modelIds: ['auto', 'gemini-4-hydrogen-xhigh', 'glm-5.4', 'deepseek-v4.1-flash-abliterated'],
-    autoTierOrder: ['gemini-4-hydrogen-xhigh', 'glm-5.4', 'deepseek-v4.1-flash-abliterated'],
+    modelIds: ['auto', 'minimax-m4', 'glm-5.4', 'deepseek-v4.1-flash-abliterated'],
+    autoTierOrder: ['minimax-m4', 'glm-5.4', 'deepseek-v4.1-flash-abliterated'],
     fallbackOnQuota: true,
+    minimaxKey: MINIMAX_KEY,
     openrouterFreeModelIds: [],
   });
   await h.probe();
-  // Auto picks top tier (gemini-4-hydrogen-xhigh) when all healthy.
+  // Auto picks the first configured model when all healthy.
   const first = await fetch(h.url + '/v1/internal/chat/completions', {
     method: 'POST', headers: h.headers,
     body: JSON.stringify({ model: 'auto', messages: [{ role: 'user', content: 'hi' }] }),
   });
   assert.equal(first.status, 200);
-  assert.equal(first.headers.get('x-router-model'), 'gemini-4-hydrogen-xhigh');
+  assert.equal(first.headers.get('x-router-model'), 'minimax-m4');
 
-  // Put hydrogen in cooldown -> auto & explicit hydrogen request seamlessly route to glm-5.4 (zai).
-  h.core.health.record({ model: 'gemini-4-hydrogen-xhigh', status: 'quota_cooldown', severity: 'warn', detail: 'cooldown', resets_in_seconds: 3600 });
+  // Cool down the preferred model -> auto and an explicit request move to glm-5.4.
+  h.core.health.record({ model: 'minimax-m4', status: 'quota_cooldown', severity: 'warn', detail: 'cooldown', resets_in_seconds: 3600 });
   const downgraded = await fetch(h.url + '/v1/internal/chat/completions', {
     method: 'POST', headers: h.headers,
-    body: JSON.stringify({ model: 'gemini-4-hydrogen-xhigh', messages: [{ role: 'user', content: 'hi' }] }),
+    body: JSON.stringify({ model: 'minimax-m4', messages: [{ role: 'user', content: 'hi' }] }),
   });
   assert.equal(downgraded.status, 200);
   assert.equal(downgraded.headers.get('x-router-model'), 'glm-5.4');
-  assert.equal(downgraded.headers.get('x-router-fallback-from'), 'gemini-4-hydrogen-xhigh');
+  assert.equal(downgraded.headers.get('x-router-fallback-from'), 'minimax-m4');
 
-  // Quota classifies glm-5.4 under zai bucket and reports active auto model while hydrogen is cooled down.
+  // Quota classifies glm-5.4 under zai and reports the next active auto model.
   const q = await (await fetch(h.url + '/v1/internal/quota', { headers: h.headers })).json();
   assert.equal(q.buckets.zai.status, 'ok');
   assert.equal(q.auto.active_model, 'glm-5.4');
@@ -478,10 +478,44 @@ test('auto virtual tier and fallbackOnQuota downgrade to highest healthy model o
   // X-No-Fallback disables downgrade for diagnostic probes (and a 200 answer heals it back).
   const strict = await fetch(h.url + '/v1/internal/chat/completions', {
     method: 'POST', headers: { ...h.headers, 'X-No-Fallback': '1' },
-    body: JSON.stringify({ model: 'gemini-4-hydrogen-xhigh', messages: [{ role: 'user', content: 'hi' }] }),
+    body: JSON.stringify({ model: 'minimax-m4', messages: [{ role: 'user', content: 'hi' }] }),
   });
   assert.equal(strict.status, 200);
-  assert.equal(strict.headers.get('x-router-model'), 'gemini-4-hydrogen-xhigh');
+  assert.equal(strict.headers.get('x-router-model'), 'minimax-m4');
+});
+
+test('quota omits active auto and auto returns 503 when every candidate is unavailable', async t => {
+  const h = await harness(t, {
+    modelIds: ['auto', 'minimax-m4', 'glm-5.4'],
+    autoTierOrder: ['minimax-m4', 'glm-5.4'],
+    minimaxKey: MINIMAX_KEY,
+    openrouterFreeModelIds: [],
+  });
+  await h.probe();
+  for (const model of ['minimax-m4', 'glm-5.4']) h.core.health.record({ model, status: 'quota_cooldown', severity: 'warn', resets_in_seconds: 3600 });
+  const quota = await (await fetch(h.url + '/v1/internal/quota', { headers: h.headers })).json();
+  assert.equal(quota.auto, undefined, 'no concrete model is presented as active without a servable candidate');
+  const response = await fetch(h.url + '/v1/internal/chat/completions', {
+    method: 'POST', headers: h.headers,
+    body: JSON.stringify({ model: 'auto', messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(response.status, 503);
+});
+
+test('full catalog discovery is opt-in, read-only and separate from healthy discovery', async t => {
+  const h = await harness(t, {
+    modelIds: ['auto', PAID, 'minimax-m4'],
+    autoTierOrder: ['minimax-m4', PAID],
+    minimaxKey: MINIMAX_KEY,
+  });
+  const full = async () => (await (await fetch(h.url + '/v1/models?all=1')).json()).data.map(model => model.id);
+  assert.deepEqual(await h.catalog(), [], 'ordinary discovery stays fail-closed before health evidence');
+  assert.deepEqual(await full(), ['auto', PAID, 'minimax-m4'], 'Pi can retrieve every configured ID including virtual auto');
+  assert.equal(h.state.paidCalls.length, 0, 'full discovery performs no CPA inference');
+  assert.equal(h.state.minimaxCalls.length, 0, 'full discovery performs no MiniMax inference');
+  await h.probe();
+  assert.deepEqual(await h.catalog(), ['auto', PAID, 'minimax-m4', FREE]);
+  assert.deepEqual(await full(), ['auto', PAID, 'minimax-m4'], 'the full view remains configured, not a health claim');
 });
 
 test('MiniMax M4 routes paid, internal, health and public tests through the M Plan key under its upstream model ID', async t => {

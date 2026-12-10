@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 import express from 'express';
 import { once } from 'node:events';
 import { request as httpRequest } from 'node:http';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { ExactEvmScheme as ExactEvmClient } from '@x402/evm/exact/client';
 import { decodePaymentRequiredHeader, encodePaymentSignatureHeader } from '@x402/core/http';
@@ -24,6 +24,7 @@ import { createApp } from './server.mjs';
 import { MCP_PATH, PAID_TOOL } from './mcp.mjs';
 import { MAX_AUTHORIZED_ATOMIC, TARIFF, formatAtomic } from './metering.mjs';
 import { MODEL_TARIFFS, billUsageForModel } from './tariff.mjs';
+import { WEAVE_CHAT_URL, createWeaveClient } from './weave-upstream.mjs';
 
 const ENDPOINT = 'https://postpriced.invalid/v1/chat/completions';
 const NETWORK_BASE = 'eip155:8453';
@@ -51,7 +52,7 @@ async function listen(app) {
 // facilitator and a loopback upstream. Nothing here reaches a chain or a wallet.
 async function harness(t, opts = {}) {
   const counters = { verify: 0, settle: 0, inference: 0 };
-  const state = { upstreamStatus: 200, upstreamBody: undefined, usage: BASE_USAGE, gate: null, inflight: 0, maxInflight: 0, lastUpstreamBody: null };
+  const state = { upstreamStatus: 200, upstreamBody: undefined, usage: BASE_USAGE, gate: null, inflight: 0, maxInflight: 0, lastUpstreamBody: null, minimaxCalls: [], minimaxStatus: 200, minimaxError: null, minimaxBody: undefined, weaveCalls: [], weaveUrls: [], weaveAuth: [] };
   const seen = { verify: [], settle: [] };
   const payer = privateKeyToAccount(generatePrivateKey()); // fixture payer, unfunded
   const seller = privateKeyToAccount(generatePrivateKey()).address; // fixture seller
@@ -71,6 +72,29 @@ async function harness(t, opts = {}) {
     } finally { state.inflight--; }
   });
   const upstreamHost = await listen(upstream);
+  // Fixture key for the Weave route: a locally invented string that satisfies the
+  // documented charset, never a real credential.
+  const weaveClient = opts.weaveClient;
+  if (opts.minimaxKey || weaveClient) {
+    const realFetch = globalThis.fetch;
+    t.mock.method(globalThis, 'fetch', async (url, init) => {
+      if (String(url) === WEAVE_CHAT_URL) {
+        const request = JSON.parse(init.body);
+        state.weaveUrls.push(String(url));
+        state.weaveAuth.push(init.headers.Authorization);
+        state.weaveCalls.push(request);
+        return Response.json({ ...FIXTURE_BODY, model: request.model, usage: state.usage });
+      }
+      if (String(url) !== 'https://api.minimax.io/v1/chat/completions') return realFetch(url, init);
+      const request = JSON.parse(init.body);
+      assert.equal(init.headers.Authorization, `Bearer ${opts.minimaxKey}`);
+      state.minimaxCalls.push(request);
+      if (state.minimaxError) throw state.minimaxError;
+      return Response.json(state.minimaxStatus === 200
+        ? (state.minimaxBody !== undefined ? state.minimaxBody : { ...FIXTURE_BODY, model: request.model, usage: state.usage })
+        : { error: { code: 429, message: 'fixture MiniMax quota exhausted' } }, { status: state.minimaxStatus });
+    });
+  }
   const facilitator = {
     getSupported: async () => ({ kinds: [{ x402Version: 2, scheme: 'exact', network: NETWORK_BASE }], signers: { 'eip155:*': [] } }),
     verify: async (payment, requirements) => { counters.verify++; seen.verify.push(requirements); return { isValid: true, payer: payment.payload.authorization.from }; },
@@ -79,7 +103,7 @@ async function harness(t, opts = {}) {
       return { success: true, payer: payment.payload.authorization.from, network: NETWORK_BASE, transaction: TRANSACTION, amount: requirements.amount };
     },
   };
-  const core = await createApp({ paymentMode: 'exact-after-answer', network: NETWORK_BASE, sellerAddress: seller, endpoint: ENDPOINT, endpointAliases: opts.endpointAliases, upstreamKey: 'unit-fixture-key', upstreamUrl: `${upstreamHost.url}/v1/chat/completions`, dbPath: ':memory:', modelIds: opts.modelIds ?? MODEL_IDS, facilitator, internalBearer: opts.internalBearer, adaptiveThinkingModelIds: opts.adaptiveThinkingModelIds, thinkingConsumingModelIds: opts.thinkingConsumingModelIds, answerableModelIds: opts.answerableModelIds, abliteratedModelIds: opts.abliteratedModelIds, subscriptionModelIds: opts.subscriptionModelIds });
+  const core = await createApp({ paymentMode: 'exact-after-answer', network: NETWORK_BASE, sellerAddress: seller, endpoint: ENDPOINT, endpointAliases: opts.endpointAliases, upstreamKey: 'unit-fixture-key', upstreamUrl: `${upstreamHost.url}/v1/chat/completions`, dbPath: ':memory:', modelIds: opts.modelIds ?? MODEL_IDS, facilitator, internalBearer: opts.internalBearer, adaptiveThinkingModelIds: opts.adaptiveThinkingModelIds, thinkingConsumingModelIds: opts.thinkingConsumingModelIds, answerableModelIds: opts.answerableModelIds, abliteratedModelIds: opts.abliteratedModelIds, subscriptionModelIds: opts.subscriptionModelIds, x402ModelIds: opts.x402ModelIds, autoTierOrder: opts.autoTierOrder, fallbackOnQuota: opts.fallbackOnQuota, minimaxKey: opts.minimaxKey, weaveClient: opts.weaveClient, weaveModelIds: opts.weaveModelIds });
   const gate = await listen(core.app);
   t.after(async () => {
     await new Promise(r => gate.server.close(r));
@@ -265,6 +289,139 @@ test('the paid retry settles the exact metered amount, never the ceiling, and re
   assert.equal(h.seen.verify[0].amount, ATOMIC, 'the facilitator verifies the exact invoice amount');
   assert.equal(h.seen.settle[0].amount, ATOMIC);
   assert.deepEqual(h.counters, { verify: 1, settle: 1, inference: 1 }, 'the answer is settled, never regenerated');
+});
+
+test('smart auto falls back from MiniMax and preserves paid recovery', async t => {
+  const h = await harness(t, {
+    modelIds: ['auto', 'minimax-m4', MODEL_IDS[0]],
+    autoTierOrder: ['minimax-m4', MODEL_IDS[0]],
+    thinkingConsumingModelIds: ['minimax-m4'],
+    minimaxKey: 'fixture-minimax-plan-key',
+  });
+  h.core.health.record({ model: 'minimax-m4', status: 'healthy' });
+  h.core.health.record({ model: MODEL_IDS[0], status: 'healthy' });
+  h.state.minimaxStatus = 429;
+  const key = randomUUID();
+  const requestBody = { messages, max_tokens: 8 };
+  const sendAuto = (headers = {}) => fetch(`${h.url}/v1/auto/chat/completions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key, ...headers },
+    body: JSON.stringify(requestBody),
+  });
+  const unpaid = await sendAuto();
+  assert.equal(unpaid.status, 402);
+  const quote = decodePaymentRequiredHeader(unpaid.headers.get('PAYMENT-REQUIRED'));
+  assert.equal(quote.model, MODEL_IDS[0], 'the next healthy candidate answered after MiniMax failed');
+  assert.equal(h.state.minimaxCalls.length, 1);
+  assert.equal(h.counters.inference, 1, 'only the successful fallback generated on the CPA route');
+
+  const signed = header(await h.sign(quote));
+  const paid = await sendAuto(signed);
+  assert.equal(paid.status, 200);
+  assert.equal((await paid.json()).choices[0].message.content, ANSWER);
+  const replay = await sendAuto(signed);
+  assert.equal(replay.status, 200);
+  assert.equal(replay.headers.get('X-Charged-USDC'), '0');
+  assert.deepEqual(h.counters, { verify: 1, settle: 1, inference: 1 }, 'settlement and replay never regenerate or reroute the answer');
+  assert.equal(h.state.minimaxCalls.length, 1);
+});
+
+test('smart auto transport failures mark the concrete model down and try the next candidate', async t => {
+  const h = await harness(t, {
+    modelIds: ['auto', 'minimax-m4', MODEL_IDS[0]],
+    autoTierOrder: ['minimax-m4', MODEL_IDS[0]],
+    thinkingConsumingModelIds: ['minimax-m4'],
+    minimaxKey: 'fixture-minimax-plan-key',
+  });
+  h.core.health.record({ model: 'minimax-m4', status: 'healthy' });
+  h.core.health.record({ model: MODEL_IDS[0], status: 'healthy' });
+  h.state.minimaxError = new TypeError('fixture socket closed before a response');
+  const response = await fetch(`${h.url}/v1/auto/chat/completions`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ messages, max_tokens: 8 }),
+  });
+  assert.equal(response.status, 402, 'the next healthy model answers instead of failing the request');
+  assert.equal(h.core.health.get('auto'), null, 'virtual auto is never a health-probe target');
+  assert.equal(h.core.health.get('minimax-m4').severity, 'down');
+  assert.ok(h.core.health.servable(['minimax-m4']).length === 0);
+  assert.equal(h.core.health.get(MODEL_IDS[0]).severity, 'ok');
+  assert.equal(h.counters.inference, 1);
+});
+
+test('smart auto tries the next candidate when the first HTTP 200 body is not a valid answer', async t => {
+  const h = await harness(t, {
+    modelIds: ['auto', 'minimax-m4', MODEL_IDS[0]],
+    autoTierOrder: ['minimax-m4', MODEL_IDS[0]],
+    thinkingConsumingModelIds: ['minimax-m4'],
+    minimaxKey: 'fixture-minimax-plan-key',
+  });
+  h.core.health.record({ model: 'minimax-m4', status: 'healthy' });
+  h.core.health.record({ model: MODEL_IDS[0], status: 'healthy' });
+  h.state.minimaxBody = {};
+  const response = await fetch(`${h.url}/v1/auto/chat/completions`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ messages, max_tokens: 8 }),
+  });
+  assert.equal(response.status, 402);
+  assert.equal(h.core.health.get('minimax-m4').severity, 'down');
+  assert.equal(h.core.health.get(MODEL_IDS[0]).severity, 'ok');
+  assert.equal(h.core.health.get('auto'), null);
+  assert.equal(h.counters.inference, 1, 'the valid fallback generated the withheld answer');
+});
+
+test('smart auto marks an invalid fallback completion against the fallback model after an earlier failure', async t => {
+  const h = await harness(t, {
+    modelIds: ['auto', 'minimax-m4', MODEL_IDS[0]],
+    autoTierOrder: ['minimax-m4', MODEL_IDS[0]],
+    thinkingConsumingModelIds: ['minimax-m4'],
+    minimaxKey: 'fixture-minimax-plan-key',
+  });
+  h.core.health.record({ model: 'minimax-m4', status: 'healthy' });
+  h.core.health.record({ model: MODEL_IDS[0], status: 'healthy' });
+  h.state.minimaxStatus = 429;
+  h.state.upstreamBody = {};
+  const response = await fetch(`${h.url}/v1/auto/chat/completions`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ messages, max_tokens: 8 }),
+  });
+  assert.equal(response.status, 502);
+  assert.equal(h.core.health.get('auto'), null);
+  assert.equal(h.core.health.servable(['minimax-m4']).length, 0);
+  assert.equal(h.core.health.get(MODEL_IDS[0]).severity, 'down', 'the earlier failure does not hide the fallback failure');
+  assert.equal(h.count('postpriced_invoices'), 0, 'no answer or invoice exists');
+});
+
+test('legacy smart-auto fallback invoices retain their original candidate hash for unsigned and paid recovery', async t => {
+  const h = await harness(t, {
+    modelIds: ['auto', 'minimax-m4', MODEL_IDS[0]],
+    autoTierOrder: ['minimax-m4', MODEL_IDS[0]],
+    thinkingConsumingModelIds: ['minimax-m4'],
+    minimaxKey: 'fixture-minimax-plan-key',
+  });
+  h.core.health.record({ model: 'minimax-m4', status: 'healthy' });
+  h.core.health.record({ model: MODEL_IDS[0], status: 'healthy' });
+  h.state.minimaxStatus = 429;
+  const key = randomUUID();
+  const requestBody = { messages, max_tokens: 8 };
+  const sendAuto = (headers = {}) => fetch(`${h.url}/v1/auto/chat/completions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key, ...headers },
+    body: JSON.stringify(requestBody),
+  });
+  const unpaid = await sendAuto();
+  assert.equal(unpaid.status, 402);
+  const encoded = unpaid.headers.get('PAYMENT-REQUIRED');
+  const quote = decodePaymentRequiredHeader(encoded);
+  assert.equal(quote.model, MODEL_IDS[0]);
+  const legacyHash = createHash('sha256').update(JSON.stringify({ ...requestBody, model: 'minimax-m4' })).digest('hex');
+  h.core.db.prepare('UPDATE postpriced_invoices SET request_hash=?').run(legacyHash);
+
+  const recoveredQuote = await sendAuto();
+  assert.equal(recoveredQuote.status, 402);
+  assert.equal(recoveredQuote.headers.get('PAYMENT-REQUIRED'), encoded, 'unsigned recovery reuses the legacy invoice');
+  assert.equal(h.counters.inference, 1, 'unsigned recovery never generates another answer');
+  const paid = await sendAuto(header(await h.sign(quote)));
+  assert.equal(paid.status, 200);
+  assert.equal((await paid.json()).choices[0].message.content, ANSWER);
+  assert.deepEqual(h.counters, { verify: 1, settle: 1, inference: 1 });
+  assert.equal(h.state.minimaxCalls.length, 1);
 });
 
 test('a tampered invoice token is refused without settlement', async t => {
@@ -671,12 +828,132 @@ test('OpenRouter parity: GET /v1/models/:id, CORS preflight, and alias host-boun
   assert.match(decodePaymentRequiredHeader(aliasQuote.header).resource.url, /^https:\/\/router\.nuri\.com\/v1\/chat\/completions\?invoice=[0-9a-f]{48}$/);
 });
 
-test('the catalog names how each model is paid upstream: subscription or tokens', async t => {
-  const h = await harness(t, { subscriptionModelIds: [MODEL_IDS[0]] });
-  for (const id of MODEL_IDS) h.core.health.record({ model: id, status: 'healthy', severity: 'ok', detail: 'fixture' });
+test('the catalog names how each model is paid upstream: subscription, tokens or x402', async t => {
+  const ids = ['subs/gpt-6-astra', 'subs/gpt-5.6-luna', 'subs/gpt-5.6-sol'];
+  const h = await harness(t, { modelIds: ids, subscriptionModelIds: [ids[0]], x402ModelIds: [ids[1]] });
+  for (const id of ids) h.core.health.record({ model: id, status: 'healthy', severity: 'ok', detail: 'fixture' });
   const read = async id => (await fetch(`${h.url}/v1/models/${encodeURIComponent(id)}`)).json();
-  assert.equal((await read(MODEL_IDS[0])).upstream_billing, 'subscription', 'a listed model is served from a flat-rate plan');
-  if (MODEL_IDS[1]) assert.equal((await read(MODEL_IDS[1])).upstream_billing, 'tokens', 'every other model is paid per token upstream');
+  assert.equal((await read(ids[0])).upstream_billing, 'subscription', 'a listed model is served from a flat-rate plan');
+  assert.equal((await read(ids[1])).upstream_billing, 'x402', 'the caller pays the upstream per call');
+  assert.equal((await read(ids[2])).upstream_billing, 'tokens', 'every other model is paid per token upstream');
   const listed = (await (await fetch(`${h.url}/v1/models`)).json()).data;
-  assert.ok(listed.length > 0 && listed.every(model => ['subscription', 'tokens'].includes(model.upstream_billing)), 'no published entry leaves the basis open');
+  assert.ok(listed.length > 0 && listed.every(model => ['subscription', 'tokens', 'x402'].includes(model.upstream_billing)), 'no published entry leaves the basis open');
+});
+
+test('a model can never be both a subscription and an x402 upstream', async t => {
+  await assert.rejects(() => harness(t, { subscriptionModelIds: [MODEL_IDS[0]], x402ModelIds: [MODEL_IDS[0]] }), /cannot be both/);
+});
+
+test('x402 model ids must name configured models', async t => {
+  await assert.rejects(() => harness(t, { x402ModelIds: ['not/configured'] }), /x402ModelIds may only name configured models/);
+});
+
+test('an x402-class model is never free: friend key, internal bearer and auto all refuse it', async t => {
+  const ids = ['auto', 'subs/gpt-6-astra', 'subs/gpt-5.6-luna'];
+  const internalBearer = '0123456789abcdef0123456789abcdef';
+  const h = await harness(t, { modelIds: ids, x402ModelIds: [ids[2]], internalBearer });
+  for (const id of ids.slice(1)) h.core.health.record({ model: id, status: 'healthy', severity: 'ok', detail: 'fixture' });
+
+  const created = await fetch(`${h.url}/v1/internal/keys`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${internalBearer}` },
+    body: JSON.stringify({ name: 'fixture-friend' }),
+  });
+  assert.equal(created.status, 201, 'the admin endpoint mints a friend key');
+  const { api_key: friendKey } = await created.json();
+  assert.match(friendKey, /^nuri_sk_[0-9a-f]{48}$/);
+
+  const post = (model, headers) => fetch(`${h.url}/v1/chat/completions`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ ...body(model), stream: false }),
+  });
+
+  const withFriend = await post(ids[2], { Authorization: `Bearer ${friendKey}` });
+  assert.equal(withFriend.status, 402, 'a friend key never reaches a caller-paid upstream');
+  const friendBody = await withFriend.json();
+  assert.equal(friendBody.upstream_billing, 'x402');
+  assert.equal(friendBody.model, ids[2]);
+  assert.equal(friendBody.error.includes('never free'), true);
+
+  const withInternal = await post(ids[2], { Authorization: `Bearer ${internalBearer}` });
+  assert.equal(withInternal.status, 402, 'the internal bearer never reaches a caller-paid upstream either');
+
+  // The subscription model next to it stays free for the same key.
+  const free = await post(ids[1], { Authorization: `Bearer ${friendKey}` });
+  const freeText = await free.clone().text();
+  assert.equal(free.status, 200, `a subscription model is still served free (got ${free.status}: ${freeText.slice(0, 400)})`);
+  assert.equal(free.headers.get('X-Router-Auth'), 'api_key');
+
+  // `auto` must never fall over onto the caller-paid model: with only that one
+  // healthy in the pool, there is nothing free to serve.
+  h.core.health.record({ model: ids[1], status: 'quota_unknown', severity: 'warn', detail: 'fixture' });
+  const auto = await post('auto', { Authorization: `Bearer ${friendKey}` });
+  assert.equal(auto.status, 402, 'auto refuses rather than spending on a caller-paid upstream');
+  const autoBody = await auto.json();
+  assert.equal(autoBody.upstream_billing, 'x402');
+});
+
+test('an x402-class model stays sellable and is never background-probed', async t => {
+  const ids = ['subs/gpt-6-astra', 'subs/gpt-5.6-luna'];
+  const internalBearer = '0123456789abcdef0123456789abcdef';
+  const h = await harness(t, { modelIds: ids, x402ModelIds: [ids[1]], internalBearer });
+  // No health observation at all: a caller-paid upstream is never probed, because a
+  // probe would spend the operator's money. It must still be advertised.
+  const all = (await (await fetch(`${h.url}/v1/models?all=1`)).json()).data;
+  assert.ok(all.some(model => model.id === ids[1] && model.upstream_billing === 'x402'));
+  const servable = (await (await fetch(`${h.url}/v1/models`)).json()).data;
+  assert.ok(servable.some(model => model.id === ids[1]), 'never-probed x402 model is still listed as sellable');
+  // The public test button must not be able to spend on it either.
+  const tests = (await (await fetch(`${h.url}/v1/model-tests`)).json()).data;
+  assert.ok(!tests.some(model => model.id === ids[1]), 'the public model tester excludes caller-paid upstreams');
+  const rejected = await fetch(`${h.url}/v1/model-tests`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: ids[1] }),
+  });
+  assert.equal(rejected.status, 400, 'the public tester refuses an x402 model');
+});
+
+// Weave Router upstream: token-billed by the router's own tariff, routed directly to
+// the Weave chat URL with the operator key from the environment.
+const WEAVE_FIXTURE_KEY = 'fixture-weave-key-not-a-credential';
+
+test('a weave model is routed to the Weave chat URL with its own key and mapped upstream id', async t => {
+  const ids = [MODEL_IDS[0], 'claude-opus-5-5', 'claude-sonnet-5-5-high'];
+  const internalBearer = '0123456789abcdef0123456789abcdef';
+  const h = await harness(t, {
+    modelIds: ids,
+    internalBearer,
+    weaveModelIds: ['claude-opus-5-5', 'claude-sonnet-5-5-high'],
+    weaveClient: createWeaveClient({ apiKey: WEAVE_FIXTURE_KEY }),
+  });
+  const { res } = await h.unpaid('claude-opus-5-5');
+  assert.equal(res.status, 402, 'the answer was generated upstream and metered');
+  assert.equal(h.counters.inference, 0, 'the loopback CPA upstream was never called for a weave model');
+  assert.deepEqual(h.state.weaveUrls, [WEAVE_CHAT_URL]);
+  assert.deepEqual(h.state.weaveAuth, [`Bearer ${WEAVE_FIXTURE_KEY}`]);
+  assert.equal(h.state.weaveCalls[0].model, 'claude-opus-5-5', 'a base id is sent verbatim');
+
+  // The router-level `-high` label is not an upstream id: it must map to the base model.
+  const high = await h.unpaid('claude-sonnet-5-5-high');
+  assert.equal(high.res.status, 402);
+  assert.equal(h.state.weaveCalls.length, 2);
+  assert.equal(h.state.weaveCalls[1].model, 'claude-sonnet-5-5', '-high maps to the Weave base id');
+  assert.equal(h.counters.inference, 0);
+
+  const health = await (await fetch(`${h.url}/healthz`)).json();
+  assert.deepEqual(health.weave, { enabled: true, models: 2 });
+  // Weave is billed by the router's own tariff, so it is never a subscription model.
+  const catalog = (await (await fetch(`${h.url}/v1/models?all=1`)).json()).data;
+  assert.equal(catalog.find(model => model.id === 'claude-opus-5-5').upstream_billing, 'tokens');
+  // The background prober keeps covering weave models: they are only excluded from
+  // the probe set for blockrun, numes, x402 and `auto`.
+  const probe = await fetch(`${h.url}/internal/health/credits?model=claude-opus-5-5`, { headers: { Authorization: `Bearer ${internalBearer}` } });
+  assert.equal(probe.status, 200, 'a weave model is a background health-probe target');
+});
+
+test('startup fails closed when weave ids are configured without a client or with a foreign id', async () => {
+  const base = { paymentMode: 'exact-after-answer', network: NETWORK_BASE, sellerAddress: '0xb36322bF12b2d0260d2700fdDf7328774f88722E', endpoint: ENDPOINT, upstreamKey: 'unit-fixture-key', upstreamUrl: 'http://127.0.0.1:8317/v1/chat/completions', dbPath: ':memory:', modelIds: [...MODEL_IDS, 'claude-opus-5-5'] };
+  await assert.rejects(createApp({ ...base, weaveModelIds: ['claude-opus-5-5'] }), /Configured Weave models require a Weave client/);
+  await assert.rejects(
+    createApp({ ...base, weaveModelIds: [MODEL_IDS[0]], weaveClient: createWeaveClient({ apiKey: WEAVE_FIXTURE_KEY }) }),
+    /Weave models must be Weave model ids and be included in modelIds/,
+  );
 });

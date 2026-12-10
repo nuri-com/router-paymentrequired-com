@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { readModels, filterModels, price, unsignedCommand, copyText, initSite, availabilityStatus } from './public/site.mjs';
+import { readModels, filterModels, price, unsignedCommand, copyText, initSite, availabilityStatus, upstreamBilling } from './public/site.mjs';
 
 const html = readFileSync(new URL('./public/index.html', import.meta.url), 'utf8');
 const css = readFileSync(new URL('./public/site.css', import.meta.url), 'utf8');
@@ -44,6 +44,12 @@ function documentFixture() {
 }
 const response = body => ({ ok: true, json: async () => body });
 
+test('discovery documentation distinguishes full configuration from health and stays read-only', () => {
+  assert.match(html, /GET \/v1\/models\?all=1/);
+  assert.match(html, /Default discovery lists healthy models/);
+  assert.match(html, /Catalog reads never run inference or create payments/);
+});
+
 test('catalog validates shape, preserves exact IDs, sorts by ID and filters coding models', () => {
   assert.throws(() => readModels({ models: [] }), /model list/);
   const models = readModels({ data: [...fixture.data, null, { id: '' }, fixture.data[0], { id: '<unsafe-model>' }] });
@@ -56,6 +62,13 @@ test('catalog validates shape, preserves exact IDs, sorts by ID and filters codi
   assert.equal(price('0'), '0 USDC');
   assert.equal(price('0.000001'), '0.000001 USDC');
   assert.equal(price('1', 'OTHER'), 'Not published');
+});
+
+test('the upstream basis names all three billing classes', () => {
+  assert.equal(upstreamBilling('subscription'), 'Subscription', 'a flat-rate plan with plan quota');
+  assert.equal(upstreamBilling('tokens'), 'Per token', 'the operator pays per token upstream');
+  assert.equal(upstreamBilling('x402'), 'Per call (x402)', 'the caller pays the upstream per call');
+  assert.equal(upstreamBilling(undefined), 'Not published', 'a missing basis is never presented as any of them');
 });
 
 test('status table includes unavailable models, safe labels, observations and due resets', async () => {
@@ -310,6 +323,119 @@ test('clipboard success and denial provide usable feedback and selection', async
   assert.match(status.textContent, /Text selected/);
   await copyText({ textContent: 'still visible' }, status, {});
   assert.match(status.textContent, /copy it manually/);
+});
+
+test('the how-it-works section explains the gateway, free reads, the paid path, rails, classes and limits', () => {
+  const section = html.slice(html.indexOf('<section id="how-it-works"'), html.indexOf('<section id="expert"'));
+  assert.ok(section.length > 0, 'the section must sit immediately before #expert');
+  assert.match(html, /<section id="how-it-works" aria-labelledby="how-it-works-title">/);
+  assert.match(section, /id="how-it-works-title"/);
+  assert.match(section, /OpenRouter-compatible gateway/);
+  assert.match(section, /No account, no subscription and no prepaid balance/);
+  assert.match(section, /GET \/v1\/models<\/code> lists only models with recent healthy observations/);
+  assert.match(section, /GET \/v1\/models\?all=1<\/code> lists every configured ID and makes no availability claim/);
+  assert.match(section, /never runs inference and never creates a payment/);
+  assert.match(section, /meters the usage the provider reports/);
+  assert.match(section, /invoice for exactly that usage/);
+  assert.match(section, /settles once and then releases the withheld answer/);
+  assert.match(section, /1 USDC<\/strong> authorization ceiling is a limit on what a signature may authorize, not a price/);
+  assert.match(section, /Base USDC via x402/);
+  assert.match(section, /Lightning via L402 \/ MPP/);
+  assert.match(section, /Access tokens/);
+  for (const [name, funding] of [['subscription', 'plan quota'], ['tokens', 'prepaid credit'], ['x402', 'The caller, per call']]) {
+    assert.match(section, new RegExp(`<th scope="row">${name}</th><td>[^<]*${funding}`), `${name} row`);
+  }
+  assert.match(section, /Never free: a bearer token receives 402/);
+  assert.match(section, /list_models<\/code> and <code>quote<\/code>, both free/);
+  assert.match(section, /\/mcp\/expert<\/code> exposes a single <code>ask_expert<\/code>/);
+  assert.match(section, /A configured model may be unavailable right now/);
+  assert.match(section, /expires after 10 minutes/);
+  assert.match(section, /Settlement unknown/);
+  assert.match(section, /Do not pay again/);
+});
+
+test('the how-it-works token block shows a copyable token call with a placeholder key', () => {
+  const section = html.slice(html.indexOf('<section id="how-it-works"'), html.indexOf('<section id="expert"'));
+  const block = section.slice(section.indexOf('<h3>Use an access token</h3>'), section.indexOf('<h3>Honest limits</h3>'));
+  assert.ok(block.length > 0, 'the token block sits between the billing classes and the honest limits');
+  assert.match(block, /<pre id="token-command"/);
+  assert.match(block, /data-copy="token-command"/);
+  assert.match(block, /curl -sS https:\/\/router\.paymentrequired\.com\/v1\/chat\/completions/);
+  assert.match(block, /-H 'Authorization: Bearer nuri_sk_\.\.\.'/, 'the example uses a placeholder, never a usable key');
+  assert.match(block, /free to you and spends the operator’s provider supply/);
+  assert.match(block, /subscription and tokens models answer, an x402 model answers 402 even with a key/);
+  assert.match(block, /stops the request with 401/);
+});
+
+test('no file under public/ contains a real nuri_sk_ key literal', () => {
+  const root = new URL('./public/', import.meta.url);
+  const walk = dir => readdirSync(dir, { withFileTypes: true }).flatMap(entry =>
+    entry.isDirectory() ? walk(new URL(`${entry.name}/`, dir)) : [new URL(entry.name, dir)]);
+  const files = walk(root);
+  assert.ok(files.length >= 4, 'the shipped site files are all scanned');
+  for (const file of files) {
+    assert.doesNotMatch(readFileSync(file, 'utf8'), /nuri_sk_[0-9a-f]{48}/, `real key literal in ${file.pathname}`);
+  }
+  // The placeholder itself must stay visible, otherwise the docs stop being copyable.
+  assert.match(html, /nuri_sk_\.\.\./);
+});
+
+test('the GitHub repository is linked from the hero action row and the footer nav', () => {
+  const repo = 'https://github.com/nuri-com/router-paymentrequired-com';
+  const hero = html.slice(html.indexOf('<div class="actions">'), html.indexOf('<div class="endpoint copy-area">'));
+  assert.ok(hero.includes(`href="${repo}"`), 'hero action row links the repository');
+  const footer = html.slice(html.indexOf('<footer>'));
+  assert.ok(footer.includes(`href="${repo}"`), 'footer nav links the repository');
+  assert.match(html, /<a href="#how-it-works">How it works<\/a>/);
+});
+
+test('share metadata is present, canonical is set and no og:image is claimed', () => {
+  const head = html.slice(0, html.indexOf('</head>'));
+  const description = head.indexOf('<meta name="description"');
+  const canonical = head.indexOf('<link rel="canonical" href="https://router.paymentrequired.com/">');
+  assert.ok(description !== -1 && canonical > description, 'canonical follows the existing description');
+  for (const [tag, value] of [
+    ['og:type', 'website'], ['og:site_name', 'Nuri Router'], ['og:title', 'Nuri Router — Ask a stronger LLM.'],
+    ['og:url', 'https://router.paymentrequired.com/'], ['twitter:card', 'summary'],
+  ]) assert.match(head, new RegExp(`<meta (?:property|name)="${tag}" content="${value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}">`));
+  assert.match(head, /<meta property="og:description" content="[^"]{40,}">/);
+  assert.match(head, /<meta name="twitter:title" content="[^"]+">/);
+  assert.match(head, /<meta name="twitter:description" content="[^"]{40,}">/);
+  assert.doesNotMatch(html, /og:image|twitter:image/);
+});
+
+test('the page loads exactly one local script and no external script or stylesheet', () => {
+  const sources = [...html.matchAll(/<script\b[^>]*\bsrc="([^"]+)"/g)].map(([, src]) => src);
+  assert.deepEqual(sources, ['/site.mjs']);
+  const stylesheets = [...html.matchAll(/<link\b[^>]*\brel="stylesheet"[^>]*>/g)].map(match => match[0]);
+  assert.equal(stylesheets.length, 1);
+  assert.match(stylesheets[0], /href="\/site\.css"/);
+  // Anchors may point anywhere; nothing the browser executes or fetches for layout may.
+  const external = [...html.matchAll(/<(?:script|img|iframe)\b[^>]*\bsrc="https?:\/\/[^"]*"|<link\b[^>]*\brel="stylesheet"[^>]*\bhref="https?:\/\/[^"]*"/g)];
+  assert.deepEqual(external.map(match => match[0]), []);
+});
+
+test('the architecture diagram is a committed inline SVG with uniquely prefixed ids and editable source', () => {
+  assert.match(html, /<figure class="diagram">/);
+  const svg = html.slice(html.indexOf('<svg class="diagram-svg"'), html.indexOf('</svg>'));
+  assert.ok(svg.length > 0, 'the figure contains an inline SVG');
+  assert.doesNotMatch(html, /<img\b[^>]*diagram/);
+  assert.match(svg, /role="img" aria-labelledby="diagram-title diagram-desc"/);
+  assert.match(svg, /<title id="diagram-title">/);
+  assert.match(svg, /<desc id="diagram-desc">/);
+  const svgIds = [...svg.matchAll(/\bid="([^"]+)"/g)].map(([, id]) => id);
+  assert.ok(svgIds.length >= 10);
+  assert.ok(svgIds.every(id => id.startsWith('diagram-')), 'every diagram id carries the diagram- prefix');
+  assert.equal(new Set(svgIds).size, svgIds.length, 'diagram ids are unique');
+  // Every upstream named in the figure must exist in the committed source.
+  for (const label of ['CLIProxyAPI :8317', 'Kimi Coding API', 'MiniMax M Plan', 'Goose sandboxes', 'wallet.nuri.com', 'POST /mcp']) {
+    assert.ok(svg.includes(label), `diagram labels ${label}`);
+  }
+  assert.doesNotMatch(html, /mermaid(?:\.min)?\.js|cdn\./i);
+  const source = html.slice(html.indexOf('<details class="diagram-source">'), html.indexOf('</details>', html.indexOf('<details class="diagram-source">')));
+  assert.match(source, /```mermaid\nflowchart LR/);
+  assert.match(source, /subgraph R\[Router core - one deployment, two public hosts\]/);
+  assert.match(source, /P --> S/);
 });
 
 test('static page keeps no-JS documentation, working fragment targets and accessible contrast', () => {

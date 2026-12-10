@@ -2,6 +2,14 @@
  * Zero-dependency task classifier and model selector for automatic tier routing.
  */
 
+export const PREFERRED_AUTO_MODEL = 'minimax-m4';
+
+export function prioritizeAutoModel(candidates) {
+  const unique = [...new Set(candidates)];
+  if (!unique.includes(PREFERRED_AUTO_MODEL)) return unique;
+  return [PREFERRED_AUTO_MODEL, ...unique.filter(id => id !== PREFERRED_AUTO_MODEL)];
+}
+
 export const VISION_MODELS = new Set([
   'minimax-m4',
   'deepseek-v4.1-flash-abliterated',
@@ -144,5 +152,5 @@ export function selectAutoCandidates(body, { servable = [], tierOrder = [], cont
     ? fitting
     : [...candidates].sort((a, b) => contextOf(b) - contextOf(a));
 
-  return { decision, candidates };
+  return { decision, candidates: prioritizeAutoModel(candidates) };
 }

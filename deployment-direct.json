@@ -10,7 +10,21 @@
   ],
   "modelIds": [
     "auto",
+    "claude-fable-5",
+    "claude-fable-5-1",
+    "claude-fable-5-2",
+    "claude-haiku-4-5-20251001",
+    "claude-haiku-5-5",
+    "claude-opus-4-5-20251101",
+    "claude-opus-4-6",
+    "claude-opus-4-7",
+    "claude-opus-4-8",
+    "claude-opus-5",
+    "claude-opus-5-5",
     "claude-opus-5-5-high",
+    "claude-sonnet-4-6",
+    "claude-sonnet-5",
+    "claude-sonnet-5-5",
     "claude-sonnet-5-5-high",
     "deepseek-v4.1-flash-abliterated",
     "deepseek-v4.1-flash-abliterated-floor",
@@ -22,9 +36,6 @@
     "ergo-abliterated",
     "ergo-abliterated-floor",
     "ergo-abliterated-nitro",
-    "gemini-4-carbon-high",
-    "gemini-4-hydrogen-xhigh",
-    "gemini-4-neon-xhigh",
     "glm-4.5",
     "glm-4.5-air",
     "glm-4.6",
@@ -60,8 +71,8 @@
     "qwen3.8-27b-abliterated-nitro"
   ],
   "autoTierOrder": [
-    "k3.1-pro",
     "minimax-m4",
+    "k3.1-pro",
     "glm-5.4",
     "kimi-k3.1-pro",
     "glm-5.3",
@@ -86,11 +97,6 @@
     "qwen3.8-27b-abliterated"
   ],
   "subscriptionModelIds": [
-    "claude-opus-5-5-high",
-    "claude-sonnet-5-5-high",
-    "gemini-4-carbon-high",
-    "gemini-4-hydrogen-xhigh",
-    "gemini-4-neon-xhigh",
     "glm-4.5",
     "glm-4.5-air",
     "glm-4.6",
@@ -110,12 +116,30 @@
     "kimi-for-coding-highspeed",
     "minimax-m4"
   ],
+  "x402ModelIds": [],
   "fallbackOnQuota": false,
   "expertModelIds": [
     "k3.1-pro",
     "glm-5.4"
   ],
-  "adaptiveThinkingModelIds": [],
+  "adaptiveThinkingModelIds": [
+    "claude-fable-5",
+    "claude-fable-5-1",
+    "claude-fable-5-2",
+    "claude-haiku-4-5-20251001",
+    "claude-haiku-5-5",
+    "claude-opus-4-5-20251101",
+    "claude-opus-4-6",
+    "claude-opus-4-7",
+    "claude-opus-4-8",
+    "claude-opus-5",
+    "claude-opus-5-5",
+    "claude-opus-5-5-high",
+    "claude-sonnet-4-6",
+    "claude-sonnet-5",
+    "claude-sonnet-5-5",
+    "claude-sonnet-5-5-high"
+  ],
   "openrouterFreeModelIds": [],
   "orbs": {
     "priceUSDC": "0.05",
@@ -159,5 +183,23 @@
   "l402IssuerModule": "./l402-issuer-nuri.mjs",
   "l402MinSats": 340,
   "blockrunModelIds": [],
-  "numesModelIds": []
+  "numesModelIds": [],
+  "weaveModelIds": [
+    "claude-fable-5",
+    "claude-fable-5-1",
+    "claude-fable-5-2",
+    "claude-haiku-4-5-20251001",
+    "claude-haiku-5-5",
+    "claude-opus-4-5-20251101",
+    "claude-opus-4-6",
+    "claude-opus-4-7",
+    "claude-opus-4-8",
+    "claude-opus-5",
+    "claude-opus-5-5",
+    "claude-opus-5-5-high",
+    "claude-sonnet-4-6",
+    "claude-sonnet-5",
+    "claude-sonnet-5-5",
+    "claude-sonnet-5-5-high"
+  ]
 }

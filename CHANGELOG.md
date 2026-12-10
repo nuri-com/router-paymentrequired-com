@@ -1,3 +1,29 @@
+## 2026-12-10 — Billing classes, Weave upstream, access-token docs — eminmahrt
+
+- **Three billing classes:** every catalog entry publishes `upstream_billing` as `subscription` (the operator's flat-rate plan quota), `tokens` (the operator's prepaid credit) or `x402` (the caller pays the upstream per call). `x402ModelIds` in the deployment JSON names the third class and is validated at startup against `modelIds`.
+- **The x402 class is never free:** a caller-paid model answers `402` on every free path — friend key, internal bearer and `auto` — because the router relays the upstream challenge and never floats the cost. The refusal runs before the availability check, so a never-probed caller-paid model is `402`, not `503`.
+- **Weave Router as a first-class upstream:** `weave-upstream.mjs` serves 16 `claude-*` router ids (bare ids plus the two `-high` effort labels mapped to their base model) against `https://router.weaveos.com`, keyed by `WEAVE_API_KEY` from the operator's `env.d`. They are `tokens` class. They only answer once Weave credits are enabled for the organisation; until then they stay out of the healthy catalog instead of failing at call time.
+- **`protocol.mjs` added, not yet wired:** pure translation between Anthropic Messages and the router's canonical OpenAI shape, preserving `thinking`, `budget_tokens` and `cache_control` markers verbatim. No request path calls it yet; `callUpstream` and inbound `POST /v1/messages` are still to do.
+- **Repo-local key CLI:** `bin/router-auth.mjs` mirrors the on-box `router-auth key add|list|revoke` verbs over `POST|GET|DELETE /v1/internal/keys`, so a key can be issued from a laptop with `ROUTER_URL` + `INTERNAL_BEARER` and no SSH. It validates names and ids before any request and masks any full key that appears in output.
+- **Access tokens documented:** README gains "Access tokens (skip x402)" (endpoint, exact token curl, all three issue/list/revoke methods, what a token does and does not cover, fail-closed `401`) and "Billing classes" (the three classes plus the paid-vs-bearer matrix). Measured live: no token → `402`, valid token → `200` with `x-router-auth: api_key`, invalid token → `401`.
+- **Website:** a "How it works" section (free reads, prepare → meter → invoice → settle, the three rails, MCP surface, the three billing classes with the access matrix, honest limits), a pre-rendered inline SVG architecture diagram with its Mermaid source kept in a `<details>`, GitHub links in the hero and footer, and canonical + Open Graph/Twitter metadata. Still exactly one local script and one local stylesheet, no CDN, and no `og:image` because no such asset exists.
+- **Tests:** two new website tests — the token block shows a copyable call with a `nuri_sk_...` placeholder, and no file under `public/` contains a real `nuri_sk_[0-9a-f]{48}` literal. website 19/19.
+
+## 2026-12-10 — The x402 billing class is never free — eminmahrt
+
+- **No free route to a caller-paid upstream:** a model in `x402ModelIds` is refused on every free path — friend key, internal bearer, and `auto` — with `402` and `upstream_billing: "x402"`. It is never a `503`: the model can answer, it is simply not free.
+- **Refused before availability:** the route-level guard runs before the servability check, so a never-probed caller-paid model answers `402` instead of `503`.
+- **`auto` cannot spend:** `resolveCandidates` drops caller-paid models from every pool, so automatic routing can never fall over onto one. When nothing free is left but a caller-paid model would answer, the free caller gets `402`, not `503`.
+- **Never probed, still sellable:** a caller-paid upstream is excluded from the background prober, from the internal health catalog and from the public model tester — a probe would spend the operator's money. It stays advertised as sellable until a real call reports it down.
+- **Tests:** friend key, internal bearer and `auto` all refuse; a subscription model next to them stays free; never-probed x402 models stay listed; the public tester rejects them. postpriced 49/49.
+
+## 2026-12-10 — Third billing class: caller-paid x402 upstreams — eminmahrt
+
+- **Three classes:** `upstream_billing` is now `subscription` (flat-rate plan quota), `tokens` (operator credit) or `x402` (the caller pays the upstream per call). `x402ModelIds` in the deployment JSON names the third class; it must be a subset of `modelIds` and disjoint from `subscriptionModelIds`, and startup fails closed otherwise.
+- **Nothing is free in the x402 class:** the router relays the upstream's own challenge and never floats the cost, so a bearer key must not reach such a model. The refusal itself lands in the next slice; this one publishes the basis.
+- **Website:** the status table and the model detail name the third basis ("Per call (x402)"); a missing basis is still never presented as any of them.
+- **Tests:** three-class catalog test, two fail-closed config tests, one website label test; the live deployment asserts an empty `x402ModelIds`. postpriced 47/47, deployment + website green.
+
 ## 2026-12-05 — Deploy outage fixed, catalog names each model's upstream billing — eminmahrt
 
 - **Outage:** deploy run 47493404430 built `e00af33`, then failed with `unknown flag: --mount type`: `scripts/deploy.sh` passed every bind mount as ONE argument. The old container had already been removed, so nginx answered 502 until the router was restarted by hand from the card session with the live container contract on the new image. Proof afterwards: public `/healthz` revision `e00af33`, `minimax-m4` in `/v1/models`, unpaid chat 402.

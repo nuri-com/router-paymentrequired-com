@@ -104,7 +104,7 @@ export function classifyProbe({ httpStatus, payload }) {
   const completionTokens = Number(payload?.usage?.completion_tokens);
   if (status >= 200 && status < 300 && !error && (finishReason === 'length' || finishReason === 'max_tokens') && completionTokens > 0) {
     // Reasoning upstreams burn a tiny probe budget on thinking and return empty
-    // content with finish_reason length. CLIProxyAPI's Antigravity route reports
+    // content with finish_reason length. A CLIProxyAPI route can report
     // the same condition as max_tokens (its native naming). Token usage on a 2xx
     // proves credit and reachability; real-request failures still reclassify the
     // model live.

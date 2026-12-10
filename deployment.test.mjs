@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { normalizeModelIds } from './server.mjs';
 import { MAX_AUTHORIZED_ATOMIC } from './metering.mjs';
 import { tariffForModel } from './tariff.mjs';
+import { WEAVE_MODELS, isWeaveModel } from './weave-upstream.mjs';
 
 test('allmodels floor/nitro variants inherit the base tariff; ultrafast routes are configured', () => {
   const config = JSON.parse(readFileSync(new URL('./deployment-direct.json', import.meta.url), 'utf8'));
@@ -22,32 +23,32 @@ const ANTIGRAVITY_MODELS = [
   'gpt-oss-120b-medium',
   'gemini-3-flash', 'gemini-3.1-flash-image', 'gemini-3.1-flash-lite',
   'gemini-3.5-flash-lite', 'gemini-3.8-flash-high', 'gemini-3.8-flash-tiered',
-];
-// Re-enabled 2026-12-05 on the new Antigravity account, all probed HTTP 200.
-const ANTIGRAVITY_FRONTIER = [
   'gemini-4-neon-xhigh', 'gemini-4-hydrogen-xhigh', 'gemini-4-carbon-high',
-  'claude-opus-5-5-high', 'claude-sonnet-5-5-high',
 ];
+// The two `claude-*-high` ids used to ride the Antigravity route and stayed retired.
+// They are Weave Router ids now (token-billed), so they left the Antigravity list.
 
-test('the live deployment enables the probed Antigravity frontier and matches its billing ceiling', () => {
+test('the live deployment excludes Antigravity and matches its billing ceiling', () => {
   const config = JSON.parse(readFileSync(new URL('./deployment-direct.json', import.meta.url), 'utf8'));
   assert.deepEqual(normalizeModelIds(config.modelIds), config.modelIds);
-  assert.equal(config.modelIds.length, 49, 'auto + 10 Z.ai + 26 allmodels/open-weights incl. floor/nitro + 6 Kimi + 1 MiniMax + 5 Antigravity frontier');
-  for (const model of ANTIGRAVITY_FRONTIER) assert.ok(config.modelIds.includes(model), `${model} is exposed on the new Antigravity account`);
+  assert.equal(config.modelIds.length, 60, 'auto + 11 Z.ai + 25 AllModels variants + 6 Kimi + 1 MiniMax + 16 Weave claude ids');
+  assert.ok(config.modelIds.length <= 64, 'normalizeModelIds caps a deployment at 64 model ids');
+  for (const model of ANTIGRAVITY_MODELS) assert.ok(!config.modelIds.includes(model), `${model} is not exposed`);
   assert.ok(config.modelIds.includes('auto') && config.fallbackOnQuota === false, 'strict availability is enforced for explicit models; auto uses tiered fallback');
   assert.ok(config.modelIds.includes('glm-5.4') && config.modelIds.includes('glm-5.3-flash'), 'Z.ai Coding Plan GLM 5.4 family is configured');
-  assert.equal(config.autoTierOrder[0], 'k3.1-pro');
+  assert.equal(config.autoTierOrder[0], 'minimax-m4');
+  assert.equal(config.autoTierOrder[1], 'k3.1-pro');
   assert.ok(config.autoTierOrder.every(id => config.modelIds.includes(id) && id !== 'auto'));
   // The router publishes how every model is paid for upstream: subscription =
   // flat-rate plan quota, tokens = the AllModels catalog, paid per token.
   assert.deepEqual(config.subscriptionModelIds, [
-    'claude-opus-5-5-high', 'claude-sonnet-5-5-high',
-    'gemini-4-carbon-high', 'gemini-4-hydrogen-xhigh', 'gemini-4-neon-xhigh',
     'glm-4.5', 'glm-4.5-air', 'glm-4.6', 'glm-4.7', 'glm-5', 'glm-5-turbo', 'glm-5.1', 'glm-5.2', 'glm-5.3', 'glm-5.3-flash', 'glm-5.4',
     'k3', 'k3-256k', 'k3.1-pro', 'k3.1-pro-highspeed', 'kimi-for-coding', 'kimi-for-coding-highspeed',
     'minimax-m4',
   ]);
-  assert.equal(config.subscriptionModelIds.length + config.modelIds.filter(id => id !== 'auto' && !config.subscriptionModelIds.includes(id)).length, config.modelIds.length - 1, 'auto aside, every model is either subscription or tokens');
+  assert.equal(config.subscriptionModelIds.length + config.modelIds.filter(id => id !== 'auto' && !config.subscriptionModelIds.includes(id)).length, config.modelIds.length - 1, 'auto aside, every model is either subscription, tokens or x402');
+  assert.deepEqual(config.x402ModelIds, [], 'no caller-paid x402 upstream is configured yet');
+  assert.ok(config.x402ModelIds.every(id => !config.subscriptionModelIds.includes(id)), 'a model is never both a subscription and an x402 upstream');
   assert.ok(!config.subscriptionModelIds.includes('kimi-k3.1-pro'), 'kimi-k3.1-pro is the AllModels model paid per token, not the Kimi Coding subscription');
   for (const key of ['modelIds', 'autoTierOrder', 'expertModelIds', 'thinkingConsumingModelIds']) {
     assert.ok(config[key].every(id => !ANTIGRAVITY_MODELS.includes(id)), `${key} contains no Antigravity route`);
@@ -55,9 +56,20 @@ test('the live deployment enables the probed Antigravity frontier and matches it
   assert.ok(config.orbs.models.every(id => !ANTIGRAVITY_MODELS.includes(id)), 'Orbs contains no Antigravity route');
   assert.deepEqual(config.blockrunModelIds, [], 'no paid BlockRun models are enabled');
   for (const model of ['codex-auto-review', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-daybreak-blue-latest']) assert.ok(!config.modelIds.includes(model));
-  for (const model of ['claude-fable-5-1', 'claude-haiku-5-5', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-opus-5', 'claude-sonnet-5']) {
-    assert.ok(!config.modelIds.includes(model), `${model} stays retired`);
+  // Weave Router is a first-class, token-billed upstream: every Weave id is priced,
+  // listed and routed there, and none of them may claim a subscription plan.
+  assert.equal(config.weaveModelIds.length, 16, 'the full Weave catalog is configured');
+  assert.deepEqual([...config.weaveModelIds].sort(), Object.keys(WEAVE_MODELS).sort(), 'weaveModelIds matches the Weave registry exactly');
+  for (const model of config.weaveModelIds) {
+    assert.ok(config.modelIds.includes(model), `${model} is exposed`);
+    assert.ok(isWeaveModel(model), `${model} is a Weave model id`);
+    assert.ok(!config.subscriptionModelIds.includes(model), `${model} is billed per token, never by a subscription plan`);
+    assert.ok(config.adaptiveThinkingModelIds.includes(model), `${model} rejects the injected reasoning_effort`);
   }
+  for (const model of ['claude-fable-5-1', 'claude-haiku-5-5', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-opus-5', 'claude-sonnet-5', 'claude-opus-5-5-high', 'claude-sonnet-5-5-high']) {
+    assert.ok(config.modelIds.includes(model), `${model} is served again through Weave`);
+  }
+  assert.ok(config.subscriptionModelIds.every(id => !id.startsWith('claude-')), 'no claude id is a subscription model');
   assert.deepEqual(config.openrouterFreeModelIds, [], 'OpenRouter free models are removed completely');
   assert.deepEqual(config.expertModelIds, ['k3.1-pro', 'glm-5.4'], 'expert failover uses remaining healthy pools');
   assert.ok(config.expertModelIds.every(id => config.modelIds.includes(id)));
@@ -79,7 +91,7 @@ test('the live deployment enables the probed Antigravity frontier and matches it
   }
   for (const model of ['k3', 'k3-256k', 'k3.1-pro', 'k3.1-pro-highspeed', 'kimi-for-coding', 'kimi-for-coding-highspeed']) assert.ok(config.modelIds.includes(model));
   assert.ok(config.modelIds.includes('minimax-m4') && config.thinkingConsumingModelIds.includes('minimax-m4'), 'MiniMax M4 is configured as a thinking-consuming model');
-  assert.equal(config.autoTierOrder[1], 'minimax-m4', 'MiniMax M4 sits directly behind Kimi in the frontier order');
+  assert.equal(config.autoTierOrder.filter(id => id === 'minimax-m4').length, 1, 'MiniMax M4 appears once at the front of the auto order');
   assert.equal(config.kimiKey, undefined, 'the provider credential must not be stored in public configuration');
   assert.equal(config.minimaxKey, undefined, 'the MiniMax credential must not be stored in public configuration');
   assert.equal(config.ceilingAtomic, MAX_AUTHORIZED_ATOMIC);

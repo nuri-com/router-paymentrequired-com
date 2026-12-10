@@ -1,4 +1,30 @@
-# Tiny-model expert bridge
+# Router clients
+
+## Pi live model discovery
+
+`pi-provider.mjs` registers the existing `paymentrequired` provider with Pi's native `refreshModels` hook. Each refresh performs one unauthenticated `GET https://router.paymentrequired.com/v1/models?all=1`. It never calls chat, public model tests, quotes, MCP tools, credit probes, or a payment endpoint.
+
+Keep the chat endpoint and credential in `~/.pi/agent/models.json`; the extension deliberately does not replace them. Remove the provider's static `models` array so retired entries cannot survive as an offline fallback. For owner access, the provider configuration has this shape:
+
+```json
+{
+  "providers": {
+    "paymentrequired": {
+      "baseUrl": "https://router.paymentrequired.com/v1/internal",
+      "api": "openai-completions",
+      "apiKey": "$ROUTER_INTERNAL_KEY"
+    }
+  }
+}
+```
+
+For a friend API key, use `https://router.paymentrequired.com/v1` and that key instead. Store credentials through Pi or the host secret manager, never in the extension or a prompt.
+
+Load the extension with `pi -e /absolute/path/to/clients/pi-provider.mjs` for a one-off check. For persistent use, add that absolute path to the `extensions` array in `~/.pi/agent/settings.json`. Run `/reload` in an active session. Opening `/model`, starting Pi, or running `pi update --models` refreshes the live catalog.
+
+The full catalog is a configuration view, not an availability claim. Ordinary `GET /v1/models` and MCP `list_models` remain health-filtered. Explicit unavailable models still fail closed; automatic routing selects only healthy candidates.
+
+## Tiny-model expert bridge
 
 Run `node clients/ask-expert.mjs` as a stdio MCP server using Node 22.6 or newer and the repository's installed dependencies. The local model sees exactly one tool, `ask_expert({ question })`, and receives the answer as text. The bridge owns authentication, request UUIDs, payment policy, and recovery. Stdout contains MCP messages only.
 

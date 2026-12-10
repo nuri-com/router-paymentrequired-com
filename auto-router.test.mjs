@@ -164,6 +164,39 @@ test('selectAutoCandidates intersects with servable, preserves order, and falls 
   assert.deepEqual(frontier.candidates, ['kimi-k3.1-pro', 'glm-5.4', 'k3.1-pro']);
 });
 
+test('healthy MiniMax M4 leads every smart tier and tier override, with deterministic successors', () => {
+  const cases = [
+    ['fast', { messages: [{ role: 'user', content: 'Hello' }] }, 'glm-5.3-flash'],
+    ['balanced', { messages: [{ role: 'user', content: 'Summarize the key economic factors in industrialization. '.repeat(5) }] }, 'glm-5.4'],
+    ['frontier', { messages: [{ role: 'user', content: 'Hello' }], reasoning_effort: 'max' }, 'glm-5.4'],
+  ];
+  for (const [tier, body, successor] of cases) {
+    const options = {
+      servable: ['k3.1-pro', 'glm-5.4', 'minimax-m4', 'glm-5.3-flash'],
+      tierOrder: ['glm-5.4', 'minimax-m4', 'k3.1-pro'],
+    };
+    const selected = selectAutoCandidates(body, options);
+    assert.equal(selected.decision.tier, tier);
+    assert.equal(selected.candidates[0], 'minimax-m4');
+    const withoutMiniMax = selectAutoCandidates(body, { ...options, servable: options.servable.filter(id => id !== 'minimax-m4') });
+    assert.equal(withoutMiniMax.candidates[0], successor);
+    const override = selectAutoCandidates(body, { ...options, overrideTier: tier });
+    assert.equal(override.candidates[0], 'minimax-m4');
+  }
+});
+
+test('MiniMax M4 leads vision candidates when healthy and is skipped when unavailable', () => {
+  const body = {
+    messages: [{ role: 'user', content: [
+      { type: 'text', text: 'Describe this image' },
+      { type: 'image_url', image_url: { url: 'https://example.com/a.png' } },
+    ] }],
+  };
+  const options = { servable: ['deepseek-v4.1-flash-abliterated', 'minimax-m4', 'glm-5.4'] };
+  assert.equal(selectAutoCandidates(body, options).candidates[0], 'minimax-m4');
+  assert.equal(selectAutoCandidates(body, { ...options, servable: options.servable.filter(id => id !== 'minimax-m4') }).candidates[0], 'deepseek-v4.1-flash-abliterated');
+});
+
 test('selectAutoCandidates prefers VISION_MODELS when needsVision and falls back if none match', () => {
   const visionBody = {
     messages: [{
@@ -280,25 +313,6 @@ test('POST /v1/auto/chat/completions, strict explicit model 429s, probeDue reset
   assert.equal(fastRes.headers.get('x-router-auto-reason'), 'short_simple_prompt');
   assert.equal(fastRes.headers.get('x-router-model'), 'glm-5.3-flash');
 
-  // Legacy Neon orchestrators execute on Kimi K3.1 Pro without touching Antigravity.
-  const legacyNeon = await fetch(url + '/v1/internal/chat/completions', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${INTERNAL}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: 'gemini-4-neon-xhigh', messages: [{ role: 'user', content: 'hi' }], reasoning_effort: 'max' }),
-  });
-  assert.equal(legacyNeon.status, 200);
-  assert.equal(legacyNeon.headers.get('x-router-model'), 'kimi-k3.1-pro');
-  assert.equal((await legacyNeon.json()).model, 'kimi-k3.1-pro');
-  assert.ok(seenModels.includes('kimi-k3.1-pro'));
-
-  // Other retired Antigravity IDs stay hidden but return 429 so legacy clients fail over.
-  const retired = await fetch(url + '/v1/internal/chat/completions', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${INTERNAL}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: 'gemini-4-hydrogen-xhigh', messages: [{ role: 'user', content: 'hi' }] }),
-  });
-  assert.equal(retired.status, 429);
-  assert.match((await retired.json()).error, /Antigravity upstream removed/);
   const unknown = await fetch(url + '/v1/internal/chat/completions', {
     method: 'POST',
     headers: { Authorization: `Bearer ${INTERNAL}`, 'Content-Type': 'application/json' },

@@ -46,6 +46,7 @@ export function upstreamBilling(value) {
   // presented as either basis.
   if (value === 'subscription') return 'Subscription';
   if (value === 'tokens') return 'Per token';
+  if (value === 'x402') return 'Per call (x402)';
   return 'Not published';
 }
 
@@ -140,7 +141,7 @@ export function initSite(doc = document, fetcher = globalThis.fetch) {
       ['Output / 1M tokens', price(pricing?.output_per_million, pricing?.currency)],
       ['Request fee', price(pricing?.request_fee, pricing?.currency)],
       ['Authorization ceiling', price(pricing?.max_authorized_usdc, pricing?.currency)],
-      ['Upstream is paid', model.upstream_billing === 'subscription' ? 'Subscription (plan quota)' : upstreamBilling(model.upstream_billing)],
+      ['Upstream is paid', model.upstream_billing === 'subscription' ? 'Subscription (plan quota)' : model.upstream_billing === 'x402' ? 'Caller pays per call (x402)' : upstreamBilling(model.upstream_billing)],
     ];
     get('model-rates').replaceChildren(...rows.map(([label, value]) => {
       const row = doc.createElement('div');
