@@ -7,6 +7,15 @@
   <meta name="theme-color" content="#fdf6e3">
   <title>Nuri Router — Ask a stronger LLM.</title>
   <meta name="description" content="Give small models one tool to ask stronger LLMs. Token access or automatic x402 payments, with live model availability and quota reset status.">
+  <link rel="canonical" href="https://router.paymentrequired.com/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Nuri Router">
+  <meta property="og:title" content="Nuri Router — Ask a stronger LLM.">
+  <meta property="og:description" content="An OpenRouter-compatible gateway for OpenAI-style chat completions. Free read-only discovery, exact post-paid invoices, paid with Base USDC, Lightning or an access token.">
+  <meta property="og:url" content="https://router.paymentrequired.com/">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="Nuri Router — Ask a stronger LLM.">
+  <meta name="twitter:description" content="An OpenRouter-compatible gateway for OpenAI-style chat completions. Free read-only discovery, exact post-paid invoices, paid with Base USDC, Lightning or an access token.">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="alternate" type="text/plain" href="/llms.txt" title="Agent documentation">
   <link rel="stylesheet" href="/site.css">
@@ -18,7 +27,7 @@
     <header class="site-header">
       <a class="brand" href="#main"><img src="/favicon.svg" width="32" height="32" alt=""> Nuri <span>Router</span></a>
       <nav aria-label="Main navigation">
-        <a href="#expert">Ask an expert</a><a href="#models">Model status</a><a href="#setup">Advanced</a>
+        <a href="#how-it-works">How it works</a><a href="#expert">Ask an expert</a><a href="#models">Model status</a><a href="#setup">Advanced</a>
       </nav>
     </header>
 
@@ -28,7 +37,7 @@
         <h1 id="hero-title">Small model?<br>Ask a stronger one.</h1>
         <p class="lead">One question. An available expert LLM. No model selection or payment details in your prompt.</p>
         <p class="hero-note">Use an access token, pay sats over Lightning, or use USDC via x402.<br>Explicit spending limits. No automatic repayment after uncertainty.</p>
-        <div class="actions"><a class="button primary" href="#expert">Connect your expert <span aria-hidden="true">↗</span></a><a class="button" href="#models">Live model status</a></div>
+        <div class="actions"><a class="button primary" href="#expert">Connect your expert <span aria-hidden="true">↗</span></a><a class="button" href="#models">Live model status</a><a class="button" href="https://github.com/nuri-com/router-paymentrequired-com">GitHub <span aria-hidden="true">↗</span></a></div>
         <div class="endpoint copy-area">
           <span class="label">One-tool MCP endpoint</span>
           <div class="endpoint-line"><code id="mcp-url" tabindex="0">https://router.paymentrequired.com/mcp/expert</code><button type="button" data-copy="mcp-url" hidden>Copy endpoint</button></div>
@@ -36,6 +45,146 @@
         </div>
         <div class="service-status"><p id="health-status" role="status">Service status not checked. <a href="/healthz">View /healthz</a>.</p><button id="health-retry" type="button" hidden>Check again</button></div>
         <p class="note">Status reports service liveness, not model availability or payment success.</p>
+      </section>
+
+      <section id="how-it-works" aria-labelledby="how-it-works-title">
+        <p class="eyebrow">How it works</p><h2 id="how-it-works-title">One gateway. Free discovery. Exact invoices.</h2>
+        <p class="section-intro">The router is an OpenRouter-compatible gateway for OpenAI-style chat completions. No account, no subscription and no prepaid balance are required: reads are free, and you pay only after an answer has been prepared and invoiced.</p>
+        <div class="two-columns">
+          <div><h3>Two free reads, no inference</h3><p><code>GET /v1/models</code> lists only models with recent healthy observations. <code>GET /v1/models?all=1</code> lists every configured ID and makes no availability claim at all. Reading either catalog never runs inference and never creates a payment.</p>
+            <h3>Prepare, meter, invoice, settle</h3><p>The router asks the provider for the answer and withholds it, meters the usage the provider reports, and returns <code>402</code> with an invoice for exactly that usage. Your wallet signs the exact amount; the router settles once and then releases the withheld answer and its receipt.</p>
+            <p class="note">The published <strong>1 USDC</strong> authorization ceiling is a limit on what a signature may authorize, not a price. An unpaid invoice expires after 10 minutes, and nothing is charged.</p></div>
+          <div><h3>Three rails</h3><ul class="plain-list"><li><strong>Base USDC via x402</strong> — the <code>exact</code> scheme with EIP-3009 signatures.</li><li><strong>Lightning via L402 / MPP</strong> — a BOLT11 invoice in the same <code>402</code> challenge.</li><li><strong>Access tokens</strong> — a bearer token spends the operator’s provider supply instead of paying per call.</li></ul>
+            <h3>MCP surface</h3><p><code>POST /mcp</code> exposes <code>list_models</code> and <code>quote</code>, both free, plus the paid <code>chat</code> tool. <code>POST /mcp/expert</code> exposes a single <code>ask_expert</code> tool that selects a configured expert for you.</p></div>
+        </div>
+        <h3>Who pays the upstream</h3>
+        <p>Every catalog entry publishes its upstream billing class. The class decides who funds the provider, and therefore who may call the model.</p>
+        <div class="status-table-scroll" role="region" aria-label="Upstream billing classes" tabindex="0">
+        <table class="billing-table">
+          <caption>Upstream billing classes and who may call</caption>
+          <thead><tr><th>Billing class</th><th>Who funds the upstream</th><th>Paid request</th><th>Bearer or free access</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">subscription</th><td>The operator’s plan quota</td><td>Yes</td><td>Yes, while the plan has quota</td></tr>
+            <tr><th scope="row">tokens</th><td>The operator’s prepaid credit</td><td>Yes</td><td>Yes, while the balance is above zero</td></tr>
+            <tr><th scope="row">x402</th><td>The caller, per call</td><td>Yes — the upstream 402 is relayed to you</td><td>Never free: a bearer token receives 402</td></tr>
+          </tbody>
+        </table>
+        </div>
+        <p class="note">The model status table below names each model’s class in the “Upstream is paid” column.</p>
+        <h3>Honest limits</h3>
+        <ul class="plain-list">
+          <li>A configured model may be unavailable right now. Default discovery lists only recently healthy models; the full catalog makes no availability claim.</li>
+          <li>An unpaid invoice expires after 10 minutes and is no longer payable.</li>
+          <li>“Settlement unknown” means stop. Do not pay again; keep the request ID, invoice and any receipt for reconciliation.</li>
+        </ul>
+        <figure class="diagram">
+          <svg class="diagram-svg" viewBox="0 0 1210 560" role="img" aria-labelledby="diagram-title diagram-desc" xmlns="http://www.w3.org/2000/svg">
+    <title id="diagram-title">How a request flows through the Nuri Router</title>
+    <desc id="diagram-desc">A coding harness or agent calls the router over x402 Base USDC, L402 or MPP, or with free read-only catalog reads and MCP tools. The router prepares an answer, meters the provider usage and issues an exact invoice, then settles once and releases the withheld answer. Upstreams are CLIProxyAPI for Z.ai Coding and AllModels, the Kimi Coding API, the MiniMax M Plan and Goose sandboxes under /v1/orbs.</desc>
+    <defs><marker id="diagram-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#526970"/></marker></defs>
+    <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13">
+      <g id="diagram-router-core">
+        <rect x="676" y="20" width="274" height="360" rx="8" fill="#fdf6e3" stroke="#b58900" stroke-dasharray="5 4"/>
+        <text x="813" y="46" text-anchor="middle" fill="#002b36" font-weight="600" font-size="13">Router core — one deployment,</text>
+        <text x="813" y="64" text-anchor="middle" fill="#002b36" font-weight="600" font-size="13">two public hosts</text>
+      </g>
+      <g id="diagram-harness">
+        <rect x="16" y="150" width="200" height="64" rx="6" fill="#eee8d5" stroke="#ddd6c1"/>
+        <text x="116" y="178" text-anchor="middle" fill="#073642">Coding harness</text>
+        <text x="116" y="195" text-anchor="middle" fill="#073642">or agent</text>
+      </g>
+      <g id="diagram-wallet">
+        <rect x="16" y="300" width="200" height="64" rx="6" fill="#eee8d5" stroke="#ddd6c1"/>
+        <text x="116" y="328" text-anchor="middle" fill="#073642">wallet.nuri.com</text>
+        <text x="116" y="345" text-anchor="middle" fill="#073642">MCP</text>
+      </g>
+      <g id="diagram-catalog">
+        <rect x="366" y="56" width="210" height="64" rx="6" fill="#eee8d5" stroke="#ddd6c1"/>
+        <text x="471" y="84" text-anchor="middle" fill="#073642">GET /v1/models</text>
+        <text x="471" y="101" text-anchor="middle" fill="#073642">and /v1/model-tests</text>
+      </g>
+      <g id="diagram-mcp">
+        <rect x="366" y="200" width="210" height="64" rx="6" fill="#eee8d5" stroke="#ddd6c1"/>
+        <text x="471" y="228" text-anchor="middle" fill="#073642">POST /mcp</text>
+        <text x="471" y="245" text-anchor="middle" fill="#073642">and /mcp/expert</text>
+      </g>
+      <g id="diagram-prepare">
+        <rect x="696" y="96" width="234" height="90" rx="6" fill="#eee8d5" stroke="#ddd6c1"/>
+        <text x="813" y="128.5" text-anchor="middle" fill="#073642">Prepare answer, meter</text>
+        <text x="813" y="145.5" text-anchor="middle" fill="#073642">provider usage,</text>
+        <text x="813" y="162.5" text-anchor="middle" fill="#073642">issue exact invoice</text>
+      </g>
+      <g id="diagram-settle">
+        <rect x="696" y="250" width="234" height="90" rx="6" fill="#eee8d5" stroke="#ddd6c1"/>
+        <text x="813" y="282.5" text-anchor="middle" fill="#073642">Settle once, release</text>
+        <text x="813" y="299.5" text-anchor="middle" fill="#073642">withheld answer</text>
+        <text x="813" y="316.5" text-anchor="middle" fill="#073642">and receipt</text>
+      </g>
+      <g id="diagram-cliproxy">
+        <rect x="1010" y="30" width="184" height="76" rx="6" fill="#eee8d5" stroke="#ddd6c1"/>
+        <text x="1102" y="55.5" text-anchor="middle" fill="#073642">CLIProxyAPI :8317</text>
+        <text x="1102" y="72.5" text-anchor="middle" fill="#073642">Z.ai Coding and</text>
+        <text x="1102" y="89.5" text-anchor="middle" fill="#073642">AllModels</text>
+      </g>
+      <g id="diagram-kimi">
+        <rect x="1010" y="130" width="184" height="52" rx="6" fill="#eee8d5" stroke="#ddd6c1"/>
+        <text x="1102" y="160.5" text-anchor="middle" fill="#073642">Kimi Coding API</text>
+      </g>
+      <g id="diagram-minimax">
+        <rect x="1010" y="220" width="184" height="52" rx="6" fill="#eee8d5" stroke="#ddd6c1"/>
+        <text x="1102" y="250.5" text-anchor="middle" fill="#073642">MiniMax M Plan</text>
+      </g>
+      <g id="diagram-orbs">
+        <rect x="1010" y="310" width="184" height="52" rx="6" fill="#eee8d5" stroke="#ddd6c1"/>
+        <text x="1102" y="340.5" text-anchor="middle" fill="#073642">Goose sandboxes</text>
+      </g>
+      <path id="diagram-edge-pay" d="M216,182 C446,182 446,182 676,182" fill="none" stroke="#526970" stroke-width="1.5" marker-end="url(#diagram-arrow)"/>
+      <rect x="361" y="171" width="170" height="18" fill="#fdf6e3"/>
+      <text x="446" y="185" text-anchor="middle" fill="#526970" font-size="12">x402 Base USDC / L402 / MPP</text>
+      <path id="diagram-edge-wallet" d="M116,300 L116,216" fill="none" stroke="#526970" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#diagram-arrow)"/>
+      <rect x="121" y="251" width="80" height="18" fill="#fdf6e3"/>
+      <text x="126" y="265" text-anchor="start" fill="#526970" font-size="12">pays the 402</text>
+      <path id="diagram-edge-catalog" d="M216,168 C291,168 291,88 366,88" fill="none" stroke="#526970" stroke-width="1.5" marker-end="url(#diagram-arrow)"/>
+      <rect x="245" y="117" width="92" height="18" fill="#fdf6e3"/>
+      <text x="291" y="131" text-anchor="middle" fill="#526970" font-size="12">free read-only</text>
+      <path id="diagram-edge-mcp" d="M216,196 C291,196 291,232 366,232" fill="none" stroke="#526970" stroke-width="1.5" marker-end="url(#diagram-arrow)"/>
+      <rect x="224" y="203" width="134" height="18" fill="#fdf6e3"/>
+      <text x="291" y="217" text-anchor="middle" fill="#526970" font-size="12">free tools, paid chat</text>
+      <path id="diagram-edge-catalog-core" d="M576,88 C626,88 626,88 676,88" fill="none" stroke="#526970" stroke-width="1.5" marker-end="url(#diagram-arrow)"/>
+      <path id="diagram-edge-mcp-core" d="M576,232 C626,232 626,232 676,232" fill="none" stroke="#526970" stroke-width="1.5" marker-end="url(#diagram-arrow)"/>
+      <path id="diagram-edge-prepare-settle" d="M813,186 L813,248" fill="none" stroke="#526970" stroke-width="1.5" marker-end="url(#diagram-arrow)"/>
+      <path id="diagram-edge-cliproxy" d="M950,150 C980,150 980,68 1010,68" fill="none" stroke="#526970" stroke-width="1.5" marker-end="url(#diagram-arrow)"/>
+      <path id="diagram-edge-kimi" d="M950,200 C980,200 980,156 1010,156" fill="none" stroke="#526970" stroke-width="1.5" marker-end="url(#diagram-arrow)"/>
+      <path id="diagram-edge-minimax" d="M950,250 C980,250 980,246 1010,246" fill="none" stroke="#526970" stroke-width="1.5" marker-end="url(#diagram-arrow)"/>
+      <path id="diagram-edge-orbs" d="M950,300 C980,300 980,336 1010,336" fill="none" stroke="#526970" stroke-width="1.5" marker-end="url(#diagram-arrow)"/>
+      <rect x="952" y="307" width="56" height="18" fill="#fdf6e3"/>
+      <text x="980" y="321" text-anchor="middle" fill="#526970" font-size="12">/v1/orbs</text>
+    </g>
+  </svg>
+          <figcaption>Request flow: free reads and MCP tools enter the router core, which prepares, meters, invoices, settles once, and calls the configured upstreams.</figcaption>
+        </figure>
+        <details class="diagram-source"><summary>Mermaid source for this diagram</summary>
+          <pre><code>```mermaid
+flowchart LR
+  H[Coding harness or agent] -->|x402 Base USDC / L402 / MPP| R
+  W[wallet.nuri.com MCP] -.->|pays the 402| H
+  H -->|free read-only| D[GET /v1/models and /v1/model-tests]
+  H -->|free tools, paid chat| M[POST /mcp and /mcp/expert]
+  subgraph R[Router core - one deployment, two public hosts]
+    direction TB
+    P[Prepare answer, meter provider usage, issue exact invoice]
+    S[Settle once, release withheld answer and receipt]
+    P --> S
+  end
+  M --> R
+  D --> R
+  R --> CPA[CLIProxyAPI :8317 - Z.ai Coding and AllModels]
+  R --> KIMI[Kimi Coding API]
+  R --> M4[MiniMax M Plan]
+  R -->|/v1/orbs| ORB[Goose sandboxes]
+```</code></pre>
+          <p class="note">The diagram above is a committed, pre-rendered SVG. No Mermaid runtime and no external asset is loaded, so it renders with JavaScript off.</p>
+        </details>
       </section>
 
       <section id="expert" aria-labelledby="expert-title">
@@ -140,7 +289,7 @@ curl -sS -i https://router.paymentrequired.com/v1/chat/completions \
         </div>
       </section>
     </main>
-    <footer><div><a class="brand" href="#main">Nuri <span>Router</span></a><p>Discover freely. Approve deliberately.</p></div><nav aria-label="Footer"><a href="/llms.txt">Agent docs</a><a href="/v1/models">Model JSON</a><a href="/healthz">Service status</a><a href="#setup">Connect Codex</a></nav><p class="note footer-note">Page load only reads model metadata and service status. Only the Test button sends a fixed mini-request using our provider credits. No wallet connection or customer payment.</p></footer>
+    <footer><div><a class="brand" href="#main">Nuri <span>Router</span></a><p>Discover freely. Approve deliberately.</p></div><nav aria-label="Footer"><a href="/llms.txt">Agent docs</a><a href="/v1/models">Model JSON</a><a href="/healthz">Service status</a><a href="#setup">Connect Codex</a><a href="https://github.com/nuri-com/router-paymentrequired-com">GitHub</a></nav><p class="note footer-note">Page load only reads model metadata and service status. Only the Test button sends a fixed mini-request using our provider credits. No wallet connection or customer payment.</p></footer>
   </div>
 </body>
 </html>

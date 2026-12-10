@@ -123,6 +123,21 @@ details[open] summary { margin-bottom: 12px; }
 .payment-flow span { font-family: var(--mono); color: var(--muted-text); margin-right: 10px; }
 .payment-flow p { font-size: 15px; margin: 8px 0 0; }
 .two-columns { display: grid; grid-template-columns: 1fr 1fr; gap: 36px; }
+.plain-list { margin: 0 0 16px; padding-left: 20px; }
+.plain-list li { margin-bottom: 8px; }
+.plain-list li:last-child { margin-bottom: 0; }
+.billing-table { width: 100%; border-collapse: collapse; margin: 0; font-size: 15px; line-height: 1.4; }
+.billing-table caption { text-align: left; font-weight: 600; color: var(--heading); padding-bottom: 6px; }
+.billing-table th, .billing-table td { text-align: left; vertical-align: top; padding: 8px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.billing-table thead th { background: var(--panel); font-weight: 600; }
+.billing-table tbody th { font-family: var(--mono); font-weight: 400; white-space: nowrap; }
+.billing-table tbody tr:last-child th, .billing-table tbody tr:last-child td { border-bottom: 0; }
+/* The architecture figure is a committed pre-rendered SVG: no runtime, no CDN,
+   so it must scale with the column instead of carrying its own fixed width. */
+.diagram { margin: 32px 0 0; }
+.diagram-svg { display: block; width: 100%; height: auto; }
+.diagram figcaption { margin-top: 12px; font-size: 15px; line-height: 1.6; color: var(--muted-text); }
+.diagram-source pre { font-size: 14px; }
 .api-list article { padding: 24px 0; border-bottom: 1px solid var(--border); }
 .api-list article:last-child { border-bottom: 0; padding-bottom: 0; }
 .api-list article p:last-child { margin-bottom: 0; }
@@ -140,6 +155,9 @@ footer nav { display: flex; flex-wrap: wrap; gap: 0 24px; align-items: flex-star
   .endpoint { padding: 18px; }
   .endpoint-line { align-items: flex-start; }
   .catalog, .two-columns { grid-template-columns: minmax(0, 1fr); }
+  .billing-table { font-size: 14px; }
+  .billing-table th, .billing-table td { padding: 6px; }
+  .billing-table tbody th { white-space: normal; }
   .model-picker { border-right: 0; border-bottom: 1px solid var(--border); }
   .model-picker, .model-detail { padding: 18px; }
   .model-picker select { height: 240px; }

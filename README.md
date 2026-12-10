@@ -338,6 +338,16 @@ The website's **Test selected model** button sends only `Reply with exactly OK.`
 
 Public checks share a durable limit of **20 new tests per rolling hour**, two simultaneous tests, and a **60-second result cache**. Cached results show their original timestamp and duration. Repeated clicks cannot change the prompt or token budget. Operator/background probes have their existing separate limits. Page loading performs no inference.
 
+## Website
+
+`public/index.html` is served by the router itself (`express.static` on `public/`) at **https://router.paymentrequired.com**; **https://router.nuri.com** is the documented alias for the same deployment. There is no build step: the files in `public/` are the shipped files.
+
+The page loads exactly one script, `public/site.mjs`, and one stylesheet, `public/site.css`. No CDN, no external script or stylesheet, and no CSP header is involved; this is a payments page, so nothing is fetched from a third party. The architecture diagram is a committed, pre-rendered inline `<svg>` — there is no Mermaid runtime and the figure renders with JavaScript off. Its Mermaid source stays editable in a `<details>` block directly under the figure; edit the source, re-render, and commit the SVG.
+
+The canonical URL is `https://router.paymentrequired.com/` (`<link rel="canonical">`, plus `og:` and `twitter:` share metadata). There is no `og:image`: no such asset exists yet, and claiming one would advertise a capability the site does not have.
+
+`website.test.mjs` guards the static page: unique element ids, working fragment targets, the five status-table column headers, no invented model names, share metadata without `og:image`, a single local script, and the uniquely prefixed diagram ids.
+
 ## Develop and verify
 
 Use Node **22.22.3** (or a compatible newer version). Dependencies are pinned in `package-lock.json`.
