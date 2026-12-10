@@ -8,6 +8,7 @@
   "endpointAliases": [
     "https://router.nuri.com/v1/chat/completions"
   ],
+  "directAdapters": false,
   "modelIds": [
     "auto",
     "claude-fable-5",

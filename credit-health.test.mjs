@@ -587,3 +587,21 @@ test('classifyProbe marks 200 tool-call answers healthy and rejects empty or mal
     assert.equal(classifyProbe({ httpStatus: 200, payload: bad }).severity, 'down');
   }
 });
+
+test('a route payload override reaches the probe body, and a route without one changes nothing', async t => {
+  const upstream = await upstreamFixture();
+  t.after(upstream.close);
+  const withOverride = await probeModel({ model: 'glm-5.3-abliterated', upstreamModel: 'glm-5.3-abliterated', upstreamUrl: upstream.url, upstreamKey: 'fixture-key', payloadOverride: { provider: { order: ['abliteration', 'experiential', 'refuseless'] } } });
+  assert.equal(withOverride.status, PROBE_STATUSES.healthy);
+  assert.deepEqual(upstream.state.received[0].provider, { order: ['abliteration', 'experiential', 'refuseless'] });
+  assert.equal(upstream.state.received[0].max_tokens, 1, 'the override never enlarges the probe budget');
+  const plain = await probeModel({ model: 'glm-5.3-abliterated', upstreamUrl: upstream.url, upstreamKey: 'fixture-key' });
+  assert.equal(plain.status, PROBE_STATUSES.healthy);
+  assert.equal(upstream.state.received[1].provider, undefined, 'no override means no extra field');
+  // The catalog forwards the route's own override, so a direct AllModels probe selects
+  // the same provider as a real call.
+  const catalog = createCreditHealthCatalog({ minProbeIntervalMs: 0 });
+  const viaRoute = await catalog.probe('glm-5.3-abliterated', { routeForModel: () => ({ upstreamUrl: upstream.url, upstreamKey: 'fixture-key', upstreamModel: 'glm-5.3-abliterated', payload: { provider: { order: ['audn'] } } }) });
+  assert.equal(viaRoute.status, PROBE_STATUSES.healthy);
+  assert.deepEqual(upstream.state.received[2].provider, { order: ['audn'] });
+});

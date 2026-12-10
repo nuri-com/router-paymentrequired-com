@@ -110,6 +110,43 @@ const ZAI_MODELS = new Set([
   'glm-5.4', 'glm-5.3', 'glm-5.3-flash', 'glm-5.2', 'glm-5.1',
   'glm-5-turbo', 'glm-5', 'glm-4.7', 'glm-4.6', 'glm-4.5', 'glm-4.5-air',
 ]);
+// Direct provider adapters, gated by the deployment flag `directAdapters` (default
+// off). While the flag is off every id below keeps its loopback CLIProxyAPI route and
+// no body shaping changes; with the flag on they go straight to the provider with the
+// operator key from ZAI_API_KEY / ALLMODELS_API_KEY.
+const ZAI_UPSTREAM = 'https://api.z.ai/api/coding/paas/v4/chat/completions';
+const ALLMODELS_UPSTREAM = 'https://api.allmodels.io/oai/chat/completions';
+const DIRECT_KEY_PATTERN = /^[A-Za-z0-9._-]{16,512}$/;
+const ALLMODELS_BASE_IDS = [
+  'deepseek-v4.1-flash-abliterated', 'deepseek-v4.1-flash-ultrafast', 'deepseek-v4.1-flash-uncensored',
+  'ergo-abliterated', 'glm-5.3-abliterated', 'glm-5.3-flash-abliterated', 'glm-5.3-flash-ultrafast',
+  'kimi-k3.1-pro', 'qwen3.8-27b-abliterated',
+];
+const ALLMODELS_NO_VARIANT_IDS = new Set(['deepseek-v4.1-flash-uncensored']);
+export const ALLMODELS_MODEL_IDS = ALLMODELS_BASE_IDS.flatMap(id => (ALLMODELS_NO_VARIANT_IDS.has(id) ? [id] : [id, `${id}-floor`, `${id}-nitro`]));
+const ALLMODELS_IDS = new Set(ALLMODELS_MODEL_IDS);
+// Per-id provider order the CPA payload override applied, reproduced from CHANGELOG.md
+// (2026-10-30, 2026-11-24) and README.md. Only the exact documented ids carry an order:
+// the `-floor` / `-nitro` variants express a routing preference of their own, so pinning
+// the base model's order onto them would contradict the variant.
+const ALLMODELS_PROVIDER_ORDER = {
+  'deepseek-v4.1-flash-abliterated': ['experiential', 'lyber', 'hopper', 'refuseless'],
+  'deepseek-v4.1-flash-uncensored': ['experiential', 'lyber', 'hopper', 'refuseless'],
+  'glm-5.3-abliterated': ['abliteration', 'experiential', 'refuseless'],
+  'glm-5.3-flash-abliterated': ['experiential', 'refuseless'],
+  'qwen3.8-27b-abliterated': ['audn'],
+};
+// The router exposes the AllModels routing variants with a dash (`-floor` / `-nitro`);
+// the upstream catalog names them with a colon.
+export const allmodelsUpstreamModelId = id => {
+  const variant = /-(floor|nitro)$/.exec(id);
+  return variant ? `${id.slice(0, -variant[0].length)}:${variant[1]}` : id;
+};
+export const allmodelsPayloadOverride = id => {
+  if (!ALLMODELS_IDS.has(id)) return null;
+  const order = ALLMODELS_PROVIDER_ORDER[id];
+  return order ? { provider: { order: [...order] } } : {};
+};
 const RETRYABLE_UPSTREAM_STATUSES = new Set([429, 500, 502, 503, 504]);
 const maxOutputForModel = () => 65536;
 const formatPerToken = atomicPerMillion => {
@@ -138,7 +175,7 @@ const limits = { requestBytes: null, outputTokens: null, messages: null, streami
  * Builds the exact-after-answer core. `validateBody`/`normalizeModelIds` are the
  * shared server.mjs validators passed in by createApp (no import cycle).
  */
-export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath = '.state/postpriced.sqlite', modelIds, network, facilitatorUrl = PAYAI_FACILITATOR, facilitator, revision = 'development', orbs, validateBody, normalizeModelIds, internalBearer, expertBearer, expertModelIds, probeTimeoutMs, openrouterKey, kimiKey, minimaxKey, openrouterFreeModelIds, abliteratedKey, abliteratedModelIds, adaptiveThinkingModelIds, thinkingConsumingModelIds, answerableModelIds, autoTierOrder = [], fallbackOnQuota = false, l402: l402Options, endpointAliases = [], blockrunClient, blockrunModelIds = [], numesClient, numesModelIds = [], weaveClient, weaveModelIds = [], subscriptionModelIds = [], x402ModelIds = [] }) {
+export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath = '.state/postpriced.sqlite', modelIds, network, facilitatorUrl = PAYAI_FACILITATOR, facilitator, revision = 'development', orbs, validateBody, normalizeModelIds, internalBearer, expertBearer, expertModelIds, probeTimeoutMs, openrouterKey, kimiKey, minimaxKey, openrouterFreeModelIds, abliteratedKey, abliteratedModelIds, adaptiveThinkingModelIds, thinkingConsumingModelIds, answerableModelIds, autoTierOrder = [], fallbackOnQuota = false, l402: l402Options, endpointAliases = [], blockrunClient, blockrunModelIds = [], numesClient, numesModelIds = [], weaveClient, weaveModelIds = [], subscriptionModelIds = [], x402ModelIds = [], directAdapters = false, zaiKey, allmodelsKey }) {
   if (facilitatorUrl !== PAYAI_FACILITATOR || (network !== undefined && network !== BASE_NETWORK)) throw new Error('Unsupported or mismatched payment-network policy');
   if (!isAddress(sellerAddress) || !upstreamKey || typeof validateBody !== 'function' || typeof normalizeModelIds !== 'function') throw new Error('Seller, private upstream key and shared validators required');
   if (internalBearer != null && !INTERNAL_BEARER_PATTERN.test(internalBearer)) throw new Error('Internal bearer must be 16–256 letters, digits, dots, underscores or hyphens');
@@ -176,6 +213,13 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   if (kimiModels.length && (typeof kimiKey !== 'string' || !/^[A-Za-z0-9._-]{16,512}$/.test(kimiKey))) throw new Error('Configured Kimi Coding models require a valid KIMI_API_KEY');
   const minimaxModels = pricedModels.filter(id => Object.hasOwn(MINIMAX_MODELS, id));
   if (minimaxModels.length && (typeof minimaxKey !== 'string' || !/^[A-Za-z0-9._-]{16,512}$/.test(minimaxKey))) throw new Error('Configured MiniMax models require a valid MINIMAX_API_KEY');
+  // Direct provider adapters are opt-in and fail closed: with `directAdapters` off the
+  // two lists stay empty, so routing and body shaping are exactly what they were; with
+  // it on, a configured direct model without its provider key refuses to start.
+  const directZaiModels = directAdapters === true ? pricedModels.filter(id => ZAI_MODELS.has(id)) : [];
+  const directAllmodelsModels = directAdapters === true ? pricedModels.filter(id => ALLMODELS_IDS.has(id)) : [];
+  if (directZaiModels.length && (typeof zaiKey !== 'string' || !DIRECT_KEY_PATTERN.test(zaiKey))) throw new Error('Configured Z.ai Coding Plan models require a valid ZAI_API_KEY');
+  if (directAllmodelsModels.length && (typeof allmodelsKey !== 'string' || !DIRECT_KEY_PATTERN.test(allmodelsKey))) throw new Error('Configured AllModels models require a valid ALLMODELS_API_KEY');
   // How the operator pays for a model upstream. Three classes, published on each
   // catalog entry as `upstream_billing`:
   //   subscription = a flat-rate plan with plan quota (`subscriptionModelIds`:
@@ -312,12 +356,21 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   // reliably when thinking is switched off with the upstream's own switch, so inject
   // `thinking.type: disabled` for them before a small budget is spent on thinking.
 
-  const withAnswerableBody = body => {
+  const shapeAnswerableBody = body => {
     if (!body || typeof body !== 'object') return body;
     const prepared = withDefaultThinkingControls(body);
     if (!answerable.has(String(prepared.model ?? '').toLowerCase())) return prepared;
     if (prepared.thinking != null || prepared.output_config != null) return prepared;
     return { ...prepared, thinking: { type: 'disabled' } };
+  };
+  // The per-id AllModels payload override the CPA applied (provider order). It is
+  // applied here so every caller of the shared shaper — paid chat, free/internal chat,
+  // prepaid streaming, jobs and the public model tester — sends the same body.
+  const withAnswerableBody = body => {
+    const shaped = shapeAnswerableBody(body);
+    if (!directAllmodelsModels.length || !shaped || typeof shaped !== 'object') return shaped;
+    const override = allmodelsPayloadOverride(String(shaped.model ?? ''));
+    return override && Object.keys(override).length ? { ...shaped, ...override } : shaped;
   };
   const openrouterEndpoint = openrouterKey != null
     ? (() => { const u = new URL('https://openrouter.ai/api/v1/chat/completions'); if (!/^sk-or-v1-/.test(openrouterKey)) throw new Error('OpenRouter key must be sk-or-v1-*'); return u; })()
@@ -343,6 +396,10 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
             ? { upstreamUrl: MINIMAX_UPSTREAM, upstreamKey: minimaxKey, model: resolved, upstreamModel: MINIMAX_MODELS[resolved] }
           : kimiModels.includes(resolved)
             ? { upstreamUrl: 'https://api.kimi.com/coding/v1/chat/completions', upstreamKey: kimiKey, model: resolved }
+            : directZaiModels.includes(resolved)
+              ? { upstreamUrl: ZAI_UPSTREAM, upstreamKey: zaiKey, model: resolved, upstreamModel: resolved }
+            : directAllmodelsModels.includes(resolved)
+              ? { upstreamUrl: ALLMODELS_UPSTREAM, upstreamKey: allmodelsKey, model: resolved, upstreamModel: allmodelsUpstreamModelId(resolved), payload: allmodelsPayloadOverride(resolved) ?? {} }
             : openrouterFree.includes(resolved)
               ? { upstreamUrl: openrouterEndpoint, upstreamKey: openrouterKey, model: resolved }
               : { upstreamUrl, upstreamKey, model: resolved };
