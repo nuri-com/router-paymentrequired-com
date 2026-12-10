@@ -977,9 +977,60 @@ test('startup fails closed when weave ids are configured without a client or wit
 
 // Direct provider adapters (deployment flag `directAdapters`, default off). The fixtures
 // below never reach a network: globalThis.fetch is mocked for the two provider URLs.
+//
+// The expected upstream ids and provider params are transcribed from the real
+// CLIProxyAPI capture (docs/CPA-UPSTREAM-MAP.md, docs/CPA-CONFIG-REDACTED.yaml), so
+// they are asserted as literals and never derived from the implementation.
+const ALLMODELS_UPSTREAM_EXPECTED = {
+  'deepseek-v4.1-flash-abliterated': 'deepseek/deepseek-v4.1-flash-abliterated',
+  'deepseek-v4.1-flash-abliterated-floor': 'deepseek/deepseek-v4.1-flash-abliterated:floor',
+  'deepseek-v4.1-flash-abliterated-nitro': 'deepseek/deepseek-v4.1-flash-abliterated:nitro',
+  'deepseek-v4.1-flash-ultrafast': 'deepseek/deepseek-v4.1-flash-ultrafast',
+  'deepseek-v4.1-flash-ultrafast-floor': 'deepseek/deepseek-v4.1-flash-ultrafast:floor',
+  'deepseek-v4.1-flash-ultrafast-nitro': 'deepseek/deepseek-v4.1-flash-ultrafast:nitro',
+  'deepseek-v4.1-flash-uncensored': 'deepseek/deepseek-v4.1-flash-abliterated',
+  'ergo-abliterated': 'amazon/ergo-abliterated',
+  'ergo-abliterated-floor': 'amazon/ergo-abliterated:floor',
+  'ergo-abliterated-nitro': 'amazon/ergo-abliterated:nitro',
+  'glm-5.3-abliterated': 'z-ai/glm-5.3-abliterated',
+  'glm-5.3-abliterated-floor': 'z-ai/glm-5.3-abliterated:floor',
+  'glm-5.3-abliterated-nitro': 'z-ai/glm-5.3-abliterated:nitro',
+  'glm-5.3-flash-abliterated': 'z-ai/glm-5.3-flash-abliterated',
+  'glm-5.3-flash-abliterated-floor': 'z-ai/glm-5.3-flash-abliterated:floor',
+  'glm-5.3-flash-abliterated-nitro': 'z-ai/glm-5.3-flash-abliterated:nitro',
+  'glm-5.3-flash-ultrafast': 'z-ai/glm-5.3-flash-ultrafast',
+  'glm-5.3-flash-ultrafast-floor': 'z-ai/glm-5.3-flash-ultrafast:floor',
+  'glm-5.3-flash-ultrafast-nitro': 'z-ai/glm-5.3-flash-ultrafast:nitro',
+  'kimi-k3.1-pro': 'moonshotai/kimi-k3.1-pro-abliterated',
+  'kimi-k3.1-pro-floor': 'moonshotai/kimi-k3.1-pro-abliterated:floor',
+  'kimi-k3.1-pro-nitro': 'moonshotai/kimi-k3.1-pro-abliterated:nitro',
+  'qwen3.8-27b-abliterated': 'qwen/qwen3.8-27b-abliterated',
+  'qwen3.8-27b-abliterated-floor': 'qwen/qwen3.8-27b-abliterated:floor',
+  'qwen3.8-27b-abliterated-nitro': 'qwen/qwen3.8-27b-abliterated:nitro',
+};
+// The only six ids that carry a payload override, exactly as captured.
+const ALLMODELS_OVERRIDE_EXPECTED = {
+  'deepseek-v4.1-flash-abliterated': { order: ['experiential', 'lyber', 'hopper', 'refuseless'], allow_fallbacks: true },
+  'deepseek-v4.1-flash-uncensored': { order: ['experiential', 'lyber', 'hopper', 'refuseless'], allow_fallbacks: true },
+  'glm-5.3-abliterated': { order: ['abliteration', 'experiential', 'refuseless'], allow_fallbacks: true },
+  'glm-5.3-flash-abliterated': { order: ['experiential', 'refuseless'], allow_fallbacks: true },
+  'qwen3.8-27b-abliterated': { order: ['audn'], allow_fallbacks: true },
+  'kimi-k3.1-pro': { allow_fallbacks: true },
+};
+// One direct call for one id: the fixture records the exact outgoing contract.
+async function directCall(t, id) {
+  const h = await harness(t, { modelIds: [id], directAdapters: true, zaiKey: ZAI_FIXTURE_KEY, allmodelsKey: ALLMODELS_FIXTURE_KEY });
+  const { res } = await h.unpaid(id);
+  assert.equal(res.status, 402, `${id} generated and metered an answer`);
+  assert.equal(h.state.directCalls.length, 1, `${id} was served directly exactly once`);
+  assert.equal(h.counters.inference, 0, `${id} never rode the loopback CLIProxyAPI upstream`);
+  return h.state.directCalls[0];
+}
+
 test('with directAdapters on, every Z.ai and AllModels id routes straight to its provider', async t => {
   assert.equal(ZAI_DIRECT_IDS.length, 11);
   assert.equal(ALLMODELS_MODEL_IDS.length, 25);
+  assert.deepEqual([...ALLMODELS_MODEL_IDS].sort(), Object.keys(ALLMODELS_UPSTREAM_EXPECTED).sort(), 'the map and the adapter cover exactly the same 25 AllModels ids');
   const h = await harness(t, { modelIds: DIRECT_IDS, directAdapters: true, zaiKey: ZAI_FIXTURE_KEY, allmodelsKey: ALLMODELS_FIXTURE_KEY });
   for (const id of DIRECT_IDS) {
     const { res } = await h.unpaid(id);
@@ -993,23 +1044,38 @@ test('with directAdapters on, every Z.ai and AllModels id routes straight to its
       assert.equal(call.url, ZAI_UPSTREAM_URL, `${id} hits the Z.ai Coding Plan endpoint`);
       assert.equal(call.auth, `Bearer ${ZAI_FIXTURE_KEY}`);
       assert.equal(call.body.model, id, `${id} keeps its upstream model id`);
-      assert.equal(call.body.provider, undefined, 'Z.ai takes no AllModels provider override');
+      assert.equal(call.body.provider, undefined, 'Z.ai takes no payload override');
     } else {
       assert.equal(call.url, ALLMODELS_UPSTREAM_URL, `${id} hits the AllModels endpoint`);
       assert.equal(call.auth, `Bearer ${ALLMODELS_FIXTURE_KEY}`);
-      assert.equal(call.body.model, allmodelsUpstreamModelId(id), `${id} maps to the upstream variant id`);
+      assert.equal(call.body.model, ALLMODELS_UPSTREAM_EXPECTED[id], `${id} maps to the exact captured upstream id`);
+      assert.equal(call.body.model, allmodelsUpstreamModelId(id));
       assert.equal(call.body.model.includes(':floor') || call.body.model.includes(':nitro'), /-(floor|nitro)$/.test(id), 'a dash variant becomes a colon variant');
     }
   }
-  // The documented CPA provider order travels with the body; ids without a documented
-  // override (and every floor/nitro variant) are sent without one.
-  assert.deepEqual(h.state.directCalls[ZAI_DIRECT_IDS.length + ALLMODELS_MODEL_IDS.indexOf('glm-5.3-abliterated')].body.provider, { order: ['abliteration', 'experiential', 'refuseless'] });
-  assert.deepEqual(h.state.directCalls[ZAI_DIRECT_IDS.length + ALLMODELS_MODEL_IDS.indexOf('qwen3.8-27b-abliterated')].body.provider, { order: ['audn'] });
-  assert.deepEqual(h.state.directCalls[ZAI_DIRECT_IDS.length + ALLMODELS_MODEL_IDS.indexOf('deepseek-v4.1-flash-abliterated')].body.provider, { order: ['experiential', 'lyber', 'hopper', 'refuseless'] });
-  assert.equal(h.state.directCalls[ZAI_DIRECT_IDS.length + ALLMODELS_MODEL_IDS.indexOf('kimi-k3.1-pro')].body.provider, undefined);
-  assert.equal(h.state.directCalls[ZAI_DIRECT_IDS.length + ALLMODELS_MODEL_IDS.indexOf('kimi-k3.1-pro-nitro')].body.provider, undefined);
   assert.deepEqual(allmodelsPayloadOverride('not-an-allmodels-id'), null);
-  assert.deepEqual(allmodelsPayloadOverride('kimi-k3.1-pro'), {});
+});
+
+// One test per override id: the exact upstream model id AND the exact provider params.
+for (const [id, provider] of Object.entries(ALLMODELS_OVERRIDE_EXPECTED)) {
+  test(`direct AllModels ${id} sends the exact upstream model id and the exact provider params`, async t => {
+    const call = await directCall(t, id);
+    assert.equal(call.url, ALLMODELS_UPSTREAM_URL);
+    assert.equal(call.auth, `Bearer ${ALLMODELS_FIXTURE_KEY}`);
+    assert.equal(call.body.model, ALLMODELS_UPSTREAM_EXPECTED[id]);
+    assert.deepEqual(call.body.provider, provider);
+    assert.deepEqual(allmodelsPayloadOverride(id), { provider });
+  });
+}
+
+test('an AllModels id without a captured override sends no provider params', async t => {
+  for (const id of ['ergo-abliterated', 'deepseek-v4.1-flash-abliterated-floor', 'kimi-k3.1-pro-nitro', 'glm-5.3-flash-ultrafast']) {
+    const call = await directCall(t, id);
+    assert.equal(call.body.model, ALLMODELS_UPSTREAM_EXPECTED[id], `${id} keeps the exact upstream id`);
+    assert.equal(call.body.provider, undefined, `${id} sends no provider params`);
+    assert.equal('provider' in call.body, false, `${id} has no provider key at all`);
+    assert.deepEqual(allmodelsPayloadOverride(id), {});
+  }
 });
 
 test('with directAdapters off, routing and payload shaping are unchanged', async t => {

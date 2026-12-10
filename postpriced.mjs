@@ -125,27 +125,47 @@ const ALLMODELS_BASE_IDS = [
 const ALLMODELS_NO_VARIANT_IDS = new Set(['deepseek-v4.1-flash-uncensored']);
 export const ALLMODELS_MODEL_IDS = ALLMODELS_BASE_IDS.flatMap(id => (ALLMODELS_NO_VARIANT_IDS.has(id) ? [id] : [id, `${id}-floor`, `${id}-nitro`]));
 const ALLMODELS_IDS = new Set(ALLMODELS_MODEL_IDS);
-// Per-id provider order the CPA payload override applied, reproduced from CHANGELOG.md
-// (2026-10-30, 2026-11-24) and README.md. Only the exact documented ids carry an order:
-// the `-floor` / `-nitro` variants express a routing preference of their own, so pinning
-// the base model's order onto them would contradict the variant.
-const ALLMODELS_PROVIDER_ORDER = {
-  'deepseek-v4.1-flash-abliterated': ['experiential', 'lyber', 'hopper', 'refuseless'],
-  'deepseek-v4.1-flash-uncensored': ['experiential', 'lyber', 'hopper', 'refuseless'],
-  'glm-5.3-abliterated': ['abliteration', 'experiential', 'refuseless'],
-  'glm-5.3-flash-abliterated': ['experiential', 'refuseless'],
-  'qwen3.8-27b-abliterated': ['audn'],
+// Router alias -> EXACT AllModels upstream model id, captured from the real
+// CLIProxyAPI config (docs/CPA-UPSTREAM-MAP.md, docs/CPA-CONFIG-REDACTED.yaml).
+// `deepseek-v4.1-flash-uncensored` is the SAME upstream model as
+// `deepseek-v4.1-flash-abliterated`; only its provider params differ.
+const ALLMODELS_UPSTREAM_IDS = {
+  'deepseek-v4.1-flash-abliterated': 'deepseek/deepseek-v4.1-flash-abliterated',
+  'deepseek-v4.1-flash-uncensored': 'deepseek/deepseek-v4.1-flash-abliterated',
+  'deepseek-v4.1-flash-ultrafast': 'deepseek/deepseek-v4.1-flash-ultrafast',
+  'ergo-abliterated': 'amazon/ergo-abliterated',
+  'glm-5.3-abliterated': 'z-ai/glm-5.3-abliterated',
+  'glm-5.3-flash-abliterated': 'z-ai/glm-5.3-flash-abliterated',
+  'glm-5.3-flash-ultrafast': 'z-ai/glm-5.3-flash-ultrafast',
+  'kimi-k3.1-pro': 'moonshotai/kimi-k3.1-pro-abliterated',
+  'qwen3.8-27b-abliterated': 'qwen/qwen3.8-27b-abliterated',
+};
+// The per-id payload override the CPA applied (`provider.order` /
+// `provider.allow_fallbacks`), captured verbatim from the same config. Exactly six
+// ids carry one; every other AllModels id — including every `-floor` / `-nitro`
+// variant, which expresses a routing preference of its own — sends NO provider params.
+const ALLMODELS_PROVIDER_PARAMS = {
+  'deepseek-v4.1-flash-abliterated': { order: ['experiential', 'lyber', 'hopper', 'refuseless'], allow_fallbacks: true },
+  'deepseek-v4.1-flash-uncensored': { order: ['experiential', 'lyber', 'hopper', 'refuseless'], allow_fallbacks: true },
+  'glm-5.3-abliterated': { order: ['abliteration', 'experiential', 'refuseless'], allow_fallbacks: true },
+  'glm-5.3-flash-abliterated': { order: ['experiential', 'refuseless'], allow_fallbacks: true },
+  'qwen3.8-27b-abliterated': { order: ['audn'], allow_fallbacks: true },
+  'kimi-k3.1-pro': { allow_fallbacks: true },
 };
 // The router exposes the AllModels routing variants with a dash (`-floor` / `-nitro`);
-// the upstream catalog names them with a colon.
+// the upstream catalog names them with a colon suffix on the upstream model id.
 export const allmodelsUpstreamModelId = id => {
   const variant = /-(floor|nitro)$/.exec(id);
-  return variant ? `${id.slice(0, -variant[0].length)}:${variant[1]}` : id;
+  const base = variant ? id.slice(0, -variant[0].length) : id;
+  const upstream = ALLMODELS_UPSTREAM_IDS[base];
+  if (!upstream) return id;
+  return variant ? `${upstream}:${variant[1]}` : upstream;
 };
 export const allmodelsPayloadOverride = id => {
   if (!ALLMODELS_IDS.has(id)) return null;
-  const order = ALLMODELS_PROVIDER_ORDER[id];
-  return order ? { provider: { order: [...order] } } : {};
+  const params = ALLMODELS_PROVIDER_PARAMS[id];
+  if (!params) return {};
+  return { provider: { ...params, ...(params.order ? { order: [...params.order] } : {}) } };
 };
 const RETRYABLE_UPSTREAM_STATUSES = new Set([429, 500, 502, 503, 504]);
 const maxOutputForModel = () => 65536;
