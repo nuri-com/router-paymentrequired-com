@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { normalizeModelIds } from './server.mjs';
 import { MAX_AUTHORIZED_ATOMIC } from './metering.mjs';
 import { tariffForModel } from './tariff.mjs';
+import { WEAVE_MODELS, isWeaveModel } from './weave-upstream.mjs';
 
 test('allmodels floor/nitro variants inherit the base tariff; ultrafast routes are configured', () => {
   const config = JSON.parse(readFileSync(new URL('./deployment-direct.json', import.meta.url), 'utf8'));
@@ -23,13 +24,15 @@ const ANTIGRAVITY_MODELS = [
   'gemini-3-flash', 'gemini-3.1-flash-image', 'gemini-3.1-flash-lite',
   'gemini-3.5-flash-lite', 'gemini-3.8-flash-high', 'gemini-3.8-flash-tiered',
   'gemini-4-neon-xhigh', 'gemini-4-hydrogen-xhigh', 'gemini-4-carbon-high',
-  'claude-opus-5-5-high', 'claude-sonnet-5-5-high',
 ];
+// The two `claude-*-high` ids used to ride the Antigravity route and stayed retired.
+// They are Weave Router ids now (token-billed), so they left the Antigravity list.
 
 test('the live deployment excludes Antigravity and matches its billing ceiling', () => {
   const config = JSON.parse(readFileSync(new URL('./deployment-direct.json', import.meta.url), 'utf8'));
   assert.deepEqual(normalizeModelIds(config.modelIds), config.modelIds);
-  assert.equal(config.modelIds.length, 44, 'auto + 11 Z.ai + 25 AllModels variants + 6 Kimi + 1 MiniMax');
+  assert.equal(config.modelIds.length, 60, 'auto + 11 Z.ai + 25 AllModels variants + 6 Kimi + 1 MiniMax + 16 Weave claude ids');
+  assert.ok(config.modelIds.length <= 64, 'normalizeModelIds caps a deployment at 64 model ids');
   for (const model of ANTIGRAVITY_MODELS) assert.ok(!config.modelIds.includes(model), `${model} is not exposed`);
   assert.ok(config.modelIds.includes('auto') && config.fallbackOnQuota === false, 'strict availability is enforced for explicit models; auto uses tiered fallback');
   assert.ok(config.modelIds.includes('glm-5.4') && config.modelIds.includes('glm-5.3-flash'), 'Z.ai Coding Plan GLM 5.4 family is configured');
@@ -53,9 +56,20 @@ test('the live deployment excludes Antigravity and matches its billing ceiling',
   assert.ok(config.orbs.models.every(id => !ANTIGRAVITY_MODELS.includes(id)), 'Orbs contains no Antigravity route');
   assert.deepEqual(config.blockrunModelIds, [], 'no paid BlockRun models are enabled');
   for (const model of ['codex-auto-review', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-daybreak-blue-latest']) assert.ok(!config.modelIds.includes(model));
-  for (const model of ['claude-fable-5-1', 'claude-haiku-5-5', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-opus-5', 'claude-sonnet-5']) {
-    assert.ok(!config.modelIds.includes(model), `${model} stays retired`);
+  // Weave Router is a first-class, token-billed upstream: every Weave id is priced,
+  // listed and routed there, and none of them may claim a subscription plan.
+  assert.equal(config.weaveModelIds.length, 16, 'the full Weave catalog is configured');
+  assert.deepEqual([...config.weaveModelIds].sort(), Object.keys(WEAVE_MODELS).sort(), 'weaveModelIds matches the Weave registry exactly');
+  for (const model of config.weaveModelIds) {
+    assert.ok(config.modelIds.includes(model), `${model} is exposed`);
+    assert.ok(isWeaveModel(model), `${model} is a Weave model id`);
+    assert.ok(!config.subscriptionModelIds.includes(model), `${model} is billed per token, never by a subscription plan`);
+    assert.ok(config.adaptiveThinkingModelIds.includes(model), `${model} rejects the injected reasoning_effort`);
   }
+  for (const model of ['claude-fable-5-1', 'claude-haiku-5-5', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-opus-5', 'claude-sonnet-5', 'claude-opus-5-5-high', 'claude-sonnet-5-5-high']) {
+    assert.ok(config.modelIds.includes(model), `${model} is served again through Weave`);
+  }
+  assert.ok(config.subscriptionModelIds.every(id => !id.startsWith('claude-')), 'no claude id is a subscription model');
   assert.deepEqual(config.openrouterFreeModelIds, [], 'OpenRouter free models are removed completely');
   assert.deepEqual(config.expertModelIds, ['k3.1-pro', 'glm-5.4'], 'expert failover uses remaining healthy pools');
   assert.ok(config.expertModelIds.every(id => config.modelIds.includes(id)));

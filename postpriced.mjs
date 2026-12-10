@@ -41,6 +41,7 @@ import { createL402Rail, parseL402Authorization, parseMppAuthorization } from '.
 import { mountPrepaidStreaming } from './prepaid-streaming.mjs';
 import { BLOCKRUN_PREFIX } from './blockrun-upstream.mjs';
 import { isNumesModel, upstreamNumesModelId } from './numes-upstream.mjs';
+import { isWeaveModel } from './weave-upstream.mjs';
 import { createApiKeysStore, isApiKeyCandidate } from './api-keys.mjs';
 import { PREFERRED_AUTO_MODEL, prioritizeAutoModel, selectAutoCandidates } from './auto-router.mjs';
 import { mountJobs } from './jobs.mjs';
@@ -137,7 +138,7 @@ const limits = { requestBytes: null, outputTokens: null, messages: null, streami
  * Builds the exact-after-answer core. `validateBody`/`normalizeModelIds` are the
  * shared server.mjs validators passed in by createApp (no import cycle).
  */
-export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath = '.state/postpriced.sqlite', modelIds, network, facilitatorUrl = PAYAI_FACILITATOR, facilitator, revision = 'development', orbs, validateBody, normalizeModelIds, internalBearer, expertBearer, expertModelIds, probeTimeoutMs, openrouterKey, kimiKey, minimaxKey, openrouterFreeModelIds, abliteratedKey, abliteratedModelIds, adaptiveThinkingModelIds, thinkingConsumingModelIds, answerableModelIds, autoTierOrder = [], fallbackOnQuota = false, l402: l402Options, endpointAliases = [], blockrunClient, blockrunModelIds = [], numesClient, numesModelIds = [], subscriptionModelIds = [], x402ModelIds = [] }) {
+export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKey, upstreamUrl, dbPath = '.state/postpriced.sqlite', modelIds, network, facilitatorUrl = PAYAI_FACILITATOR, facilitator, revision = 'development', orbs, validateBody, normalizeModelIds, internalBearer, expertBearer, expertModelIds, probeTimeoutMs, openrouterKey, kimiKey, minimaxKey, openrouterFreeModelIds, abliteratedKey, abliteratedModelIds, adaptiveThinkingModelIds, thinkingConsumingModelIds, answerableModelIds, autoTierOrder = [], fallbackOnQuota = false, l402: l402Options, endpointAliases = [], blockrunClient, blockrunModelIds = [], numesClient, numesModelIds = [], weaveClient, weaveModelIds = [], subscriptionModelIds = [], x402ModelIds = [] }) {
   if (facilitatorUrl !== PAYAI_FACILITATOR || (network !== undefined && network !== BASE_NETWORK)) throw new Error('Unsupported or mismatched payment-network policy');
   if (!isAddress(sellerAddress) || !upstreamKey || typeof validateBody !== 'function' || typeof normalizeModelIds !== 'function') throw new Error('Seller, private upstream key and shared validators required');
   if (internalBearer != null && !INTERNAL_BEARER_PATTERN.test(internalBearer)) throw new Error('Internal bearer must be 16–256 letters, digits, dots, underscores or hyphens');
@@ -161,6 +162,16 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
     throw new Error('Configured Numes models require a Numes client');
   }
   const isNumes = id => numesModels.includes(id);
+  // Weave Router (https://router.weaveos.com): token-billed by the router's OWN tariff
+  // (billing class `tokens`, never `subscription`), so it only needs a route, not an
+  // upstream-cost meter. Validated exactly like Numes: a configured id that is not a
+  // Weave id, or is not priced, fails at startup instead of at the first paid request.
+  const weaveModels = (weaveModelIds.length ? normalizeModelIds(weaveModelIds) : []).filter(id => pricedModels.includes(id) && isWeaveModel(id));
+  if (weaveModels.length !== weaveModelIds.length) throw new Error('Weave models must be Weave model ids and be included in modelIds');
+  if (weaveModels.length && (typeof weaveClient?.chatUrl !== 'string' || typeof weaveClient?.apiKey !== 'string' || typeof weaveClient?.upstreamModelId !== 'function')) {
+    throw new Error('Configured Weave models require a Weave client');
+  }
+  const isWeave = id => weaveModels.includes(id);
   const kimiModels = pricedModels.filter(id => Object.hasOwn(KIMI_CONTEXT, id));
   if (kimiModels.length && (typeof kimiKey !== 'string' || !/^[A-Za-z0-9._-]{16,512}$/.test(kimiKey))) throw new Error('Configured Kimi Coding models require a valid KIMI_API_KEY');
   const minimaxModels = pricedModels.filter(id => Object.hasOwn(MINIMAX_MODELS, id));
@@ -322,6 +333,10 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
       ? { blockrun: true, model: resolved }
       : isNumes(resolved)
         ? { numes: true, upstreamUrl: numesClient.chatUrl, upstreamKey: numesClient.apiKey, model: resolved, upstreamModel: upstreamNumesModelId(resolved) }
+        // Weave is checked before the key-specific branches so no future `claude-*`
+        // entry in those maps can silently steal a Weave route.
+        : isWeave(resolved)
+          ? { weave: true, upstreamUrl: weaveClient.chatUrl, upstreamKey: weaveClient.apiKey, model: resolved, upstreamModel: weaveClient.upstreamModelId(resolved) }
         : abliteratedModels.includes(resolved)
           ? { upstreamUrl: 'https://api.abliteration.ai/v1/chat/completions', upstreamKey: abliteratedKey, model: resolved }
           : minimaxModels.includes(resolved)
@@ -1180,7 +1195,7 @@ export async function createPostpricedCore({ sellerAddress, endpoint, upstreamKe
   app.use('/mcp/expert', express.json({ limit: '256kb', strict: true }));
   mountPublicModelTests(app, { db, models: { ...models, data: models.data.filter(row => !isBlockrun(row.id) && !isNumes(row.id) && !isX402(row.id) && row.id !== AUTO_MODEL), tariffs: models.tariffs.filter(row => !isBlockrun(row.model) && !isNumes(row.model) && !isX402(row.model) && row.model !== AUTO_MODEL) }, displayModels: { ...models, data: [...models.data.filter(row => !isNumes(row.id) && !isX402(row.id) && row.id !== AUTO_MODEL), ...buildFreeCatalog(openrouterFree).data] }, health, routeForModel, adaptiveThinking, answerable, origin: publicUrl.origin });
   app.use(express.json({ limit: '100mb', strict: true }));
-  app.get('/healthz', (_req, res) => res.json({ status: 'ok', version: APP_VERSION, built_at: process.env.BUILT_AT || null, built_by: process.env.BUILT_BY || null, revision, network: BASE_NETWORK, mode: POSTPRICED_MODE, streaming: 'prepaid-realtime-sse', rails: ['x402', ...(l402 ? ['l402'] : [])], ...(orbsContract ? { orbs: true, orbs_healthy: orbsContract.healthStatus().healthy } : {}), ...(numesClient ? { numes: { enabled: true, currency: numesClient.currency, models: numesModels.length } } : {}) }));
+  app.get('/healthz', (_req, res) => res.json({ status: 'ok', version: APP_VERSION, built_at: process.env.BUILT_AT || null, built_by: process.env.BUILT_BY || null, revision, network: BASE_NETWORK, mode: POSTPRICED_MODE, streaming: 'prepaid-realtime-sse', rails: ['x402', ...(l402 ? ['l402'] : [])], ...(orbsContract ? { orbs: true, orbs_healthy: orbsContract.healthStatus().healthy } : {}), ...(numesClient ? { numes: { enabled: true, currency: numesClient.currency, models: numesModels.length } } : {}), ...(weaveClient ? { weave: { enabled: true, models: weaveModels.length } } : {}) }));
   app.get('/v1/models', (req, res) => res.json(req.query.all === '1' ? models : servableModels()));
   app.get(/^\/v1\/models\/(.+)$/, (req, res) => {
     const requested = decodeURIComponent(req.params[0] || '').toLowerCase();
