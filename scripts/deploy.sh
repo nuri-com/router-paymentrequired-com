@@ -26,7 +26,11 @@ LOCK="${ROUTER_LOCK:-/run/lock/llm-x402-direct-deploy.lock}"
 LOCK_WAIT="${ROUTER_LOCK_WAIT:-900}"
 PORT="${ROUTER_PORT:-8404}"
 PUBLIC_URL="${ROUTER_PUBLIC_URL:-https://router.paymentrequired.com}"
-PROBE_MODEL="${ROUTER_PROBE_MODEL:-glm-5.4}"
+# The unpaid proof must hit a model the router actually serves right now. A
+# hardcoded model fails the deploy whenever that one model's plan quota is spent
+# (the router answers 429, fail closed), which is an upstream fact, not a broken
+# paywall. `auto` follows the router's own health and still returns 402 when unpaid.
+PROBE_MODEL="${ROUTER_PROBE_MODEL:-auto}"
 # Reasoning models spend a small budget on thinking and return empty content,
 # which fails generation before any invoice exists. 256 tokens is the smallest
 # budget that reliably produces an answer on the live default model.
